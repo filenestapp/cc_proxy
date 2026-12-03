@@ -51,10 +51,12 @@ fn system_queries_use_exit_dns_and_the_original_resolver_returns_on_disconnect()
             listener.send_to(&answer, peer).unwrap();
         }
     });
+    let guard = ccproxy_core::macos_dns::Guard::install("lo0").unwrap();
     let store = exit_resolver().unwrap();
     wait_for_default(true);
     assert!(resolve("aifree-dns-ci-ok.example.com.").contains("203.0.113.53"));
     assert!(!resolve("aifree-dns-ci-failed.example.com.").contains("ip_address:"));
     drop(store);
     wait_for_default(false);
+    drop(guard);
 }

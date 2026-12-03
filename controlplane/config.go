@@ -166,7 +166,9 @@ func buildServerConfig(h host, users []boundUser, devices []credential) configOb
 	outbounds = append(outbounds, configObject{{"type", "block"}, {"tag", "deny"}})
 	return configObject{
 		{"log", configObject{{"level", "info"}, {"timestamp", true}}},
-		{"dns", configObject{{"servers", []configObject{{{"type", "local"}, {"tag", "local"}}}}, {"strategy", "ipv4_only"}}},
+		// System clients may ask the exit resolver for AAAA even when their own connection is direct.
+		// The resolve rule and default_domain_resolver below still constrain exit dials to IPv4.
+		{"dns", configObject{{"servers", []configObject{{{"type", "local"}, {"tag", "local"}}}}}},
 		{"inbounds", inbounds}, {"outbounds", outbounds},
 		{"route", configObject{{"rules", rules}, {"final", "deny"},
 			{"default_domain_resolver", configObject{{"server", "local"}, {"strategy", "ipv4_only"}}}}},

@@ -207,8 +207,6 @@ def build_server(inv):
         "log": {"level": server.get("log_level", "info"), "timestamp": True},
         "dns": {
             "servers": [{"type": "local", "tag": "local"}],
-            # Resolve AAAA-free: the egress path is IPv4-only in the first version.
-            "strategy": "ipv4_only",
         },
         "inbounds": ([vless_inbound(server, "vless-in", server["listen_port"], shared_users)]
                      if server.get("listen_port") else []) + own_inbounds,

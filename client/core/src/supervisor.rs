@@ -193,8 +193,12 @@ struct Supervisor {
     running: Option<Value>,
     #[cfg(target_os = "linux")]
     stun_guard: Option<crate::linux_stun::Guard>,
+    #[cfg(target_os = "linux")]
+    dns_guard: Option<crate::linux_stun::Guard>,
     #[cfg(target_os = "macos")]
     dns_store: Option<system_configuration::dynamic_store::SCDynamicStore>,
+    #[cfg(target_os = "macos")]
+    dns_guard: Option<crate::macos_dns::Guard>,
 }
 
 impl Supervisor {
@@ -235,6 +239,7 @@ impl Supervisor {
                     if self.dns_store.is_none() { self.dns_store = Some(sysdns::exit_resolver()?); }
                 } else {
                     self.dns_store = None;
+                    self.dns_guard = None;
                 }
             }
             sysdns::apply(&self.o.config());
@@ -243,6 +248,10 @@ impl Supervisor {
                 if !self.uses_stun_guard() {
                     // Hold the filter until the old protected routes have been replaced.
                     self.stun_guard = None;
+                }
+                #[cfg(target_os = "linux")]
+                if !self.running.as_ref().is_some_and(|cfg| cfg["dns"]["final"] == "exit-dns") {
+                    self.dns_guard = None;
                 }
                 self.route_generation += 1;
                 self.status("running", message);
@@ -304,6 +313,20 @@ impl Supervisor {
                 }
             }
         }
+        #[cfg(target_os = "linux")]
+        if spec.resolver == runtime::Resolver::Exit {
+            protected["inbounds"][0]["interface_name"] = crate::linux_stun::TUN_NAME.into();
+        }
+        #[cfg(target_os = "macos")]
+        let new_dns_guard = if self.o.require_privileged && spec.resolver == runtime::Resolver::Exit && self.dns_guard.is_none() {
+            Some(crate::macos_dns::Guard::for_tunnel()?)
+        } else { None };
+        #[cfg(target_os = "macos")]
+        if spec.resolver == runtime::Resolver::Exit {
+            if let Some(guard) = new_dns_guard.as_ref().or(self.dns_guard.as_ref()) {
+                protected["inbounds"][0]["interface_name"] = guard.interface.clone().into();
+            }
+        }
         if self.running.as_ref() == Some(&protected) {
             return Ok(false);
         }
@@ -317,11 +340,17 @@ impl Supervisor {
         } else {
             None
         };
+        #[cfg(target_os = "linux")]
+        let new_dns_guard = if spec.resolver == runtime::Resolver::Exit && self.o.require_privileged && self.dns_guard.is_none() {
+            Some(crate::linux_stun::Guard::install_dns()?)
+        } else { None };
         fs::rename(self.o.candidate(), self.o.config())?;
         #[cfg(target_os = "linux")]
         if let Some(guard) = new_guard {
             self.stun_guard = Some(guard);
         }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(guard) = new_dns_guard { self.dns_guard = Some(guard); }
         self.running = Some(protected);
         Ok(true)
     }
@@ -460,6 +489,8 @@ pub fn run(o: Options) -> Result<()> {
         stun_guard: None,
         #[cfg(target_os = "macos")]
         dns_store: None,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        dns_guard: None,
     };
     if let Some(reason) = s.stop_reason() {
         s.status("stopped", &reason);
@@ -487,6 +518,10 @@ pub fn run(o: Options) -> Result<()> {
             }
             s.status("stopped", &reason);
             return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(guard) = s.dns_guard.as_mut() {
+            if let Err(error) = guard.check() { return Err(s.failed(error)); }
         }
         let current = mtime(&s.o.client_config);
         if current != seen {

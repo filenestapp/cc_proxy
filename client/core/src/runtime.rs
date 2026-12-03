@@ -30,6 +30,7 @@ pub const FAKEIP_RANGE: &str = "198.18.0.0/15";
 pub const TUN_ADDRESS: &str = "172.19.0.1/30";
 const TUN_IPV6_ADDRESS: &str = "fdcc:50b5:6f77::1/126";
 pub(crate) const STUN_RULE_INDEX: usize = 2;
+const EXIT_DNS_ADDRESS: &str = "192.0.2.53";
 const FLOW: &str = "xtls-rprx-vision";
 const FINGERPRINTS: &[&str] = &["chrome", "firefox", "edge", "safari", "ios", "android", "random"];
 const MAX_CONFIG_BYTES: u64 = 1 << 20;
@@ -313,7 +314,7 @@ fn with(mut base: Value, extra: Value) -> Value {
 
 fn resolver(spec: &TunnelSpec) -> Value {
     match &spec.resolver {
-        Resolver::Exit => json!({"type": "tcp", "tag": "exit-dns", "server": "192.0.2.53", "detour": "egress"}),
+        Resolver::Exit => json!({"type": "tcp", "tag": "exit-dns", "server": EXIT_DNS_ADDRESS, "detour": "egress"}),
         Resolver::Dhcp => json!({"type": "dhcp", "tag": "direct-dns"}),
         Resolver::Local => json!({"type": "local", "tag": "direct-dns"}),
         Resolver::Udp(ip) => json!({"type": "udp", "tag": "direct-dns", "server": ip.to_string()}),
