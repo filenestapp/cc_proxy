@@ -133,7 +133,7 @@ impl Api {
         }
     }
 
-    pub fn config(&self, token: &str, mode: &str, etag: Option<&str>) -> Result<ConfigFetch> {
+    pub fn config(&self, token: &str, mode: &str, etag: Option<&str>, exit_dns: bool) -> Result<ConfigFetch> {
         let mut req = self
             .agent
             .get(&format!("{}/v1/config", self.base))
@@ -144,6 +144,7 @@ impl Api {
         }
         if mode == "app" {
             req = req.query("stun", "1");
+            if exit_dns { req = req.query("exit_dns", "1"); }
         }
         if let Some(tag) = etag {
             req = req.set("If-None-Match", tag);
@@ -166,8 +167,9 @@ impl Api {
     }
 
     /// `GET /v1/xtcp-visitor`: this device's XTCP visitor settings. The body holds the frps token: never log it.
-    pub fn xtcp_visitor(&self, token: &str, etag: Option<&str>) -> Result<VisitorFetch> {
+    pub fn xtcp_visitor(&self, token: &str, etag: Option<&str>, exit_dns: bool) -> Result<VisitorFetch> {
         let mut req = self.agent.get(&format!("{}/v1/xtcp-visitor", self.base)).set("Authorization", &format!("Bearer {token}"));
+        if exit_dns { req = req.query("exit_dns", "1"); }
         if let Some(tag) = etag {
             req = req.set("If-None-Match", tag);
         }

@@ -32,10 +32,27 @@ pub fn sync_once(paths: &Paths, session: &Session, mode: &str) -> Result<SyncOut
     let readable_config = crate::fsguard::open_no_follow(&paths.config())
         .is_ok_and(|file| file.metadata().is_ok_and(|metadata| metadata.is_file()));
     let etag = if readable_config { read_etag(paths) } else { None };
-    let reply = api.config(&session.token, mode, etag.as_deref())?;
+    let exit_dns = paths.exit_dns()?;
+    let reply = api.config(&session.token, mode, etag.as_deref(), exit_dns)?;
     let _g = session::lock(paths)?;
-    if !Session::is_current(paths, &session.id) {
+    if !Session::is_current(paths, &session.id) || exit_dns != paths.exit_dns()? {
         return Ok(SyncOutcome::Superseded);
+    }
+    if mode == "app" && exit_dns {
+        let cached;
+        let body = match &reply {
+            ConfigFetch::Changed { body, .. } => Some(body.as_slice()),
+            ConfigFetch::NotModified => {
+                cached = crate::runtime::read_client_config(&paths.config())?;
+                Some(cached.as_slice())
+            }
+            _ => None,
+        };
+        if let Some(body) = body {
+            let config = serde_json::from_slice(body)?;
+            anyhow::ensure!(crate::runtime::extract(&config)?.resolver == crate::runtime::Resolver::Exit,
+                "the control plane did not provide exit DNS; update it before connecting");
+        }
     }
     match reply {
         ConfigFetch::NotModified => Ok(SyncOutcome::Unchanged),

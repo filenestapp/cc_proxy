@@ -115,6 +115,7 @@ impl From<ConnectError> for AppMessage {
 
 #[derive(Serialize)]
 struct View {
+    exit_dns: bool,
     signed_in: bool,
     login_username: Option<String>,
     device: String,
@@ -156,6 +157,7 @@ impl App {
     fn view(&self, online: bool) -> View {
         let session = Session::load(&self.paths);
         let mut v = View {
+            exit_dns: self.paths.exit_dns().unwrap_or(true),
             signed_in: session.is_some(),
             login_username: session.as_ref().map(|s| s.login_username.as_ref().unwrap_or(&s.user).clone()),
             device: session.as_ref().map(|s| s.device.clone()).unwrap_or_else(default_device_name),
@@ -303,6 +305,12 @@ async fn connect(app: tauri::State<'_, Arc<App>>) -> Result<View, AppMessage> {
 }
 
 #[tauri::command]
+fn set_exit_dns(app: tauri::State<Arc<App>>, enabled: bool) -> Result<View, AppMessage> {
+    app.paths.set_exit_dns(enabled).map_err(|error| AppMessage::OperationFailed(error.to_string()))?;
+    Ok(app.view(false))
+}
+
+#[tauri::command]
 fn disconnect(app: tauri::State<Arc<App>>) -> Result<View, AppMessage> {
     app.request_stop().map_err(|error| AppMessage::OperationFailed(error.to_string()))?;
     app.set_message(None);
@@ -406,7 +414,7 @@ fn main() {
         })
         .on_window_event(tray::window_event)
         .invoke_handler(tauri::generate_handler![
-            system_languages, set_tray_language, get_state, login, logout, connect, disconnect,
+            system_languages, set_tray_language, set_exit_dns, get_state, login, logout, connect, disconnect,
             netcheck::run_environment_check, updates::check_for_update, updates::install_update,
             updates::defer_update, updates::update_state,
         ])

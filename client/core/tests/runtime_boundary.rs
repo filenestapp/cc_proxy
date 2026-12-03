@@ -171,3 +171,24 @@ unsafe fn libc_geteuid() -> u32 {
     }
     geteuid()
 }
+
+#[test]
+fn exit_dns_keeps_split_routes_and_refuses_fallback_or_an_unpinned_entry() {
+    let mut spec = extract(&fixture("app-domains")).unwrap();
+    spec.resolver = ccproxy_core::runtime::Resolver::Exit;
+    for stun in [None, Some(StunPolicy::Reject), Some(StunPolicy::Proxy)] {
+        spec.stun = stun;
+        let config = render(&spec, None);
+        let accepted = |v: &Value| accept(&serde_json::to_vec(v).unwrap(), Path::new("/protected/cache.db"));
+        assert_eq!(accepted(&config).unwrap().0, spec);
+        assert_eq!(config["route"]["final"], "direct");
+        assert_eq!(config["dns"]["final"], "exit-dns");
+        assert_eq!(config["dns"]["servers"][1]["detour"], "egress");
+        let mut unsafe_config = config.clone();
+        unsafe_config["dns"]["servers"][1].as_object_mut().unwrap().remove("detour");
+        assert!(accepted(&unsafe_config).is_err());
+        let mut unpinned = config;
+        unpinned["outbounds"][0]["server"] = "entry.example.org".into();
+        assert!(accepted(&unpinned).is_err());
+    }
+}

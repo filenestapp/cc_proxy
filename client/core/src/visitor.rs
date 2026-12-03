@@ -44,6 +44,8 @@ const MAX_LOG_BYTES: u64 = 1 << 20;
 /// What `GET /v1/xtcp-visitor` returns. Every field is validated before it reaches a file frpc reads.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VisitorSpec {
+    #[serde(default)]
+    pub stun_address: Option<std::net::SocketAddrV4>,
     pub server_addr: String,
     pub server_port: u16,
     pub tls_server_name: String,
@@ -144,7 +146,7 @@ pub fn render_toml(spec: &VisitorSpec, ca_file: &Path) -> Result<String> {
 serverAddr = "{server}"
 serverPort = {server_port}
 loginFailExit = true
-auth.method = "token"
+{stun}auth.method = "token"
 auth.token = "{{{{ .Envs.FRP_AUTH_TOKEN }}}}"
 transport.tls.enable = true
 transport.tls.trustedCaFile = {ca}
@@ -164,6 +166,7 @@ keepTunnelOpen = true
 maxRetriesAnHour = 8
 minRetryInterval = 90
 "#,
+        stun = spec.stun_address.map(|addr| format!("natHoleStunServer = \"{addr}\"\n")).unwrap_or_default(),
         server = spec.server_addr,
         server_port = spec.server_port,
         ca = toml_string(&ca_file.display().to_string())?,
@@ -256,9 +259,10 @@ pub enum VisitorSync {
 pub fn sync_visitor(paths: &Paths, session: &Session) -> Result<VisitorSync> {
     let api = Api::new(&session.server)?;
     let etag = if paths.visitor_toml().exists() { session::read_file_trimmed(&paths.visitor_etag()) } else { None };
-    let reply = api.xtcp_visitor(&session.token, etag.as_deref())?;
+    let exit_dns = paths.exit_dns()?;
+    let reply = api.xtcp_visitor(&session.token, etag.as_deref(), exit_dns)?;
     let _g = session::lock(paths)?;
-    if !Session::is_current(paths, &session.id) {
+    if !Session::is_current(paths, &session.id) || exit_dns != paths.exit_dns()? {
         return Ok(VisitorSync::Superseded);
     }
     match reply {
@@ -282,6 +286,8 @@ pub fn sync_visitor(paths: &Paths, session: &Session) -> Result<VisitorSync> {
         VisitorFetch::Changed { etag, body } => {
             let spec: VisitorSpec = serde_json::from_slice(&body).context("visitor settings are not valid JSON")?;
             spec.validate()?;
+            anyhow::ensure!(!exit_dns || (spec.server_addr.parse::<std::net::IpAddr>().is_ok() && spec.stun_address.is_some()),
+                "exit DNS requires IP bootstrap addresses from the control plane");
             write_files(paths, &spec)?;
             write_atomic(&paths.visitor_etag(), etag.as_bytes(), false)?;
             Ok(VisitorSync::Updated)

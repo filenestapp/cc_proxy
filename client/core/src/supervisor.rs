@@ -193,6 +193,8 @@ struct Supervisor {
     running: Option<Value>,
     #[cfg(target_os = "linux")]
     stun_guard: Option<crate::linux_stun::Guard>,
+    #[cfg(target_os = "macos")]
+    dns_store: Option<system_configuration::dynamic_store::SCDynamicStore>,
 }
 
 impl Supervisor {
@@ -227,6 +229,14 @@ impl Supervisor {
         }
         let child = self.child.as_mut().context("missing sing-box process")?;
         if child.try_wait()?.is_none() {
+            #[cfg(target_os = "macos")]
+            if self.o.require_privileged {
+                if self.running.as_ref().is_some_and(|cfg| cfg["dns"]["final"] == "exit-dns") {
+                    if self.dns_store.is_none() { self.dns_store = Some(sysdns::exit_resolver()?); }
+                } else {
+                    self.dns_store = None;
+                }
+            }
             sysdns::apply(&self.o.config());
             if child.try_wait()?.is_none() {
                 #[cfg(target_os = "linux")]
@@ -448,6 +458,8 @@ pub fn run(o: Options) -> Result<()> {
         o, child: None, restarts: Vec::new(), route_generation: 0, running: None,
         #[cfg(target_os = "linux")]
         stun_guard: None,
+        #[cfg(target_os = "macos")]
+        dns_store: None,
     };
     if let Some(reason) = s.stop_reason() {
         s.status("stopped", &reason);

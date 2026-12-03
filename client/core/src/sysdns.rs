@@ -96,6 +96,25 @@ pub fn remove_resolver_files(dir: &Path, keep: &[String]) -> std::io::Result<()>
     Ok(())
 }
 
+/// A session-owned default resolver disappears when the supervisor exits, including after a crash.
+#[cfg(target_os = "macos")]
+pub fn exit_resolver() -> anyhow::Result<system_configuration::dynamic_store::SCDynamicStore> {
+    use core_foundation::{array::CFArray, base::TCFType, dictionary::CFDictionary, number::CFNumber, string::CFString};
+    use system_configuration::dynamic_store::SCDynamicStoreBuilder;
+
+    let store = SCDynamicStoreBuilder::new("aifree DNS").session_keys(true).build()
+        .ok_or_else(|| anyhow::anyhow!("could not open the macOS DNS configuration store"))?;
+    let settings = CFDictionary::from_CFType_pairs(&[
+        (CFString::new("InterfaceName"), CFString::new("*").as_CFType()),
+        (CFString::new("ServerAddresses"), CFArray::from_CFTypes(&[CFString::new(TUN_DNS)]).as_CFType()),
+        (CFString::new("SupplementalMatchDomains"), CFArray::from_CFTypes(&[CFString::new("")]).as_CFType()),
+        (CFString::new("SupplementalMatchOrders"), CFArray::from_CFTypes(&[CFNumber::from(1i32)]).as_CFType()),
+    ]);
+    anyhow::ensure!(store.set("State:/Network/Service/sg.aifree.desktop.exit-dns/DNS", settings.into_untyped()),
+        "could not install the macOS exit DNS resolver");
+    Ok(store)
+}
+
 fn resolver_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         Some(PathBuf::from("/etc/resolver"))

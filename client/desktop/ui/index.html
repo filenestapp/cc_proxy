@@ -65,6 +65,9 @@
   button.primary:not(:disabled):hover { background: var(--accent-hover); border-color: var(--accent-hover); }
   button.primary.on { background: var(--accent-soft); color: var(--accent); }
   button.primary.on:not(:disabled):hover { background: var(--panel); border-color: var(--accent); }
+  .dns-preference { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .dns-preference input { width: 18px; min-height: 18px; height: 18px; margin: 0; padding: 0; }
+  .dns-note { font-size: 0.83rem; margin: 5px 0 0; color: var(--muted); }
   .preferences { display: flex; align-items: center; flex: none; gap: 8px; }
   .preference-symbols { position: absolute; width: 0; height: 0; pointer-events: none; }
   .preference-menu { position: relative; }
@@ -280,6 +283,8 @@
       <h2 id="exit-ip-heading" data-i18n="public_exit_ip">Public exit IP</h2>
       <output id="v-public-exit">—</output>
     </section>
+    <label class="dns-preference"><input id="exit-dns" type="checkbox" aria-describedby="exit-dns-hint"><span data-i18n="exit_dns">Use exit DNS</span></label>
+    <p class="dns-note" id="exit-dns-hint" data-i18n="exit_dns_hint"></p>
     <dl class="account">
       <dt data-i18n="account">Account</dt><dd id="v-user">—</dd>
       <dt data-i18n="device">Device</dt><dd id="v-device">—</dd>
@@ -456,6 +461,8 @@ import { createPreferenceMenu } from "./preferences.mjs";
 
     text("v-user", v.login_username || "—");
     text("v-device", v.device || "—");
+    $("exit-dns").checked = Boolean(v.exit_dns);
+    $("exit-dns").disabled = Boolean(pending || v.want_connected || v.tunnel === "running" || stopping);
     const exit = disconnecting || pending === "logout" ? null : v.public_exit;
     $("v-public-exit").dataset.verified = String(exit?.state === "verified");
     const exitText = {
@@ -600,6 +607,7 @@ import { createPreferenceMenu } from "./preferences.mjs";
     });
   });
   $("toggle").addEventListener("click", () => run(view.want_connected || view.tunnel === "running" ? "disconnect" : "connect"));
+  $("exit-dns").addEventListener("change", () => run("set_exit_dns", { enabled: $("exit-dns").checked }));
   $("logout").addEventListener("click", () => run("logout"));
   $("update-install").addEventListener("click", () => availableUpdate ? installUpdate() : checkForUpdate());
   $("update-later").addEventListener("click", deferUpdate);

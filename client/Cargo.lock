@@ -530,6 +530,7 @@ name = "ccproxy-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "core-foundation 0.9.4",
  "crabtables",
  "dirs 5.0.1",
  "gethostname",
@@ -537,6 +538,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "system-configuration",
  "ureq",
  "windows-sys 0.61.2",
 ]
