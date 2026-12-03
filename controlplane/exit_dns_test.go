@@ -25,6 +25,10 @@ func TestExitDNSIsRequestedPerDevice(t *testing.T) {
 		cfg.DNS.Servers[1]["detour"] != "egress" {
 		t.Fatal("expected split traffic routing with only FakeIP and authenticated exit DNS")
 	}
+	// DNS alone is meaningful on a device without any application traffic rules.
+	put(`{"client_policy":{"domain_suffix":[]}}`, 200)
+	config("mode=app&exit_dns=1", "", 200)
+	config("mode=app", "", 409)
 }
 
 func TestExitDNSUsesTheExistingResolverBehindTheUserInbound(t *testing.T) {

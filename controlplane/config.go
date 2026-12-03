@@ -324,7 +324,7 @@ func buildClientConfig(h host, user boundUser, d credential, policy clientPolicy
 	if domainCount == 0 && mode == "domain" {
 		return nil, failure(409, "client_policy.domain_suffix is empty; domain mode would tunnel nothing")
 	}
-	if domainCount+len(policy.ProcessName)+len(policy.ProcessPath) == 0 {
+	if domainCount+len(policy.ProcessName)+len(policy.ProcessPath) == 0 && !capabilities.exitDNS {
 		return nil, failure(409, "client_policy has no process or domain rules; app mode would tunnel nothing")
 	}
 
