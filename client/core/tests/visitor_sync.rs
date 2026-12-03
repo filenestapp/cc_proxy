@@ -273,3 +273,55 @@ fn an_older_control_plane_without_the_visitor_endpoint_still_connects() {
     assert!(Session::load(&paths).is_none());
     fs::remove_dir_all(&paths.dir).unwrap();
 }
+
+#[test]
+fn exit_dns_preference_survives_sign_in_and_refuses_an_old_split_dns_response() {
+    use ccproxy_core::sync::sync_once;
+    let paths = state("exit-dns");
+    let srv = server();
+    assert!(!paths.exit_dns().unwrap());
+    fs::write(paths.etag(), "old-client-tag").unwrap();
+    fs::write(paths.visitor_etag(), "old-visitor-tag").unwrap();
+    paths.set_exit_dns(true).unwrap();
+    assert!(!paths.etag().exists() && !paths.visitor_etag().exists());
+    let session = signed_in(&paths, &srv.url);
+    assert!(paths.exit_dns().unwrap());
+    let split = include_str!("fixtures/app-domains.json");
+    srv.route("/v1/config", ok("split", split));
+    assert!(sync_once(&paths, &session, "app").is_err());
+    assert!(!paths.config().exists());
+    fs::write(paths.config(), split).unwrap();
+    fs::write(paths.etag(), "split").unwrap();
+    srv.route("/v1/config", status(304, ""));
+    assert!(sync_once(&paths, &session, "app").is_err());
+    let lock = ccproxy_core::commands::try_connection_lock(&paths).unwrap().unwrap();
+    assert!(paths.set_exit_dns(false).is_err());
+    drop(lock);
+    paths.set_exit_dns(false).unwrap();
+    assert!(!paths.exit_dns().unwrap());
+    srv.route("/v1/config", ok("split", split));
+    assert_eq!(sync_once(&paths, &session, "app").unwrap(), SyncOutcome::Updated);
+    fs::remove_dir_all(paths.dir).unwrap();
+}
+
+#[test]
+fn exit_dns_requires_numeric_xtcp_bootstrap_endpoints() {
+    let paths = state("exit-dns-bootstrap");
+    let srv = server();
+    let session = signed_in(&paths, &srv.url);
+    paths.set_exit_dns(true).unwrap();
+    let legacy = visitor_json("frps-token-0123456789abcdef", 20440, "ready");
+    srv.route("/v1/xtcp-visitor", ok("old", &legacy));
+    assert!(sync_visitor(&paths, &session).is_err());
+    assert!(!paths.visitor_toml().exists());
+
+    let mut spec: serde_json::Value = serde_json::from_str(&legacy).unwrap();
+    spec["server_addr"] = "203.0.113.2".into();
+    spec["stun_address"] = "192.0.2.1:3478".into();
+    srv.route("/v1/xtcp-visitor", ok("pinned", &spec.to_string()));
+    assert_eq!(sync_visitor(&paths, &session).unwrap(), VisitorSync::Updated);
+    let config = fs::read_to_string(paths.visitor_toml()).unwrap();
+    assert!(config.contains("natHoleStunServer = \"192.0.2.1:3478\""));
+    assert!(config.contains("serverAddr = \"203.0.113.2\""));
+    fs::remove_dir_all(paths.dir).unwrap();
+}

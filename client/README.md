@@ -24,6 +24,14 @@ aifree --version
 
 For an upgrade, verify and extract the new archive into its versioned directory. Disconnect the client and repoint the installed link to that directory before reconnecting.
 
+## Desktop exit DNS
+
+While disconnected, select **Use exit DNS** on the device's connection card. This preference is stored in the local OS user's aifree state directory and applies on the next connection. With the option off, the existing split DNS policy applies.
+
+With exit DNS on, the client sends intercepted unicast DNS queries as DNS-over-TCP through its authenticated VLESS outbound. The managed exit handles the reserved destination `192.0.2.53:53` internally using its existing resolver; it opens no public DNS listener. Existing matched IPv4 domains still receive FakeIP answers and their hostnames travel through the proxy. Other domains receive the exit resolver's answers and follow their usual traffic routes. A resolver failure can therefore interrupt name resolution until the exit recovers. On macOS the supervisor owns a temporary system resolver and a dedicated PF anchor under the standard Apple anchor. On Linux an owner-bound nftables table blocks DNS sent directly on physical interfaces. Windows uses the bundled TUN's strict-route DNS filtering. Disconnecting releases the tunnel DNS settings.
+
+Deploy the updated control plane and let the exit Agent confirm its new server config before enabling upgraded clients. The control plane supplies numeric public-entry, rendezvous and STUN bootstrap endpoints for this mode. DNS protection applies during the tunnel connection. Applications using their own HTTPS DNS resolver follow the routing policy for that HTTPS connection. Local multicast name discovery is outside the system unicast DNS path.
+
 ## Use the terminal client
 
 Run the client as the OS user that owns the device session. On macOS and Linux, `connect` invokes `sudo` for the tunnel supervisor. On Windows it prompts through UAC. The signed-in user retains ownership of config sync and the XTCP visitor.

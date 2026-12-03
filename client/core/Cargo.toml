@@ -14,6 +14,10 @@ ureq.workspace = true
 dirs.workspace = true
 gethostname.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.9"
+system-configuration = "0.7"
+
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 

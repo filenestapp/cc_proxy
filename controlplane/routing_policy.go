@@ -153,7 +153,7 @@ func validateRoutingPolicyChange(ctx context.Context, db database, value fields)
 	// The default STUN policy gives the longest app-mode config. Reserve space for it
 	// even when an administrator has selected direct.
 	policy.STUN = "proxy"
-	if _, err := renderClientConfig(entry, user, device, policy, "app", clientConfigCapabilities{exactDomains: true, stun: true}); err != nil {
+	if _, err := renderClientConfig(entry, user, device, policy, "app", clientConfigCapabilities{exactDomains: true, stun: true, exitDNS: true}); err != nil {
 		return err
 	}
 	if hasDomains {

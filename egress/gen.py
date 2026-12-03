@@ -178,6 +178,15 @@ def build_server(inv):
                 used_ips.append(ip)
         # Users without an egress IP get no rule and fall through to the final reject.
 
+    dns_match = {"ip_cidr": ["192.0.2.53/32"], "network": "tcp", "port": 53, "action": "hijack-dns"}
+    dns_rules = []
+    assigned = [rule["inbound"][0] for rule in route_rules if "inbound" in rule]
+    if assigned:
+        dns_rules.append({"inbound": assigned, **dns_match})
+    for rule in route_rules:
+        if "auth_user" in rule:
+            dns_rules.append({"auth_user": rule["auth_user"], **dns_match})
+
     # Exits are IPv4-only: an IPv6 destination would leave from the host's default IPv6 source, outside the
     # user's assigned address (sing-box dials IPv6 separately from inet4_bind_address).
     block_rules = [{"ip_cidr": ["::/0"], "action": "reject"}]
@@ -198,8 +207,6 @@ def build_server(inv):
         "log": {"level": server.get("log_level", "info"), "timestamp": True},
         "dns": {
             "servers": [{"type": "local", "tag": "local"}],
-            # Resolve AAAA-free: the egress path is IPv4-only in the first version.
-            "strategy": "ipv4_only",
         },
         "inbounds": ([vless_inbound(server, "vless-in", server["listen_port"], shared_users)]
                      if server.get("listen_port") else []) + own_inbounds,
@@ -207,7 +214,7 @@ def build_server(inv):
         "route": {
             # Destination IP rules only see destinations that are IPs. Resolve domains first (IPv4 only), or a name
             # that resolves to a private or blocked address would slip past block_rules.
-            "rules": [{"action": "sniff"}, {"action": "resolve", "strategy": "ipv4_only"}]
+            "rules": dns_rules + [{"action": "sniff"}, {"action": "resolve", "strategy": "ipv4_only"}]
                      + block_rules + route_rules,
             # Unmatched credentials (no egress IP) are dropped instead of leaving via the host's main IP.
             "final": "deny",

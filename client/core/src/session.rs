@@ -109,6 +109,29 @@ impl Paths {
     }
     pub fn session(&self) -> PathBuf { self.dir.join("session.json") }
     pub fn config(&self) -> PathBuf { self.dir.join("sing-box.json") }
+    pub fn exit_dns(&self) -> Result<bool> {
+        match fs::symlink_metadata(self.dir.join("use-exit-dns")) {
+            Ok(metadata) if metadata.is_file() => Ok(true),
+            Ok(_) => anyhow::bail!("invalid DNS preference file"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+    pub fn set_exit_dns(&self, enabled: bool) -> Result<()> {
+        let _connection = crate::commands::try_connection_lock(self)?
+            .context("disconnect before changing DNS settings")?;
+        let _guard = lock(self)?;
+        if self.exit_dns()? == enabled { return Ok(()); }
+        // Invalidate both conditional requests before committing the new preference.
+        for path in [self.etag(), self.visitor_etag()] {
+            match fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        let path = self.dir.join("use-exit-dns");
+        if enabled { write_atomic(&path, b"1", true) } else { Ok(fs::remove_file(path)?) }
+    }
     pub fn etag(&self) -> PathBuf { self.dir.join("config.etag") }
     pub fn stop(&self) -> PathBuf { self.dir.join("stop") }
     pub fn heartbeat(&self) -> PathBuf { self.dir.join("heartbeat") }

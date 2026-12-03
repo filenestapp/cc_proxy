@@ -8,15 +8,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	"github.com/jackc/pgx/v5"
 )
 
 const (
+	// An authenticated VLESS destination consumed by the exit, never dialed on the client.
+	exitDNSAddress = "192.0.2.53"
 	vlessFlow      = "xtls-rprx-vision"
 	fakeIPRange    = "198.18.0.0/15"
 	tunAddress     = "172.19.0.1/30"
@@ -140,9 +146,11 @@ func buildServerConfig(h host, users []boundUser, devices []credential) configOb
 
 	inbounds := make([]configObject, 0, len(users))
 	outbounds := make([]configObject, 0)
+	var dnsInbounds []string
 	seenIPs := make(map[string]bool)
 	for _, user := range users {
 		inTag, outTag := "user-"+user.Name, "egress-"+user.IP
+		dnsInbounds = append(dnsInbounds, inTag)
 		inbounds = append(inbounds, configObject{{"type", "vless"}, {"tag", inTag}, {"listen", "::"},
 			{"listen_port", user.Port}, {"users", orEmpty(byUser[user.Name])}, {"tls", tls}})
 		rules = append(rules, configObject{{"inbound", []string{inTag}}, {"outbound", outTag}})
@@ -151,10 +159,16 @@ func buildServerConfig(h host, users []boundUser, devices []credential) configOb
 			seenIPs[user.IP] = true
 		}
 	}
+	if len(dnsInbounds) > 0 {
+		dnsRule := configObject{{"inbound", dnsInbounds}, {"ip_cidr", []string{exitDNSAddress + "/32"}}, {"network", "tcp"}, {"port", 53}, {"action", "hijack-dns"}}
+		rules = append([]configObject{dnsRule}, rules...)
+	}
 	outbounds = append(outbounds, configObject{{"type", "block"}, {"tag", "deny"}})
 	return configObject{
 		{"log", configObject{{"level", "info"}, {"timestamp", true}}},
-		{"dns", configObject{{"servers", []configObject{{{"type", "local"}, {"tag", "local"}}}}, {"strategy", "ipv4_only"}}},
+		// System clients may ask the exit resolver for AAAA even when their own connection is direct.
+		// The resolve rule and default_domain_resolver below still constrain exit dials to IPv4.
+		{"dns", configObject{{"servers", []configObject{{{"type", "local"}, {"tag", "local"}}}}}},
 		{"inbounds", inbounds}, {"outbounds", outbounds},
 		{"route", configObject{{"rules", rules}, {"final", "deny"},
 			{"default_domain_resolver", configObject{{"server", "local"}, {"strategy", "ipv4_only"}}}}},
@@ -174,6 +188,7 @@ type clientPolicy struct {
 
 type clientConfigCapabilities struct {
 	exactDomains bool
+	exitDNS      bool
 	stun         bool
 }
 
@@ -207,6 +222,22 @@ func normalizeProxiedDomains(rules []string) ([]string, error) {
 		domains = append(domains, domain)
 	}
 	return domains, nil
+}
+
+// Resolve tunnel infrastructure on the control plane so bringing the tunnel up
+// never requires a DNS query through the tunnel it is about to establish.
+func bootstrapAddress(ctx context.Context, host string) (string, error) {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.String(), nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	addresses, err := net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
+	if err != nil || len(addresses) == 0 {
+		return "", failure(503, "could not resolve the exit DNS bootstrap endpoint")
+	}
+	slices.SortFunc(addresses, netip.Addr.Compare)
+	return addresses[0].Unmap().String(), nil
 }
 
 func clientConfig(ctx context.Context, db database, identity deviceIdentity, mode string, capabilities clientConfigCapabilities) (renderedConfig, error) {
@@ -250,6 +281,12 @@ func clientConfig(ctx context.Context, db database, identity deviceIdentity, mod
 			return renderedConfig{}, err
 		}
 	}
+	if capabilities.exitDNS {
+		h.PublicHost, err = bootstrapAddress(ctx, h.PublicHost)
+		if err != nil {
+			return renderedConfig{}, err
+		}
+	}
 	return renderClientConfig(h, u, d, policy, mode, capabilities)
 }
 
@@ -287,7 +324,7 @@ func buildClientConfig(h host, user boundUser, d credential, policy clientPolicy
 	if domainCount == 0 && mode == "domain" {
 		return nil, failure(409, "client_policy.domain_suffix is empty; domain mode would tunnel nothing")
 	}
-	if domainCount+len(policy.ProcessName)+len(policy.ProcessPath) == 0 {
+	if domainCount+len(policy.ProcessName)+len(policy.ProcessPath) == 0 && !capabilities.exitDNS {
 		return nil, failure(409, "client_policy has no process or domain rules; app mode would tunnel nothing")
 	}
 
@@ -307,7 +344,13 @@ func buildClientConfig(h host, user boundUser, d credential, policy clientPolicy
 			return nil, failure(409, "client_policy.stun must be one of proxy, reject, direct")
 		}
 	}
+	if capabilities.exitDNS && len(addresses) == 1 {
+		addresses = append(addresses, tunIPv6Address)
+	}
 	tun := configObject{{"type", "tun"}, {"tag", "tun-in"}, {"address", addresses}, {"auto_route", true}, {"stack", "mixed"}}
+	if capabilities.exitDNS {
+		tun = append(tun, configField{"dns_mode", "hijack"})
+	}
 	if mode == "domain" {
 		tun = append(tun, configField{"route_address", []string{fakeIPRange, "172.19.0.0/30"}})
 	} else {
@@ -327,18 +370,28 @@ func buildClientConfig(h host, user boundUser, d credential, policy clientPolicy
 			continue
 		}
 		match := configField{domains.key, domains.names}
+		fakeRule := configObject{match, {"server", "fakeip"}}
+		if capabilities.exitDNS {
+			fakeRule = append(fakeRule, configField{"query_type", []string{"A"}})
+		}
 		dnsRules = append(dnsRules,
 			configObject{match, {"query_type", []string{"AAAA"}}, {"action", "predefined"}, {"rcode", "NOERROR"}},
-			configObject{match, {"server", "fakeip"}})
+			fakeRule)
 		matchers = append(matchers, match)
 	}
 	directDNS := configObject{{"type", policy.DirectDNS}, {"tag", "direct-dns"}}
 	if policy.DirectDNS != "dhcp" && policy.DirectDNS != "local" {
 		directDNS = configObject{{"type", "udp"}, {"tag", "direct-dns"}, {"server", policy.DirectDNS}}
 	}
+	resolverTag := "direct-dns"
+	if capabilities.exitDNS {
+		resolverTag = "exit-dns"
+		directDNS = configObject{{"type", "tcp"}, {"tag", resolverTag}, {"server", exitDNSAddress}, {"detour", "egress"}}
+		rules = append(rules, configObject{{"port", 53}, {"action", "hijack-dns"}}, configObject{{"port", 853}, {"outbound", "egress"}})
+	}
 	dns := configObject{
 		{"servers", []configObject{{{"type", "fakeip"}, {"tag", "fakeip"}, {"inet4_range", fakeIPRange}}, directDNS}},
-		{"rules", dnsRules}, {"final", "direct-dns"},
+		{"rules", dnsRules}, {"final", resolverTag},
 	}
 	matchers = append(matchers, configField{"ip_cidr", []string{fakeIPRange}})
 	if mode == "app" && len(policy.ProcessName) != 0 {
@@ -355,7 +408,7 @@ func buildClientConfig(h host, user boundUser, d credential, policy clientPolicy
 	for _, match := range matchers {
 		rules = append(rules, configObject{match, {"outbound", "egress"}})
 	}
-	route := configObject{{"rules", rules}, {"final", "direct"}, {"auto_detect_interface", true}, {"default_domain_resolver", "direct-dns"}}
+	route := configObject{{"rules", rules}, {"final", "direct"}, {"auto_detect_interface", true}, {"default_domain_resolver", resolverTag}}
 	if mode == "app" {
 		route = append(route, configField{"find_process", true})
 	}
