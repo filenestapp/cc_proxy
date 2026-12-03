@@ -26,3 +26,34 @@ func TestExitDNSIsRequestedPerDevice(t *testing.T) {
 		t.Fatal("expected split traffic routing with only FakeIP and authenticated exit DNS")
 	}
 }
+
+func TestExitDNSUsesTheExistingResolverBehindTheUserInbound(t *testing.T) {
+	cfg, err := renderConfig(buildServerConfig(host{}, []boundUser{{Name: "alice", IP: "203.0.113.2", Port: 20000}}, nil))
+	require(t, err)
+	var result struct {
+		DNS struct {
+			Strategy string
+			Servers  []struct{ Type string }
+		}
+		Inbounds []struct{ Type string }
+		Route    struct {
+			Final string
+			Rules []struct {
+				Action, Network string
+				Port            int
+				Inbound         []string
+				CIDR            []string `json:"ip_cidr"`
+			}
+		}
+	}
+	require(t, json.Unmarshal(cfg.Body, &result))
+	if len(result.Inbounds) != 1 || result.Inbounds[0].Type != "vless" || result.Route.Final != "deny" ||
+		len(result.DNS.Servers) != 1 || result.DNS.Servers[0].Type != "local" || result.DNS.Strategy != "" {
+		t.Fatal("DNS must use the exit resolver, support AAAA queries and require the existing VLESS listener")
+	}
+	rule := result.Route.Rules[0]
+	if rule.Action != "hijack-dns" || rule.Network != "tcp" || rule.Port != 53 || len(rule.Inbound) != 1 ||
+		rule.Inbound[0] != "user-alice" || len(rule.CIDR) != 1 || rule.CIDR[0] != "192.0.2.53/32" {
+		t.Fatalf("unexpected exit DNS rule: %+v", rule)
+	}
+}
