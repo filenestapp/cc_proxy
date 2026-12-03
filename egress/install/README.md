@@ -1,5 +1,8 @@
 # Exit-node installer and Go agent
 
+For configuring a relay ingress, enabling a line, operating the observer, and
+returning clients to Direct mode, see [Relay routes](../../docs/relay-routes.md).
+
 An exit host is added in the control-plane console and installed with one copied command. The node runs two
 programs, both downloaded and checked by the installer:
 

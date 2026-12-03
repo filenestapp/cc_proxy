@@ -5,7 +5,7 @@ use ccproxy_core::api::Api;
 use ccproxy_core::commands::{self, Connected, Effects, LoggedOut, Tunnel, HEARTBEAT_TIMEOUT_SECS};
 use ccproxy_core::session::{self, Paths, Session};
 use ccproxy_core::supervisor::{self, Status};
-use ccproxy_core::sync::{sync_once, sync_with_visitor, SyncOutcome};
+use ccproxy_core::sync::{sync_once, sync_with_route, SyncOutcome};
 use ccproxy_core::visitor::{self, Launcher, VisitorProcess};
 use ccproxy_core::{
     control_plane_url, default_device_name, elevate, platform, runtime, DEFAULT_MODE,
@@ -254,7 +254,7 @@ struct CliEffects {
 
 impl Effects for CliEffects {
     fn sync(&self, paths: &Paths, session: &Session) -> Result<SyncOutcome> {
-        sync_with_visitor(paths, session, DEFAULT_MODE)
+        sync_with_route(paths, session, DEFAULT_MODE)
     }
 
     fn launch_supervisor(&self, paths: &Paths, id: &str) -> Result<()> {
@@ -328,7 +328,7 @@ fn main() -> Result<()> {
         Cmd::Sync { mode, visitor } => {
             let session = require_session(&paths)?;
             let outcome = if visitor {
-                sync_with_visitor(&paths, &session, &mode)?
+                sync_with_route(&paths, &session, &mode)?
             } else {
                 sync_once(&paths, &session, &mode)?
             };
@@ -485,7 +485,7 @@ fn monitor(
         if Instant::now() >= next_sync {
             next_sync = Instant::now() + interval;
             let session = tunnel.session(paths).context("the device session ended")?;
-            match sync_with_visitor(paths, &session, DEFAULT_MODE) {
+            match sync_with_route(paths, &session, DEFAULT_MODE) {
                 Ok(SyncOutcome::Updated) => println!("config updated"),
                 Ok(SyncOutcome::Unchanged) => {}
                 Ok(SyncOutcome::SignedOut) => {
@@ -493,7 +493,7 @@ fn monitor(
                     return Ok(());
                 }
                 Ok(SyncOutcome::Superseded) => return Ok(()),
-                Ok(SyncOutcome::Unassigned(message) | SyncOutcome::XtcpUnavailable(message)) => {
+                Ok(SyncOutcome::Unassigned(message) | SyncOutcome::XtcpUnavailable(message) | SyncOutcome::RelayUnavailable(message)) => {
                     bail!("{message}")
                 }
                 Err(error) => {

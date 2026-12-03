@@ -285,7 +285,7 @@ class InstallScriptTest(GoControlPlaneFixture):
             f.write(self.get("/install/exit.sh")[2])
         self.cp = type("CP", (), {"url": self.base})
 
-    def seed_singbox(self, os_name):
+    def seed_singbox(self, os_name, relay=True):
         """An installed sing-box with the pinned digest's marker: the installer keeps it (no download)."""
         if REAL_ARCHIVES:
             return
@@ -297,6 +297,9 @@ class InstallScriptTest(GoControlPlaneFixture):
         os.chmod(path, 0o755)
         with open(self.p("opt", "ccproxy-exit", "sing-box.sha256"), "w") as f:
             f.write(self.pins["assets"]["%s-%s" % (os_name, ARCH)]["sha256"] + "\n")
+
+        if relay:
+            self.seed_frpc(os_name)
 
     def seed_frpc(self, os_name, verify_ok=True):
         """An installed frpc with the pinned digest's marker. Its `verify` accepts a configuration with an xtcp proxy
@@ -436,7 +439,7 @@ class InstallScriptTest(GoControlPlaneFixture):
         self.assertIn("ccproxy-exit-agent ips up eth1 ", ips_unit)
         self.assertIn("Wants=ccproxy-exit-ips.service", read_text(os.path.join(units, "ccproxy-exit-singbox.service")))
         calls = self.calls_text()
-        self.assertIn("systemctl enable ccproxy-exit-ips.service ccproxy-exit-singbox.service ccproxy-exit-agent.service", calls)
+        self.assertIn("systemctl enable ccproxy-exit-ips.service ccproxy-exit-singbox.service ccproxy-exit-agent.service ccproxy-exit-relay-frpc.service", calls)
         self.assertIn("systemctl restart ccproxy-exit-agent.service", calls)
 
         r = self.run_script("--no-iface", os_name="Linux")       # rerun drops the IP unit
@@ -586,13 +589,13 @@ class InstallScriptTest(GoControlPlaneFixture):
         self.assertLess(calls.index("launchctl bootstrap system %s" % plist), calls.index("launchctl bootstrap system %s" % agent_plist))
         self.assertIn("frpc.log", read_text(self.p("etc", "newsyslog.d", "ccproxy-exit.conf")))
 
-        # The host goes back to the public entry: a rerun removes frpc and its credentials.
+        # Returning to public entry removes XTCP credentials and retains the shared frpc executable.
         self.assertEqual(self.admin("DELETE", "/admin/hosts/hk-1/xtcp")[0], 200)
         open(self.calls, "w").close()
         r = self.run_script()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("removed frpc", r.stderr)
-        for gone in (plist, conf, self.p("etc", "ccproxy-exit", "frp-ca.pem"), self.p("opt", "ccproxy-exit", "bin", "frpc"),
+        for gone in (plist, conf, self.p("etc", "ccproxy-exit", "frp-ca.pem"),
                      self.p("opt", "ccproxy-exit", "libexec", "frpc-ctl"),
                      self.p("var", "lib", "ccproxy-exit", "agent", "frpc-admin.secret")):
             self.assertFalse(os.path.exists(gone), gone)
@@ -616,7 +619,7 @@ class InstallScriptTest(GoControlPlaneFixture):
         self.assertIn("Restart=always", unit)
         self.assertIn("WantedBy=multi-user.target", unit)
         calls = self.calls_text()
-        self.assertIn("systemctl enable ccproxy-exit-singbox.service ccproxy-exit-agent.service ccproxy-exit-frpc.service", calls)
+        self.assertIn("systemctl enable ccproxy-exit-singbox.service ccproxy-exit-agent.service ccproxy-exit-relay-frpc.service ccproxy-exit-frpc.service", calls)
         self.assertIn("systemctl restart ccproxy-exit-frpc.service", calls)
         self.assertLess(calls.index("systemctl restart ccproxy-exit-frpc.service"), calls.index("systemctl restart ccproxy-exit-agent.service"))
         # A rerun keeps the admin password, so the running frpc and the agent keep agreeing on it.
@@ -633,7 +636,7 @@ class InstallScriptTest(GoControlPlaneFixture):
         if REAL_ARCHIVES:
             self.skipTest("uses fake archives")
         self.enable_xtcp()
-        self.seed_singbox("linux")   # sing-box is in place; the fake frpc archive cannot match its pin
+        self.seed_singbox("linux", relay=False)   # sing-box is in place; the fake frpc archive cannot match its pin
         r = self.run_script("--cp", self.cp.url, "--cafile", self.ca, "--token-file", self.token_file, os_name="Linux")
         self.assert_nothing_installed(r, "frpc SHA-256 does not match the pinned digest")
         self.assertNotIn(self.XTCP["auth_token"], r.stdout + r.stderr)

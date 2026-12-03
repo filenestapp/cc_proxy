@@ -3,8 +3,64 @@
 use crate::api::{Api, ConfigFetch};
 use crate::session::{self, read_etag, write_atomic, Paths, Session};
 use crate::visitor::{self, VisitorSync};
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::fs;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutePreference {
+    Direct,
+    Relay,
+}
+impl Default for RoutePreference {
+    fn default() -> Self {
+        Self::Direct
+    }
+}
+#[derive(Serialize, Deserialize)]
+struct StoredRoutePreference {
+    server: String,
+    user: String,
+    device: String,
+    preference: RoutePreference,
+    #[serde(default)]
+    relay_id: u64,
+}
+pub fn route_preference(paths: &Paths, session: &Session) -> RoutePreference {
+    let Ok(data) = fs::read(paths.route_preference(session)) else {
+        return RoutePreference::Direct;
+    };
+    let Ok(stored) = serde_json::from_slice::<StoredRoutePreference>(&data) else {
+        return RoutePreference::Direct;
+    };
+    (stored.server == session.server && stored.user == session.user && stored.device == session.device)
+        .then_some(stored.preference)
+        .unwrap_or(RoutePreference::Direct)
+}
+pub fn set_route_preference(paths: &Paths, session: &Session, preference: RoutePreference) -> Result<()> {
+    let _route = session::route_lock(paths)?;
+    let _g = session::lock(paths)?;
+    anyhow::ensure!(Session::is_current(paths, &session.id), "the signed-in session changed");
+    for path in [paths.etag(), paths.visitor_etag()] {
+        if let Err(error) = fs::remove_file(path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(error.into());
+            }
+        }
+    }
+    write_atomic(
+        &paths.route_preference(session),
+        &serde_json::to_vec(&StoredRoutePreference {
+            server: session.server.clone(),
+            user: session.user.clone(),
+            device: session.device.clone(),
+            preference,
+            relay_id: 0,
+        })?,
+        true,
+    )
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SyncOutcome {
@@ -20,6 +76,7 @@ pub enum SyncOutcome {
     /// The exit host uses XTCP, but this device cannot get a working visitor: carries the reason. The visitor files
     /// were removed (or never written); the tunnel must stop, since sing-box dials the visitor.
     XtcpUnavailable(String),
+    RelayUnavailable(String),
 }
 
 /// One poll. `mode` is the sing-box client mode to request (see [`crate::DEFAULT_MODE`]).
@@ -27,21 +84,29 @@ pub enum SyncOutcome {
 /// The request runs without any lock; its result is applied only if `session` is still the stored session, checked
 /// and applied under [`session::lock`] (review finding CC-07).
 pub fn sync_once(paths: &Paths, session: &Session, mode: &str) -> Result<SyncOutcome> {
+    sync_once_with(paths, session, mode, false, |body| Ok(body.to_vec()))
+}
+fn sync_once_with(paths: &Paths, session: &Session, mode: &str, relayed: bool, transform: impl FnOnce(&[u8]) -> Result<Vec<u8>>) -> Result<SyncOutcome> {
     let api = Api::new(&session.server)?;
     // Refresh an unreadable or missing config, including a copy left by the legacy privileged client.
     let readable_config = crate::fsguard::open_no_follow(&paths.config())
         .is_ok_and(|file| file.metadata().is_ok_and(|metadata| metadata.is_file()));
     let etag = if readable_config { read_etag(paths) } else { None };
-    let reply = api.config(&session.token, mode, etag.as_deref())?;
+    let remote_etag = etag.as_deref().and_then(|tag| {
+        if relayed { tag.strip_prefix("relay:") } else { (!tag.starts_with("relay:")).then_some(tag) }
+    });
+    let reply = api.config(&session.token, mode, remote_etag)?;
     let _g = session::lock(paths)?;
     if !Session::is_current(paths, &session.id) {
         return Ok(SyncOutcome::Superseded);
     }
     match reply {
-        ConfigFetch::NotModified => Ok(SyncOutcome::Unchanged),
+        ConfigFetch::NotModified if remote_etag.is_some() => Ok(SyncOutcome::Unchanged),
+        ConfigFetch::NotModified => bail!("control plane returned 304 without a matching route configuration"),
         ConfigFetch::Changed { etag, body } => {
-            write_atomic(&paths.config(), &body, true)?;
-            write_atomic(&paths.etag(), etag.as_bytes(), false)?;
+            write_atomic(&paths.config(), &transform(&body)?, true)?;
+            let tag = if relayed { format!("relay:{etag}") } else { etag };
+            write_atomic(&paths.etag(), tag.as_bytes(), false)?;
             Ok(SyncOutcome::Updated)
         }
         ConfigFetch::Unauthorized => {
@@ -55,6 +120,73 @@ pub fn sync_once(paths: &Paths, session: &Session, mode: &str) -> Result<SyncOut
             Ok(SyncOutcome::Unassigned(msg))
         }
     }
+}
+
+fn relay_config(body: &[u8], bind_port: u16) -> Result<Vec<u8>> {
+    let mut config: serde_json::Value = serde_json::from_slice(body).context("config is not JSON")?;
+    let outbound = config
+        .pointer_mut("/outbounds/0")
+        .and_then(|value| value.as_object_mut())
+        .ok_or_else(|| anyhow::anyhow!("config has no egress outbound"))?;
+    if outbound.get("tag").and_then(|value| value.as_str()) != Some("egress") {
+        bail!("config's first outbound is not egress");
+    }
+    outbound.insert("server".into(), serde_json::Value::String(visitor::BIND_ADDR.into()));
+    outbound.insert("server_port".into(), serde_json::Value::Number(bind_port.into()));
+    Ok(serde_json::to_vec(&config)?)
+}
+fn rewrite_relay_config(paths: &Paths) -> Result<bool> {
+    let info = visitor::read_info(paths)
+        .ok_or_else(|| anyhow::anyhow!("the selected relay has no visitor configuration"))?;
+    let original = fs::read(paths.config()).context("reading the tunnel config")?;
+    let rewritten = relay_config(&original, info.bind_port)?;
+    if original != rewritten {
+        write_atomic(&paths.config(), &rewritten, true)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn gate_relay_config(paths: &Paths) -> Result<()> {
+    let original = match fs::read(paths.config()) {
+        Ok(value) => value,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).context("reading the tunnel config"),
+    };
+    let config: serde_json::Value = serde_json::from_slice(&original).context("config is not JSON")?;
+    let port = config
+        .pointer("/outbounds/0/server_port")
+        .and_then(|value| value.as_u64())
+        .ok_or_else(|| anyhow::anyhow!("config has no egress port"))?;
+    let rewritten = relay_config(&original, u16::try_from(port).context("config egress port is invalid")?)?;
+    if rewritten != original {
+        write_atomic(&paths.config(), &rewritten, true)?;
+    }
+    Ok(())
+}
+
+// Called under the session lock, before a visitor for a different line can reach disk.
+pub(crate) fn pin_relay_identity_locked(paths: &Paths, session: &Session, route_id: u64) -> Result<bool> {
+    let Ok(data) = fs::read(paths.route_preference(session)) else {
+        return Ok(false);
+    };
+    let mut stored: StoredRoutePreference =
+        serde_json::from_slice(&data).context("reading the route preference")?;
+    if stored.server != session.server
+        || stored.user != session.user
+        || stored.device != session.device
+        || stored.preference != RoutePreference::Relay
+    {
+        return Ok(false);
+    }
+    if stored.relay_id != 0 && stored.relay_id != route_id {
+        return Ok(false);
+    }
+    if stored.relay_id == 0 {
+        stored.relay_id = route_id;
+        write_atomic(&paths.route_preference(session), &serde_json::to_vec(&stored)?, true)?;
+    }
+    Ok(true)
 }
 
 /// Poll the tunnel config and XTCP visitor for the CLI and desktop app. The visitor and its tunnel entry must agree.
@@ -80,4 +212,54 @@ pub fn sync_with_visitor(paths: &Paths, session: &Session, mode: &str) -> Result
         return Ok(SyncOutcome::XtcpUnavailable(format!("{e:#}")));
     }
     Ok(if changed { SyncOutcome::Updated } else { config })
+}
+
+pub fn sync_with_relay(paths: &Paths, session: &Session, mode: &str) -> Result<SyncOutcome> {
+    // Close the public-entry route before asking for relay credentials. A 204, 409, or timeout must never leave a
+    // selected Relay connection pointing at its old public egress.
+    {
+        let _g = session::lock(paths)?;
+        if !Session::is_current(paths, &session.id) {
+            return Ok(SyncOutcome::Superseded);
+        }
+        gate_relay_config(paths)?;
+    }
+    let relay = match visitor::sync_relay(paths, session)? {
+        VisitorSync::SignedOut => return Ok(SyncOutcome::SignedOut),
+        VisitorSync::Superseded => return Ok(SyncOutcome::Superseded),
+        VisitorSync::Unavailable(message) => return Ok(SyncOutcome::RelayUnavailable(message)),
+        VisitorSync::Updated => true,
+        VisitorSync::Unchanged => false,
+        VisitorSync::NotNeeded | VisitorSync::Unsupported => {
+            unreachable!("relay sync never returns direct outcomes")
+        }
+    };
+    let bind_port = visitor::read_info(paths)
+        .map(|info| info.bind_port)
+        .ok_or_else(|| anyhow::anyhow!("the selected relay has no visitor configuration"))?;
+    let config = sync_once_with(paths, session, mode, true, |body| relay_config(body, bind_port))?;
+    if !matches!(config, SyncOutcome::Updated | SyncOutcome::Unchanged) {
+        return Ok(config);
+    }
+    let _g = session::lock(paths)?;
+    if !Session::is_current(paths, &session.id) {
+        return Ok(SyncOutcome::Superseded);
+    }
+    let rewritten = rewrite_relay_config(paths)?;
+    if let Err(error) = visitor::check_entry(paths) {
+        visitor::remove_config_files(paths);
+        return Ok(SyncOutcome::RelayUnavailable(format!("{error:#}")));
+    }
+    Ok(if relay || rewritten || matches!(config, SyncOutcome::Updated) {
+        SyncOutcome::Updated
+    } else {
+        SyncOutcome::Unchanged
+    })
+}
+pub fn sync_with_route(paths: &Paths, session: &Session, mode: &str) -> Result<SyncOutcome> {
+    let _route = session::route_lock(paths)?;
+    match route_preference(paths, session) {
+        RoutePreference::Direct => sync_with_visitor(paths, session, mode),
+        RoutePreference::Relay => sync_with_relay(paths, session, mode),
+    }
 }

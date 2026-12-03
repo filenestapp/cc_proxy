@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>aifree</title>
 <link rel="stylesheet" href="./environment.css">
+<link rel="stylesheet" href="./topology.css">
 <script>
   const appearance = (() => {
     const key = "aifree.appearance";
@@ -276,9 +277,38 @@
       <summary data-i18n="technical_details">Technical details</summary>
       <p id="home-details-text"></p>
     </details>
-    <section class="exit-ip" aria-labelledby="exit-ip-heading">
-      <h2 id="exit-ip-heading" data-i18n="public_exit_ip">Public exit IP</h2>
-      <output id="v-public-exit">—</output>
+    <div class="route-choice">
+      <label for="route-choice" data-i18n="route_choice">Connection path</label>
+      <button type="button" id="route-retry" data-i18n="route_retry" hidden>Retry</button>
+      <select id="route-choice">
+        <option value="direct" data-i18n="route_direct">Direct</option>
+        <option value="relay" id="route-relay-option" disabled>Relay</option>
+      </select>
+    </div>
+    <section id="topology" class="topology" aria-labelledby="topology-title">
+      <header class="topology-header">
+        <h2 id="topology-title"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10" cy="10" r="2" fill="currentColor" stroke="none"/><path d="M6.4 5.8a5.5 5.5 0 0 0 0 8.4m7.2-8.4a5.5 5.5 0 0 1 0 8.4M4 3.2a9 9 0 0 0 0 13.6m12-13.6a9 9 0 0 1 0 13.6"/></svg><span data-i18n="route_topology">Live link topology</span></h2>
+        <button type="button" id="route-test"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.1 7a5.2 5.2 0 1 0-.9 4.2M13 3.2v3.9H9.1"/></svg><span data-i18n="route_test">Test latency</span></button>
+      </header>
+      <div class="route-plot" id="route-plot" data-path="direct" data-active="false">
+        <span class="route-mode" id="route-mode" role="status"></span>
+        <svg class="route-lines" viewBox="0 0 320 200" preserveAspectRatio="none" aria-hidden="true">
+          <defs><linearGradient id="link-color"><stop stop-color="#409bdf"/><stop offset="1" stop-color="#14b798"/></linearGradient></defs>
+          <path class="edge direct-edge" d="M30 57 C108 58 159 104 255 137"/>
+          <path class="edge relay-edge" d="M30 57 C115 57 161 86 257 88"/>
+          <path class="edge back-edge" d="M257 88 C224 112 159 150 81 151"/>
+          <g class="graph-point local-point"><circle cx="30" cy="57" r="8"/><circle cx="30" cy="57" r="4"/></g>
+          <g class="graph-point direct-point"><circle cx="255" cy="137" r="8"/><circle cx="255" cy="137" r="4"/></g>
+          <g class="graph-point relay-point"><circle cx="257" cy="88" r="8"/><circle cx="257" cy="88" r="4"/></g>
+          <g class="graph-point relay-exit-point"><circle cx="81" cy="151" r="8"/><circle cx="81" cy="151" r="4"/></g>
+        </svg>
+        <div class="route-node local-node"><span class="node-role" data-i18n="route_local">This device</span><strong id="route-local-name"></strong></div>
+        <output class="edge-time first-time" id="route-first"></output>
+        <div class="route-node middle-node"><span class="node-role" data-i18n="route_relay">Relay</span><strong id="route-middle-name"></strong></div>
+        <output class="edge-time second-time" id="route-second"></output>
+        <div class="route-node exit-node"><span class="node-role" data-i18n="route_exit">Assigned exit</span><strong id="route-exit-name"></strong><output id="v-public-exit" data-i18n-label="public_exit_ip"></output></div>
+      </div>
+      <footer class="route-readings"><span><span data-i18n="route_total">End to end</span> <output id="route-total"></output></span><span id="route-tested"></span></footer>
     </section>
     <dl class="account">
       <dt data-i18n="account">Account</dt><dd id="v-user">—</dd>
@@ -304,6 +334,7 @@
 import { createEnvironmentPage } from "./environment.mjs";
 import { messages, resolveLanguage } from "./locale.mjs";
 import { createPreferenceMenu } from "./preferences.mjs";
+import { renderTopology } from "./topology.mjs";
 
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -456,6 +487,7 @@ import { createPreferenceMenu } from "./preferences.mjs";
 
     text("v-user", v.login_username || "—");
     text("v-device", v.device || "—");
+    renderTopology(v, pending, stopping, t, activeLanguage);
     const exit = disconnecting || pending === "logout" ? null : v.public_exit;
     $("v-public-exit").dataset.verified = String(exit?.state === "verified");
     const exitText = {
@@ -601,6 +633,13 @@ import { createPreferenceMenu } from "./preferences.mjs";
   });
   $("toggle").addEventListener("click", () => run(view.want_connected || view.tunnel === "running" ? "disconnect" : "connect"));
   $("logout").addEventListener("click", () => run("logout"));
+  $("route-choice").addEventListener("change", (event) => run("set_route_preference", { preference: event.target.value }));
+  $("route-retry").addEventListener("click", () => run("set_route_preference", { preference: "relay" }));
+  $("route-test").addEventListener("click", async () => {
+    $("route-test").disabled = true;
+    try { await invoke("test_route_latency"); await refresh(false); }
+    catch (error) { operationError = error; render(); }
+  });
   $("update-install").addEventListener("click", () => availableUpdate ? installUpdate() : checkForUpdate());
   $("update-later").addEventListener("click", deferUpdate);
 

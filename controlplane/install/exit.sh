@@ -72,12 +72,17 @@ CONF_FILE=$ETC/install.conf
 MAC_SINGBOX=com.ccproxy.exit.singbox
 MAC_AGENT=com.ccproxy.exit.agent
 MAC_FRPC=com.ccproxy.exit.frpc
+MAC_RELAY_FRPC=com.ccproxy.exit.relay-frpc
 FRPC=$PREFIX/bin/frpc
 FRPC_CONF=$ETC/frpc.toml
 FRP_CA=$ETC/frp-ca.pem
 FRPC_CTL=$PREFIX/libexec/frpc-ctl
 FRPC_ADMIN_PORT=9097                     # frpc's admin API on loopback, for the agent (--frpc-admin)
 FRPC_ADMIN_SECRET=$VAR/agent/frpc-admin.secret
+RELAY_FRPC_CONF=$ETC/relay-frpc.toml
+RELAY_FRP_CA=$ETC/relay-frp-ca.pem
+RELAY_FRPC_CTL=$PREFIX/libexec/relay-frpc-ctl
+RELAY_FRPC_ADMIN_PORT=9098
 NL='
 '
 
@@ -223,34 +228,37 @@ main() {
   code=$(cp_curl -o "$work/frpc.toml" -w '%{http_code}' "$cp_url/install/xtcp/frpc.toml?ca_file=$(urlencode "$FRP_CA")") ||
     die "cannot read the host's transport settings; nothing was changed"
   case $code in
-    204) say "transport: public entry (no frpc)" ;;
+    204) say "transport: public entry" ;;
     200)
       xtcp=1
       cp_curl -f -o "$work/frp-ca.pem" "$cp_url/install/xtcp/ca.pem" && [ -s "$work/frp-ca.pem" ] ||
         die "cannot read the CA for frps; nothing was changed"
-      frpc_file=$(frpc_asset_file "$platform")
-      frpc_sha=$(frpc_asset_sha256 "$platform")
-      [ -n "$frpc_file" ] && [ -n "$frpc_sha" ] || die "no pinned frpc build for $platform"
-      if [ -x "$FRPC" ] && [ "$(cat "$PREFIX/frpc.sha256" 2>/dev/null || true)" = "$frpc_sha" ]; then
-        say "frpc $FRPC_VERSION already installed"
-      else
-        say "downloading frpc $FRPC_VERSION ($platform)"
-        base=${CCPROXY_EXIT_FRPC_BASE_URL:-$FRPC_BASE_URL}   # a mirror must still match the pinned digest
-        valid '^https://' "$base" || die "frpc must be downloaded over https"
-        curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$work/$frpc_file" "$base/$frpc_file" </dev/null ||
-          die "frpc download failed; nothing was changed"
-        check_sha "$work/$frpc_file" "$frpc_sha" ||
-          die "frpc SHA-256 does not match the pinned digest; nothing was changed"
-        mkdir -p "$work/frp"
-        tar -xzf "$work/$frpc_file" -C "$work/frp"
-        dir=${frpc_file%.tar.gz}
-        [ -f "$work/frp/$dir/frpc" ] || die "frpc binary missing from $frpc_file"
-        frpc_new=$work/frp/$dir/frpc
-      fi
-      say "transport: XTCP (frpc proxy for sing-box; direct connections only, no relay)"
+      say "transport: XTCP (direct entry)"
       ;;
     *) die "the control plane answered HTTP $code for the transport settings; nothing was changed" ;;
   esac
+
+  # Every host carries the pinned frpc binary and an inactive relay service.
+  # A public-entry host can therefore receive a relay line without a reinstall.
+  frpc_file=$(frpc_asset_file "$platform")
+  frpc_sha=$(frpc_asset_sha256 "$platform")
+  [ -n "$frpc_file" ] && [ -n "$frpc_sha" ] || die "no pinned frpc build for $platform"
+  if [ -x "$FRPC" ] && [ "$(cat "$PREFIX/frpc.sha256" 2>/dev/null || true)" = "$frpc_sha" ]; then
+    say "frpc $FRPC_VERSION already installed"
+  else
+    say "downloading frpc $FRPC_VERSION ($platform) for relay support"
+    base=${CCPROXY_EXIT_FRPC_BASE_URL:-$FRPC_BASE_URL}
+    valid '^https://' "$base" || die "frpc must be downloaded over https"
+    curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL -o "$work/$frpc_file" "$base/$frpc_file" </dev/null ||
+      die "frpc download failed; nothing was changed"
+    check_sha "$work/$frpc_file" "$frpc_sha" ||
+      die "frpc SHA-256 does not match the pinned digest; nothing was changed"
+    mkdir -p "$work/frp"
+    tar -xzf "$work/$frpc_file" -C "$work/frp"
+    dir=${frpc_file%.tar.gz}
+    [ -f "$work/frp/$dir/frpc" ] || die "frpc binary missing from $frpc_file"
+    frpc_new=$work/frp/$dir/frpc
+  fi
 
   install_files
   write_token
@@ -366,7 +374,7 @@ trusted() { # the path as given and as resolved
 }
 
 verify_installed() {
-  for f in "$AGENT" "$SINGBOX" "$CTL" "$TOKEN_FILE" "$VAR" ${xtcp:+"$FRPC" "$FRPC_CONF" "$FRP_CA" "$FRPC_CTL" "$FRPC_ADMIN_SECRET"}; do
+  for f in "$AGENT" "$SINGBOX" "$CTL" "$FRPC" "$RELAY_FRPC_CTL" "$TOKEN_FILE" "$VAR" ${xtcp:+"$FRPC_CONF" "$FRP_CA" "$FRPC_CTL" "$FRPC_ADMIN_SECRET"}; do
     trusted "$f" || die "$f is changeable by a non-root user; fix the ownership of its directories and run again"
   done
 }
@@ -392,11 +400,11 @@ install_files() {
   fi
   write_ctl > "$work/singbox-ctl"
   put "$work/singbox-ctl" "$CTL" 0755
+  if [ -n "$frpc_new" ]; then
+    put "$frpc_new" "$FRPC" 0755
+    printf '%s\n' "$frpc_sha" > "$PREFIX/frpc.sha256"
+  fi
   if [ -n "$xtcp" ]; then
-    if [ -n "$frpc_new" ]; then
-      put "$frpc_new" "$FRPC" 0755
-      printf '%s\n' "$frpc_sha" > "$PREFIX/frpc.sha256"
-    fi
     put "$work/frp-ca.pem" "$FRP_CA" 0644
     write_frpc_ctl > "$work/frpc-ctl"
     put "$work/frpc-ctl" "$FRPC_CTL" 0755
@@ -407,6 +415,8 @@ install_files() {
     fi
     put "$work/frpc.toml" "$FRPC_CONF" 0600     # frps token and XTCP secret key: root only
   fi
+  write_relay_frpc_ctl > "$work/relay-frpc-ctl"
+  put "$work/relay-frpc-ctl" "$RELAY_FRPC_CTL" 0755
 }
 
 # frpc's admin API, which the agent uses to hot-reload proxies and read their live status: loopback only, with a
@@ -456,6 +466,33 @@ EOF
   fi
 }
 
+write_relay_frpc_ctl() {
+  echo '#!/bin/sh'
+  echo '# restart or stop the relay frpc service. Generated by the CC Proxy exit installer.'
+  if [ "$os" = linux ]; then
+    cat <<'EOF'
+case $1 in
+  restart) exec systemctl restart ccproxy-exit-relay-frpc.service ;;
+  stop) exec systemctl stop ccproxy-exit-relay-frpc.service ;;
+  *) echo "usage: $0 restart|stop" >&2; exit 2 ;;
+esac
+EOF
+  else
+    cat <<'EOF'
+case $1 in
+  restart)
+    if launchctl print system/com.ccproxy.exit.relay-frpc >/dev/null 2>&1; then
+      exec launchctl kickstart -k system/com.ccproxy.exit.relay-frpc
+    fi
+    exec launchctl bootstrap system /Library/LaunchDaemons/com.ccproxy.exit.relay-frpc.plist
+    ;;
+  stop) exec launchctl bootout system/com.ccproxy.exit.relay-frpc ;;
+  *) echo "usage: $0 restart|stop" >&2; exit 2 ;;
+esac
+EOF
+  fi
+}
+
 write_token() {
   old_umask=$(umask)
   umask 077
@@ -492,6 +529,9 @@ agent_args() {
     printf '%s\n' --frpc "$FRPC" --frpc-config "$FRPC_CONF" --frpc-ca "$FRP_CA" \
       --frpc-admin "127.0.0.1:$FRPC_ADMIN_PORT" --frpc-restart-cmd "$FRPC_CTL restart"
   fi
+  printf '%s\n' --relay-frpc "$FRPC" --relay-frpc-config "$RELAY_FRPC_CONF" --relay-frpc-ca "$RELAY_FRP_CA" \
+    --relay-frpc-admin "127.0.0.1:$RELAY_FRPC_ADMIN_PORT" --relay-frpc-restart-cmd "$RELAY_FRPC_CTL restart" \
+    --relay-frpc-stop-cmd "$RELAY_FRPC_CTL stop"
 }
 
 write_ctl() {
@@ -600,6 +640,27 @@ WantedBy=multi-user.target
 EOF
   put "$work/ccproxy-exit-singbox.service" "$SYSTEMD_DIR/ccproxy-exit-singbox.service" 0644
   put "$work/ccproxy-exit-agent.service" "$SYSTEMD_DIR/ccproxy-exit-agent.service" 0644
+  cat > "$work/ccproxy-exit-relay-frpc.service" <<EOF
+# aifree exit node: relay frpc. The Agent writes its private configuration before starting this unit.
+[Unit]
+Description=aifree exit node frpc (relay)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=$RELAY_FRPC_CONF
+
+[Service]
+ExecStart=$FRPC -c $RELAY_FRPC_CONF
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  put "$work/ccproxy-exit-relay-frpc.service" "$SYSTEMD_DIR/ccproxy-exit-relay-frpc.service" 0644
   if [ -z "$iface" ] && [ -f "$SYSTEMD_DIR/ccproxy-exit-ips.service" ]; then
     systemctl disable --now ccproxy-exit-ips.service >/dev/null 2>&1 || true
     rm -f "$SYSTEMD_DIR/ccproxy-exit-ips.service"
@@ -629,7 +690,7 @@ EOF
     remove_frpc_files   # the host moved back to the public entry
   fi
   systemctl daemon-reload
-  units="ccproxy-exit-singbox.service ccproxy-exit-agent.service"
+  units="ccproxy-exit-singbox.service ccproxy-exit-agent.service ccproxy-exit-relay-frpc.service"
   [ -z "$iface" ] || units="ccproxy-exit-ips.service $units"
   [ -z "$xtcp" ] || units="$units ccproxy-exit-frpc.service"
   # shellcheck disable=SC2086
@@ -651,7 +712,7 @@ remove_frpc_files() {
     launchctl bootout "system/$MAC_FRPC" >/dev/null 2>&1 || true
     rm -f "$LAUNCHD_DIR/$MAC_FRPC.plist"
   fi
-  rm -f "$FRPC" "$PREFIX/frpc.sha256" "$FRPC_CONF" "$FRP_CA" "$FRPC_CTL" "$FRPC_ADMIN_SECRET"
+  rm -f "$FRPC_CONF" "$FRP_CA" "$FRPC_CTL" "$FRPC_ADMIN_SECRET"
   rm -f "$VAR/agent/xtcp-state.json" "$VAR/agent"/frpc-*.toml "$VAR/agent"/frpc-*.pem
   say "removed frpc: this host uses the public entry"
 }
@@ -727,14 +788,33 @@ $(printf '%s\n' "$FRPC" -c "$FRPC_CONF" | plist_array)
 </plist>
 EOF
   fi
+  cat > "$work/$MAC_RELAY_FRPC.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- aifree exit node: relay frpc starts only after the Agent writes its private configuration. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$MAC_RELAY_FRPC</string>
+  <key>ProgramArguments</key>
+  <array>
+$(printf '%s\n' "$FRPC" -c "$RELAY_FRPC_CONF" | plist_array)
+  </array>
+  <key>KeepAlive</key>
+  <dict><key>PathState</key><dict><key>$RELAY_FRPC_CONF</key><true/></dict></dict>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>$LOGDIR/relay-frpc.log</string>
+  <key>StandardErrorPath</key><string>$LOGDIR/relay-frpc.log</string>
+</dict>
+</plist>
+EOF
   if command -v plutil >/dev/null 2>&1; then
-    plutil -lint "$work/$MAC_SINGBOX.plist" "$work/$MAC_AGENT.plist" ${xtcp:+"$work/$MAC_FRPC.plist"} >/dev/null ||
+    plutil -lint "$work/$MAC_SINGBOX.plist" "$work/$MAC_AGENT.plist" "$work/$MAC_RELAY_FRPC.plist" ${xtcp:+"$work/$MAC_FRPC.plist"} >/dev/null ||
       die "generated plist is invalid"
   fi
   mkdir -p "$NEWSYSLOG_DIR"
   printf '%s\n' "# aifree exit node logs: keep 5 x 10 MB. Generated by the installer." \
     "$LOGDIR/agent.log 644 5 10240 * J" "$LOGDIR/sing-box.log 644 5 10240 * J" \
-    ${xtcp:+"$LOGDIR/frpc.log 644 5 10240 * J"} > "$work/newsyslog.conf"
+    ${xtcp:+"$LOGDIR/frpc.log 644 5 10240 * J"} "$LOGDIR/relay-frpc.log 644 5 10240 * J" > "$work/newsyslog.conf"
   put "$work/newsyslog.conf" "$NEWSYSLOG_DIR/ccproxy-exit.conf" 0644
 
   restart_singbox=
@@ -746,6 +826,7 @@ EOF
   done
   put "$work/$MAC_SINGBOX.plist" "$LAUNCHD_DIR/$MAC_SINGBOX.plist" 0644
   put "$work/$MAC_AGENT.plist" "$LAUNCHD_DIR/$MAC_AGENT.plist" 0644
+  put "$work/$MAC_RELAY_FRPC.plist" "$LAUNCHD_DIR/$MAC_RELAY_FRPC.plist" 0644
   if [ -z "$restart_singbox" ] && ! launchctl print "system/$MAC_SINGBOX" >/dev/null 2>&1; then
     restart_singbox=1   # unchanged but not loaded (an earlier run was interrupted)
   fi
@@ -782,13 +863,13 @@ do_uninstall() {
     if command -v systemctl >/dev/null 2>&1; then
       # Stopping ccproxy-exit-ips takes the egress IPs off the interface again.
       systemctl disable --now ccproxy-exit-agent.service ccproxy-exit-singbox.service ccproxy-exit-ips.service \
-        ccproxy-exit-frpc.service >/dev/null 2>&1 || true
+        ccproxy-exit-frpc.service ccproxy-exit-relay-frpc.service >/dev/null 2>&1 || true
       rm -f "$SYSTEMD_DIR/ccproxy-exit-agent.service" "$SYSTEMD_DIR/ccproxy-exit-singbox.service" \
-        "$SYSTEMD_DIR/ccproxy-exit-ips.service" "$SYSTEMD_DIR/ccproxy-exit-frpc.service"
+        "$SYSTEMD_DIR/ccproxy-exit-ips.service" "$SYSTEMD_DIR/ccproxy-exit-frpc.service" "$SYSTEMD_DIR/ccproxy-exit-relay-frpc.service"
       systemctl daemon-reload || true
     fi
   else
-    for label in $MAC_AGENT $MAC_SINGBOX $MAC_FRPC; do
+    for label in $MAC_AGENT $MAC_SINGBOX $MAC_FRPC $MAC_RELAY_FRPC; do
       launchctl bootout "system/$label" >/dev/null 2>&1 || true
       rm -f "$LAUNCHD_DIR/$label.plist"
     done

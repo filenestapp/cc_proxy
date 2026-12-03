@@ -95,6 +95,9 @@ The bundle identifier is `sg.aifree.desktop`. macOS treats it as a new app relat
 
 ## Connection behavior
 
+For relay setup, route selection, topology readings, observer operation, and
+rollback, see [Relay routes](../docs/relay-routes.md).
+
 - The control plane issues a revocable token per device. The client stores it in the existing `cc-proxy/session.json` user config directory with mode 0600 on Unix.
 - The frontend fetches app-mode sing-box settings and uses ETags for subsequent config checks. A changed assignment reloads the tunnel. Revocation, a lost assignment, and sign-out stop it.
 - The privileged supervisor validates and re-renders the user-side settings into its protected runtime directory before running sing-box. It stops on the stop request, missing config, or a stale frontend heartbeat. It uses the same boundary for reloads and restarts.

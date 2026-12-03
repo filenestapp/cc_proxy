@@ -11,16 +11,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod exit_probe;
+mod latency;
 mod netcheck;
 mod tray;
 mod updates;
 
 use anyhow::Result;
-use ccproxy_core::api::{Api, LoginError};
+use ccproxy_core::api::{Api, LoginError, RelaySummary as RelayView};
 use ccproxy_core::commands::{self, touch, ConnectError, Connected, Effects, LoggedOut, Tunnel, HEARTBEAT_TIMEOUT_SECS};
 use ccproxy_core::session::{Paths, Session};
 use ccproxy_core::supervisor::Status;
-use ccproxy_core::sync::{sync_with_visitor, SyncOutcome};
+use ccproxy_core::sync::{route_preference, set_route_preference as save_route_preference, sync_with_route, RoutePreference, SyncOutcome};
 use ccproxy_core::visitor::{self, Launcher, VisitorProcess};
 use ccproxy_core::{control_plane_url, default_device_name, elevate, platform, DEFAULT_MODE};
 use exit_probe::{Observation, PublicExit};
@@ -41,7 +42,12 @@ struct App {
     message: Mutex<Option<AppMessage>>,
     /// Last assignment check from the control plane, keyed by session id.
     assignment: Mutex<Option<(String, bool)>>,
+    exit_name: Mutex<Option<(String, String)>>,
+    expected_exit: Mutex<Option<(String, std::net::Ipv4Addr)>>,
+    latency_device: Mutex<Option<String>>,
+    relay: Mutex<Option<(String, RelayView)>>,
     exit_observation: Mutex<Option<Observation>>,
+    latency: Mutex<latency::Cache>,
     tray_language: Mutex<tray::Language>,
     /// The XTCP visitor guard, when the exit host needs one.
     visitor: Mutex<VisitorProcess>,
@@ -52,7 +58,7 @@ struct DesktopEffects;
 
 impl Effects for DesktopEffects {
     fn sync(&self, paths: &Paths, session: &Session) -> Result<SyncOutcome> {
-        sync_with_visitor(paths, session, DEFAULT_MODE)
+        sync_with_route(paths, session, DEFAULT_MODE)
     }
 
     fn launch_supervisor(&self, paths: &Paths, connection_id: &str) -> Result<()> {
@@ -85,6 +91,7 @@ enum AppMessage {
     ConfigurationUnavailable(String),
     AuthorizationUnavailable(String),
     XtcpUnavailable(String),
+    RelayUnavailable(String),
     SignedOut,
 }
 
@@ -108,22 +115,33 @@ impl From<ConnectError> for AppMessage {
             ConnectError::Configuration(detail) => Self::ConfigurationUnavailable(detail),
             ConnectError::Authorization(detail) => Self::AuthorizationUnavailable(detail),
             ConnectError::Xtcp(detail) => Self::XtcpUnavailable(detail),
+            ConnectError::Relay(detail) => Self::RelayUnavailable(detail),
             ConnectError::Busy | ConnectError::Canceled => Self::OperationFailed(error.to_string()),
         }
     }
 }
 
 #[derive(Serialize)]
+struct RouteView {
+    requested: RoutePreference,
+    effective: Option<String>,
+    generation: Option<String>,
+    relay: Option<RelayView>,
+}
+#[derive(Serialize)]
 struct View {
     signed_in: bool,
     login_username: Option<String>,
     device: String,
+    exit_name: Option<String>,
     has_assignment: bool,
     public_exit: PublicExit,
+    latency: Option<latency::Display>,
     /// idle | connecting | running | stopped | failed
     tunnel: String,
     tunnel_message: String,
     want_connected: bool,
+    route: RouteView,
     message: Option<AppMessage>,
 }
 
@@ -159,11 +177,15 @@ impl App {
             signed_in: session.is_some(),
             login_username: session.as_ref().map(|s| s.login_username.as_ref().unwrap_or(&s.user).clone()),
             device: session.as_ref().map(|s| s.device.clone()).unwrap_or_else(default_device_name),
+            exit_name: session.as_ref().and_then(|s| self.exit_name.lock().unwrap().as_ref().filter(|(id, _)| id == &s.id).map(|(_, name)| name.clone())),
             has_assignment: false,
             public_exit: PublicExit::NotConnected,
+            latency: latency::display(self),
             tunnel: "idle".into(),
             tunnel_message: String::new(),
             want_connected: false,
+            route: RouteView { requested: session.as_ref().map(|session| route_preference(&self.paths, session)).unwrap_or_default(),
+                effective: None, generation: None, relay: None },
             message: self.message.lock().unwrap().clone(),
         };
         if !v.signed_in {
@@ -173,6 +195,11 @@ impl App {
         if online {
             if let Ok(api) = Api::new(&session.server) {
                 let reply = api.me(&session.token);
+                let relay = api.relay_summary(&session.token);
+                let enroll = self.latency_device.lock().unwrap().as_ref() != Some(&session.id);
+                if enroll && matches!(&reply, Ok(Some(_))) && api.enable_exit_latency(&session.token).unwrap_or(false) {
+                    *self.latency_device.lock().unwrap() = Some(session.id.clone());
+                }
                 // Apply the reply only if this session is still the signed-in one (review finding CC-07).
                 let Ok(_g) = ccproxy_core::session::lock(&self.paths) else {
                     v.message = Some(AppMessage::OperationFailed("Could not lock the device session.".into()));
@@ -182,6 +209,14 @@ impl App {
                     match reply {
                         Ok(Some(me)) => {
                             *self.assignment.lock().unwrap() = Some((session.id.clone(), me.entry.is_some()));
+                            v.exit_name = me.host;
+                            *self.expected_exit.lock().unwrap() = me.egress_ip.as_deref().and_then(exit_probe::public_ipv4)
+                                .map(|ip| (session.id.clone(), ip));
+                            *self.exit_name.lock().unwrap() = v.exit_name.clone().map(|name| (session.id.clone(), name));
+                            if let Ok(summary) = relay {
+                                *self.relay.lock().unwrap() = summary.clone().map(|line| (session.id.clone(), line));
+                                v.route.relay = summary;
+                            }
                             if let Some(username) = me.login_username.filter(|_| session.login_username.is_none()) {
                                 if let Err(error) = session.save_login_username_locked(&self.paths, username.clone()) {
                                     eprintln!("Could not save the login username: {error}");
@@ -203,9 +238,14 @@ impl App {
         }
         v.has_assignment = self.assignment.lock().unwrap().as_ref()
             .is_some_and(|(id, assigned)| id == &session.id && *assigned);
+        if v.route.relay.is_none() {
+            v.route.relay = self.relay.lock().unwrap().as_ref().filter(|(id, _)| id == &session.id).map(|(_, relay)| relay.clone());
+        }
         let status = self.current_status();
         v.want_connected = commands::connection_requested(&self.paths, status.as_ref());
         if let Some(status) = status {
+            v.route.generation = status.running_route().map(|(pid, generation)|
+                format!("{}:{pid}:{generation}", status.connection_id.as_deref().unwrap_or("")));
             v.tunnel = status.state.clone();
             v.tunnel_message = status.message.clone();
             // On an XTCP exit the tunnel is connected only once the visitor is ready.
@@ -217,7 +257,27 @@ impl App {
             }
             if v.want_connected && v.tunnel == "running" {
                 v.public_exit = exit_probe::display(self, &session, &status);
+                let expected = self.expected_exit.lock().unwrap().as_ref().filter(|(id, _)| id == &session.id).map(|(_, ip)| *ip);
+                let mismatch = matches!((&v.public_exit, expected), (PublicExit::Verified(ip), Some(expected)) if *ip != expected);
+                let verified = !mismatch && (matches!(v.public_exit, PublicExit::Verified(_)) ||
+                    v.latency.as_ref().is_some_and(latency::Display::verified));
+                let info = visitor::read_info(&self.paths);
+                let relay = info.as_ref().is_some_and(|i| i.transport == "relay");
+                if mismatch {
+                    v.tunnel = "failed".into();
+                    v.tunnel_message = "The observed public exit differs from the assigned address.".into();
+                } else if (v.route.requested == RoutePreference::Relay) != relay {
+                    v.tunnel = if matches!(v.message, Some(AppMessage::RelayUnavailable(_))) { "failed" } else { "connecting" }.into();
+                } else if relay && !verified {
+                    v.tunnel = "connecting".into();
+                } else if verified {
+                    v.route.effective = Some(if relay { "relay" } else if info.is_some() { "p2p_direct" } else { "direct" }.into());
+                }
             }
+        }
+        if v.route.requested == RoutePreference::Relay && matches!(v.message, Some(AppMessage::RelayUnavailable(_))) {
+            v.tunnel = "failed".into();
+            v.route.effective = None;
         }
         if v.want_connected && v.tunnel != "running" && v.tunnel != "failed" {
             v.tunnel = "connecting".into();
@@ -303,6 +363,43 @@ async fn connect(app: tauri::State<'_, Arc<App>>) -> Result<View, AppMessage> {
 }
 
 #[tauri::command]
+async fn set_route_preference(
+    app: tauri::State<'_, Arc<App>>,
+    preference: RoutePreference,
+) -> Result<View, AppMessage> {
+    let app = app.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = Session::load(&app.paths).ok_or(AppMessage::SignInRequired)?;
+        save_route_preference(&app.paths, &session, preference)
+            .map_err(|error| AppMessage::OperationFailed(error.to_string()))?;
+        *app.exit_observation.lock().unwrap() = None;
+        if app.tunnel.owns_connection()
+            && commands::connection_requested(&app.paths, app.current_status().as_ref())
+        {
+            app.visitor.lock().unwrap().stop();
+            match sync_with_route(&app.paths, &session, DEFAULT_MODE)
+                .map_err(|err| AppMessage::OperationFailed(err.to_string()))?
+            {
+                SyncOutcome::RelayUnavailable(detail) => {
+                    app.visitor.lock().unwrap().stop();
+                    app.set_message(Some(AppMessage::RelayUnavailable(detail)));
+                    return Ok(app.view(false));
+                }
+                SyncOutcome::SignedOut => return Err(AppMessage::SessionExpired),
+                SyncOutcome::Unassigned(detail) => return Err(AppMessage::NoEgressAssigned(detail)),
+                SyncOutcome::Superseded => return Err(AppMessage::SessionChangedWhileConnecting),
+                SyncOutcome::XtcpUnavailable(detail) => return Err(AppMessage::XtcpUnavailable(detail)),
+                SyncOutcome::Updated | SyncOutcome::Unchanged => app.visitor.lock().unwrap().reset(),
+            }
+        }
+        app.set_message(None);
+        Ok(app.view(true))
+    })
+    .await
+    .map_err(|error| AppMessage::OperationFailed(error.to_string()))?
+}
+
+#[tauri::command]
 fn disconnect(app: tauri::State<Arc<App>>) -> Result<View, AppMessage> {
     app.request_stop().map_err(|error| AppMessage::OperationFailed(error.to_string()))?;
     app.set_message(None);
@@ -339,7 +436,7 @@ fn background(app: Arc<App>) {
         if last_sync.elapsed() >= SYNC_EVERY {
             last_sync = Instant::now();
             if let Some(s) = app.tunnel.session(&app.paths) {
-                match sync_with_visitor(&app.paths, &s, DEFAULT_MODE) {
+                match sync_with_route(&app.paths, &s, DEFAULT_MODE) {
                     Ok(SyncOutcome::SignedOut) => {
                         let _ = app.request_stop();
                         app.set_message(Some(AppMessage::SessionExpiredDisconnected));
@@ -352,7 +449,15 @@ fn background(app: Arc<App>) {
                         let _ = app.request_stop();
                         app.set_message(Some(AppMessage::XtcpUnavailable(m)));
                     }
-                    Ok(_) => {}
+                    Ok(SyncOutcome::RelayUnavailable(m)) => {
+                        app.visitor.lock().unwrap().stop();
+                        app.set_message(Some(AppMessage::RelayUnavailable(m)));
+                    }
+                    Ok(SyncOutcome::Updated | SyncOutcome::Unchanged) => {
+                        let mut message = app.message.lock().unwrap();
+                        if matches!(*message, Some(AppMessage::RelayUnavailable(_))) { *message = None; }
+                    }
+                    Ok(SyncOutcome::Superseded) => {}
                     Err(_) => {} // offline for a moment: keep running on the current config
                 }
             }
@@ -376,7 +481,12 @@ fn main() {
         tunnel: Tunnel::default(),
         message: Mutex::new(None),
         assignment: Mutex::new(None),
+        exit_name: Mutex::new(None),
+        expected_exit: Mutex::new(None),
+        latency_device: Mutex::new(None),
+        relay: Mutex::new(None),
         exit_observation: Mutex::new(None),
+        latency: Mutex::new(latency::Cache::default()),
         tray_language: Mutex::new(tray::Language::preferred()),
         visitor: Mutex::new(VisitorProcess::default()),
     });
@@ -396,8 +506,10 @@ fn main() {
             visitor::kill_stale(&state.paths);
             let heartbeat = state.inner().clone();
             let exit = state.inner().clone();
+            let timings = state.inner().clone();
             std::thread::spawn(move || background(heartbeat));
             std::thread::spawn(move || exit_probe::monitor(exit));
+            std::thread::spawn(move || latency::monitor(timings));
             updates::start_automatic_updates(app.handle().clone());
             if let Err(error) = tray::install(app.handle(), state.inner().clone()) {
                 eprintln!("Could not create the system tray: {error}");
@@ -406,8 +518,8 @@ fn main() {
         })
         .on_window_event(tray::window_event)
         .invoke_handler(tauri::generate_handler![
-            system_languages, set_tray_language, get_state, login, logout, connect, disconnect,
-            netcheck::run_environment_check, updates::check_for_update, updates::install_update,
+            system_languages, set_tray_language, get_state, login, logout, connect, disconnect, set_route_preference,
+            latency::test_route_latency, netcheck::run_environment_check, updates::check_for_update, updates::install_update,
             updates::defer_update, updates::update_state,
         ])
         .build(tauri::generate_context!())

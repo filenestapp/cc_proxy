@@ -62,6 +62,16 @@ pub enum VisitorFetch {
 }
 
 #[derive(Debug)]
+pub enum RelayFetch {
+    Changed { etag: String, body: Vec<u8> },
+    NotModified,
+    NotAvailable,
+    Unauthorized,
+    Unavailable(String),
+    Unsupported,
+}
+
+#[derive(Debug)]
 pub enum LoginError {
     WrongCredentials,
     TooManyAttempts,
@@ -93,6 +103,15 @@ fn error_message(resp: ureq::Response) -> String {
         .ok()
         .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from))
         .unwrap_or_else(|| format!("HTTP {status}"))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RelaySummary {
+    pub id: u64,
+    pub revision: u64,
+    pub name: String,
+    pub region: Option<String>,
+    pub exit_state: String,
 }
 
 impl Api {
@@ -184,6 +203,49 @@ impl Api {
             Err(ureq::Error::Status(401, _)) => Ok(VisitorFetch::Unauthorized),
             Err(ureq::Error::Status(409, resp)) => Ok(VisitorFetch::Unavailable(error_message(resp))),
             Err(ureq::Error::Status(404, _)) => Ok(VisitorFetch::Unsupported),
+            Err(ureq::Error::Status(_, resp)) => Err(anyhow!(error_message(resp))),
+            Err(e) => Err(anyhow!(e)).context("contacting control plane"),
+        }
+    }
+
+    /// Enable the optional exit-local responder for this device.
+    pub fn enable_exit_latency(&self, token: &str) -> Result<bool> {
+        match self.agent.post(&format!("{}/v1/route-latency/enable", self.base))
+            .set("Authorization", &format!("Bearer {token}")).send_json(serde_json::json!({})) {
+            Ok(_) => Ok(true),
+            Err(ureq::Error::Status(404, _)) => Ok(false),
+            Err(error) => Err(anyhow!(error)).context("enabling exit latency"),
+        }
+    }
+
+    pub fn relay_summary(&self, token: &str) -> Result<Option<RelaySummary>> {
+        let request = self.agent.get(&format!("{}/v1/relay-route", self.base)).query("view", "summary")
+            .set("Authorization", &format!("Bearer {token}"));
+        match request.call() {
+            Ok(response) if response.status() == 204 => Ok(None),
+            Ok(response) => Ok(Some(serde_json::from_reader(std::io::Read::take(response.into_reader(), 8192))?)),
+            Err(ureq::Error::Status(401 | 404 | 409, _)) => Ok(None),
+            Err(error) => Err(anyhow!(error)).context("fetching available relay"),
+        }
+    }
+
+    pub fn relay_route(&self, token: &str, etag: Option<&str>) -> Result<RelayFetch> {
+        let mut req = self.agent.get(&format!("{}/v1/relay-route", self.base)).set("Authorization", &format!("Bearer {token}"));
+        if let Some(tag) = etag { req = req.set("If-None-Match", tag); }
+        match req.call() {
+            Ok(resp) if resp.status() == 304 => Ok(RelayFetch::NotModified),
+            Ok(resp) if resp.status() == 204 => Ok(RelayFetch::NotAvailable),
+            Ok(resp) => {
+                let etag = resp.header("ETag").unwrap_or_default().to_string();
+                let mut body = Vec::new();
+                std::io::Read::read_to_end(&mut std::io::Read::take(resp.into_reader(), 1 << 20), &mut body)?;
+                Ok(RelayFetch::Changed { etag, body })
+            }
+            Err(ureq::Error::Status(304, _)) => Ok(RelayFetch::NotModified),
+            Err(ureq::Error::Status(204, _)) => Ok(RelayFetch::NotAvailable),
+            Err(ureq::Error::Status(401, _)) => Ok(RelayFetch::Unauthorized),
+            Err(ureq::Error::Status(404, _)) => Ok(RelayFetch::Unsupported),
+            Err(ureq::Error::Status(409, resp)) => Ok(RelayFetch::Unavailable(error_message(resp))),
             Err(ureq::Error::Status(_, resp)) => Err(anyhow!(error_message(resp))),
             Err(e) => Err(anyhow!(e)).context("contacting control plane"),
         }

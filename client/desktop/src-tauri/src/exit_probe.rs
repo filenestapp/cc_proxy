@@ -20,18 +20,24 @@ pub(super) enum PublicExit {
     Verified(Ipv4Addr),
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Target {
     session_id: String,
     connection_id: Option<String>,
     route: (u32, u64),
     visitor_guard: Option<u32>,
     fingerprint: String,
+    relay: Option<(u64, u64)>,
 }
 
 impl Target {
+    pub(super) fn fingerprint(&self) -> &str { &self.fingerprint }
+
     fn new(app: &App, session: &Session, status: &Status) -> Option<Self> {
         let route = status.running_route()?;
+        let relay = visitor::read_info(&app.paths).filter(|info| info.transport == "relay");
+        let requested = ccproxy_core::sync::route_preference(&app.paths, session);
+        if (requested == ccproxy_core::sync::RoutePreference::Relay) != relay.is_some() { return None; }
         let visitor_guard = if visitor::required(&app.paths) {
             let guard = visitor::guard_for_route(&app.paths, status)?;
             let (state, _) = visitor::tunnel_view(&app.paths, Some(guard))?;
@@ -48,6 +54,7 @@ impl Target {
             route,
             visitor_guard,
             fingerprint: status.egress_fingerprint.clone()?,
+            relay: relay.map(|info| (info.route_id, info.route_revision)),
         })
     }
 
@@ -163,7 +170,7 @@ fn fetch(binary: &Path, probe: &serde_json::Value, url: &str) -> Option<Ipv4Addr
     None
 }
 
-fn public_ipv4(reply: &str) -> Option<Ipv4Addr> {
+pub(super) fn public_ipv4(reply: &str) -> Option<Ipv4Addr> {
     let ip: Ipv4Addr = reply.trim().parse().ok()?;
     let reserved = matches!(
         ip.octets(),

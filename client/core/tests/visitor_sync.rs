@@ -2,7 +2,7 @@
 //! config: written privately, replaced on rotation, removed for a public-entry host, a 409, a 401 and sign-out.
 
 use ccproxy_core::session::{Paths, Session};
-use ccproxy_core::sync::{sync_with_visitor, SyncOutcome};
+use ccproxy_core::sync::{set_route_preference, sync_with_relay, sync_with_visitor, RoutePreference, SyncOutcome};
 use ccproxy_core::visitor::{self, sync_visitor, VisitorSync};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -79,6 +79,16 @@ fn visitor_json(token: &str, port: u16, exit_state: &str) -> String {
 
 fn singbox_json(server: &str, port: u16) -> String {
     serde_json::json!({"outbounds": [{"type": "vless", "tag": "egress", "server": server, "server_port": port}]}).to_string()
+}
+
+fn relay_json(port: u16) -> String {
+    serde_json::json!({
+        "id": 17, "revision": 7, "name": "Hong Kong relay", "region": "HK",
+        "server_addr": "relay.example.com", "server_port": 7003, "tls_server_name": "relay.example.com",
+        "ca_pem": CA, "auth_token": "frps-token-0123456789abcdef", "proxy_name": "relay-hk-exit",
+        "secret_key": "scoped-key-0123456789abcdef", "bind_addr": "127.0.0.1", "bind_port": port,
+        "exit_state": "ready",
+    }).to_string()
 }
 
 fn state(tag: &str) -> Paths {
@@ -206,6 +216,78 @@ fn the_combined_sync_requires_the_tunnel_to_dial_the_visitor() {
     srv.route("/v1/config", status(409, r#"{"error":"no exit"}"#));
     assert_eq!(sync_with_visitor(&paths, &session, "app").unwrap(), SyncOutcome::Unassigned("no exit".into()));
     assert!(!visitor::required(&paths) && !paths.config().exists());
+    fs::remove_dir_all(&paths.dir).unwrap();
+}
+
+#[test]
+fn a_relay_selection_rewrites_the_egress_to_its_local_stcp_visitor() {
+    let paths = state("relay");
+    let srv = server();
+    let session = signed_in(&paths, &srv.url);
+    set_route_preference(&paths, &session, RoutePreference::Relay).unwrap();
+    srv.route("/v1/relay-route", ok("r1", &relay_json(20440)));
+    srv.route("/v1/config", ok("c1", &singbox_json("203.0.113.5", 20440)));
+    assert_eq!(sync_with_relay(&paths, &session, "app").unwrap(), SyncOutcome::Updated);
+    let config: serde_json::Value = serde_json::from_slice(&fs::read(paths.config()).unwrap()).unwrap();
+    assert_eq!(config.pointer("/outbounds/0/server").and_then(|value| value.as_str()), Some("127.0.0.1"));
+    assert_eq!(config.pointer("/outbounds/0/server_port").and_then(|value| value.as_u64()), Some(20440));
+    let target = visitor::relay_target(&paths).unwrap();
+    assert_eq!((target.route_id, target.revision, target.tls_server_name.as_str()), (17, 7, "relay.example.com"));
+
+    srv.route("/v1/relay-route", status(204, ""));
+    assert_eq!(sync_with_relay(&paths, &session, "app").unwrap(), SyncOutcome::RelayUnavailable("The selected relay is not available for this exit.".into()));
+    assert!(!visitor::required(&paths));
+    fs::remove_dir_all(&paths.dir).unwrap();
+}
+
+#[test]
+fn unavailable_relay_closes_a_public_entry_before_returning() {
+    let paths = state("relay-public-gate");
+    let srv = server();
+    let session = signed_in(&paths, &srv.url);
+    set_route_preference(&paths, &session, RoutePreference::Relay).unwrap();
+    fs::write(paths.config(), singbox_json("203.0.113.5", 20440)).unwrap();
+    srv.route("/v1/relay-route", status(204, ""));
+    assert!(matches!(sync_with_relay(&paths, &session, "app").unwrap(), SyncOutcome::RelayUnavailable(_)));
+    let config: serde_json::Value = serde_json::from_slice(&fs::read(paths.config()).unwrap()).unwrap();
+    assert_eq!(config.pointer("/outbounds/0/server").and_then(|value| value.as_str()), Some("127.0.0.1"));
+    fs::remove_dir_all(&paths.dir).unwrap();
+}
+
+#[test]
+fn direct_reselection_requests_its_own_config_before_reusing_an_etag() {
+    let paths = state("relay-to-direct");
+    let srv = server();
+    let session = signed_in(&paths, &srv.url);
+    set_route_preference(&paths, &session, RoutePreference::Relay).unwrap();
+    srv.route("/v1/relay-route", ok("r1", &relay_json(20440)));
+    srv.route("/v1/config", ok("c1", &singbox_json("203.0.113.5", 20440)));
+    sync_with_relay(&paths, &session, "app").unwrap();
+    set_route_preference(&paths, &session, RoutePreference::Direct).unwrap();
+    // A conforming server sends the body on an unconditional request.
+    srv.route("/v1/config", ok("c1", &singbox_json("203.0.113.5", 20440)));
+    srv.route("/v1/xtcp-visitor", status(204, ""));
+    assert!(matches!(sync_with_visitor(&paths, &session, "app").unwrap(), SyncOutcome::Updated));
+    let config: serde_json::Value = serde_json::from_slice(&fs::read(paths.config()).unwrap()).unwrap();
+    assert_eq!(config.pointer("/outbounds/0/server").and_then(|value| value.as_str()), Some("203.0.113.5"));
+    assert_eq!(srv.seen.lock().unwrap().iter().rev().find(|r| r.0 == "/v1/config").unwrap().1, "");
+    srv.route("/v1/config", status(304, ""));
+    assert_eq!(sync_with_visitor(&paths, &session, "app").unwrap(), SyncOutcome::Unchanged);
+    fs::remove_dir_all(&paths.dir).unwrap();
+}
+
+#[test]
+fn relay_preference_follows_the_same_account_and_device_only() {
+    let paths = state("relay-preference");
+    let session = Session::new("https://cp.example".into(), "alice".into(), "alice-mac".into(), "token".into());
+    session.save(&paths).unwrap();
+    set_route_preference(&paths, &session, RoutePreference::Relay).unwrap();
+    Session::clear(&paths).unwrap();
+    let same = Session::new("https://cp.example".into(), "alice".into(), "alice-mac".into(), "fresh".into());
+    same.save(&paths).unwrap();
+    assert_eq!(ccproxy_core::sync::route_preference(&paths, &same), RoutePreference::Relay);
+    let other = Session::new("https://cp.example".into(), "bob".into(), "alice-mac".into(), "other".into());
+    assert_eq!(ccproxy_core::sync::route_preference(&paths, &other), RoutePreference::Direct);
     fs::remove_dir_all(&paths.dir).unwrap();
 }
 

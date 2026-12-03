@@ -1,0 +1,58 @@
+.route-choice { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 13px 0 9px; }
+#route-retry { margin-inline-start: auto; min-height: 28px; padding: 3px 8px; color: var(--accent); font-size: 12px; }
+.route-choice label { color: var(--muted); font-size: 12px; }
+.route-choice select { min-width: 85px; max-width: 70%; min-height: 31px; padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; font-size: 12px; }
+.topology { --plot-bg: #f3f7f8; --dot: #cbd9dd; --stroke: #007866; --start: #1874af; --node-bg: #f9fcfb; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); }
+:root[data-theme="dark"] .topology { --plot-bg: #101b25; --dot: #293a45; --stroke: #63e0bf; --start: #6ab8f0; --node-bg: #14252d; }
+.topology-header, .route-readings { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; }
+.topology-header { border-bottom: 1px solid var(--line); }
+.topology-header h2, #route-test { display: inline-flex; align-items: center; gap: 6px; }
+.topology-header h2 { font-size: 13px; }
+.topology-header h2 svg { color: var(--stroke); }
+#route-test { white-space: nowrap; font-size: 11px; min-height: 27px; padding: 3px 8px; color: var(--ink); border-radius: 6px; }
+#route-test:not(:disabled):hover { border-color: var(--accent); color: var(--accent); }
+.route-plot { position: relative; isolation: isolate; height: 207px; background-color: var(--plot-bg); background-image: radial-gradient(var(--dot) 1px, transparent 1.1px); background-size: 13px 13px; }
+.route-plot::before { content: ""; position: absolute; inset: 0; z-index: -1; background: url("./topology-map.svg") center / 100% auto no-repeat; opacity: .18; }
+.route-mode { position: absolute; top: 9px; right: 10px; z-index: 2; max-width: 48%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 7px; border: 1px solid var(--line); border-radius: 12px; color: var(--muted); background: var(--node-bg); font-size: 10px; font-weight: 650; }
+[data-active="true"] .route-mode { color: var(--stroke); border-color: color-mix(in srgb,var(--stroke) 55%,transparent); }
+.route-lines { position: absolute; inset: 0; width: 100%; height: 100%; }
+.edge { fill: none; stroke: url(#link-color); stroke-width: 2.8; vector-effect: non-scaling-stroke; }
+.back-edge { stroke: var(--stroke); }
+.graph-point { color: var(--stroke); }
+.graph-point.local-point { color: var(--start); }
+.graph-point circle:first-child { fill: currentColor; opacity: .22; }
+.graph-point circle:last-child { fill: currentColor; stroke: var(--node-bg); stroke-width: 1.2; }
+[data-active="false"] .edge { stroke: var(--muted); stroke-dasharray: 4 5; opacity: .55; }
+[data-active="false"] .graph-point { color: var(--muted); }
+.route-node { position: absolute; z-index: 1; display: grid; width: max-content; max-width: 42%; min-width: 49px; padding: 3px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--node-bg); line-height: 1.2; }
+.route-node strong, .route-node output { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.route-node strong { color: var(--ink); font-size: 11px; font-weight: 650; }
+.node-role { color: var(--muted); font-size: 10px; }
+.local-node { top: 8%; left: 5%; }
+.middle-node { right: 3%; top: 50%; }
+.exit-node { right: 7%; top: 74%; }
+[data-path="relay"] .exit-node { left: 7%; right: auto; top: 77%; min-width: 83px; }
+.route-node output { font: 10px/1.35 var(--mono); color: var(--stroke); }
+.route-node output:not([data-verified="true"]) { color: var(--muted); font-family: inherit; }
+.edge-time { position: absolute; z-index: 1; background: var(--node-bg); border: 1px solid var(--line); color: var(--muted); font: 10px/1.4 var(--mono); border-radius: 5px; padding: 1px 5px; white-space: nowrap; transform: translate(-50%, -50%); }
+.edge-time[data-state="ok"] { color: var(--start); }
+.second-time[data-state="ok"] { color: var(--stroke); }
+.first-time { left: 46%; top: 46%; }
+[data-path="relay"] .first-time { top: 36%; }
+.second-time { left: 50%; top: 63%; }
+[data-path="direct"] :is(.middle-node,.second-time,.relay-edge,.back-edge,.relay-point,.relay-exit-point),
+[data-path="relay"] :is(.direct-edge,.direct-point) { display: none; }
+.route-readings { border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); flex-wrap: wrap; }
+#route-total { font: 600 12px/1.3 var(--mono); color: var(--ink); }
+#route-tested { font-variant-numeric: tabular-nums; }
+@media (max-width: 359px) {
+  .route-plot { display: grid; height: auto; grid-template-columns: minmax(90px,1fr) auto; gap: 0 12px; padding: 15px 10px; }
+  .route-plot::before { background-size: cover; }
+  .route-lines { display: none; }
+  .route-mode { position: static; grid-column: 2; grid-row: 1; align-self: start; justify-self: end; max-width: 100%; }
+  .route-node, .edge-time { position: static; transform: none; grid-column: 1; max-width: 100%; justify-self: start; }
+  .local-node { grid-row: 1; }
+  .edge-time { padding: 2px 0 2px 11px; margin-left: 9px; border: 0; border-radius: 0; border-left: 2px solid var(--start); background: var(--plot-bg); }
+  .second-time { border-color: var(--stroke); }
+  .route-node strong { font-size: 12px; }
+}

@@ -60,6 +60,8 @@ type heartbeat struct {
 	LocalEgressIPv4 string  `json:"local_egress_ipv4"`
 	// Sent by agents with XTCP sync (xtcp_sync.go); absent from older agents.
 	XTCP *xtcpReport `json:"xtcp"`
+	// Sent by agents with relay support. Older agents omit it.
+	Relay *relayReport `json:"relay"`
 	// The managed-update outcome (agent_update.go); absent from older agents.
 	Update *agentUpdateReport `json:"update"`
 }
@@ -139,6 +141,11 @@ func (s *store) reportAgent(ctx context.Context, name, token string, address net
 		}
 		if hb.XTCP != nil {
 			if err := recordXTCPReport(ctx, tx, name, s.now(), *hb.XTCP); err != nil {
+				return err
+			}
+		}
+		if hb.Relay != nil {
+			if err := recordRelayReport(ctx, tx, name, s.now(), *hb.Relay); err != nil {
 				return err
 			}
 		}
