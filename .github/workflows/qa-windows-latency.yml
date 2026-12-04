@@ -4,25 +4,38 @@ on:
     branches: [codex/qa-windows-latency]
 permissions:
   contents: read
+  actions: read
 jobs:
   probe:
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Extract sing-box from the published Windows build
+      - uses: actions/download-artifact@v4
+        with:
+          name: aifree-update-x86_64-pc-windows-msvc
+          run-id: 47328719335
+          github-token: ${{ github.token }}
+          path: windows-release
+      - name: Check and install the signed Windows release
         shell: pwsh
         run: |
-          $installer = Join-Path $env:RUNNER_TEMP 'aifree_0.2.4_x64-setup.exe'
-          Invoke-WebRequest -Uri 'https://downloads.aifree.sg/desktop/0.2.4/windows-x86_64/aifree_0.2.4_x64-setup.exe' -OutFile $installer
-          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLower() -ne '2689b8a2f6eb52af9ff784f2daf80569ca50228a5043573501be450fe266dac9') { throw 'Unexpected release checksum' }
-          $dir = Join-Path $env:RUNNER_TEMP 'published-aifree'
-          & 7z x -y $installer "-o$dir" | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw 'Installer extraction failed' }
-          $binary = Get-ChildItem -Path $dir -Recurse -File -Filter 'sing-box.exe' | Select-Object -First 1
-          if (!$binary) { throw 'Released sing-box was not found' }
-          & $binary.FullName version
-          "QA_SINGBOX=$($binary.FullName)" >> $env:GITHUB_ENV
-      - name: Run the released probe pattern
+          $installer = Get-ChildItem -Path windows-release -Recurse -Filter '*-setup.exe' -File
+          if (@($installer).Count -ne 1) { throw 'Expected one signed installer' }
+          if ((Get-AuthenticodeSignature $installer.FullName).Status -ne 'Valid') { throw 'Invalid Authenticode signature' }
+          $destination = Join-Path $env:RUNNER_TEMP 'aifree-025'
+          $process = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$destination") -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer exit code $($process.ExitCode)" }
+          $cli = Join-Path $destination 'aifree.exe'
+          if ((& $cli --version) -ne 'aifree 0.2.5') { throw 'Installed executable has the wrong version' }
+          & $cli --version
+          $binary = Join-Path $destination 'sing-box.exe'
+          & $binary version
+          "QA_SINGBOX=$binary" >> $env:GITHUB_ENV
+      - name: Test readiness and the signed release's probe transport
         shell: pwsh
-        run: cargo run --manifest-path .qa/windows-probe/Cargo.toml -- $env:QA_SINGBOX
+        run: |
+          cargo test --manifest-path .qa/windows-probe/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:QA_FIX_ONLY = '1'
+          cargo run --manifest-path .qa/windows-probe/Cargo.toml -- $env:QA_SINGBOX

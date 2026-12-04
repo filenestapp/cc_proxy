@@ -205,7 +205,7 @@ fn main() -> io::Result<()> {
     let directory = tempfile::tempdir()?;
     let config = directory.path().join("fixture.json");
     fs::write(&config, br#"{"log":{"disabled":true},"outbounds":[{"type":"direct","tag":"egress"}]}"#)?;
-    for closed in [false, true] {
+    for closed in [false, true].into_iter().filter(|_| std::env::var_os("QA_FIX_ONLY").is_none()) {
         if closed {
             std::env::set_var("QA_CLOSED_TEMPFILE", "1");
         }

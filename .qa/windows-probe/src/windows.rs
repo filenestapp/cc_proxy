@@ -21,7 +21,9 @@ pub(super) fn start(
         .rsplit_once(':')
         .and_then(|(host, port)| port.parse::<u16>().ok().map(|port| (host, port)))
         .filter(|(host, port)| !host.is_empty() && *port != 0)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid latency destination"))?;
+        .ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid latency destination")
+        })?;
     let log = scratch.join("listener.log");
     let file = scratch.join("probe.json");
     // The bundled Windows tools connect command stalls when copying from a
@@ -76,7 +78,9 @@ fn connect(child: &mut Child, log: &Path, deadline: Instant) -> io::Result<TcpSt
         }
         std::thread::sleep(remaining(deadline)?.min(Duration::from_millis(20)));
     }
-    Err(io::Error::other("latency helper exited before the probe could connect"))
+    Err(io::Error::other(
+        "latency helper exited before the probe could connect",
+    ))
 }
 
 fn listener_addr(log: &str) -> Option<SocketAddr> {
@@ -102,9 +106,14 @@ mod tests {
             "INFO inbound/direct[latency-probe]: tcp server started at 127.0.0.1:0\n",
         );
         assert!(listener_addr(output).is_none());
-        let partial = format!("{output}INFO inbound/direct[latency-probe]: tcp server started at 127.0.0.1:59");
+        let partial = format!(
+            "{output}INFO inbound/direct[latency-probe]: tcp server started at 127.0.0.1:59"
+        );
         assert!(listener_addr(&partial).is_none());
         let ready = format!("{partial}203\n");
-        assert_eq!(listener_addr(&ready), Some("127.0.0.1:59203".parse().unwrap()));
+        assert_eq!(
+            listener_addr(&ready),
+            Some("127.0.0.1:59203".parse().unwrap())
+        );
     }
 }
