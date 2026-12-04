@@ -1,6 +1,17 @@
 {
   "name": "简体中文",
   "messages": {
+    "Egress topology": "出口线路拓扑",
+    "Agent management": "控制端管理连线",
+    "P2P direct (XTCP)": "P2P 直连（XTCP）",
+    "frps coordinator": "frps 协调节点",
+    "Direct latency": "直连延时",
+    "Direct latency is measured by the client.": "直连延时由客户端实测",
+    "No assigned entry port": "暂无已分配入口",
+    "Relay → exit": "中继 → 出口",
+    "Round-trip latency": "往返延时",
+    "Relay pending activation": "中继待启用",
+    "Timed out": "超时",
     "Install relay Agent": "一键安装中继 Agent",
     "Generate install command": "生成安装命令",
     "One-time installation code": "一次性安装码",

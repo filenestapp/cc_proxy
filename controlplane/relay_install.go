@@ -64,20 +64,24 @@ func (i relayInstallation) online(now float64) bool {
 	return !i.Revoked && i.LastSeen != nil && *i.LastSeen >= now-relayReportFreshFor
 }
 
-func (i relayInstallation) view(now float64) object {
-	state := "waiting"
+func (i relayInstallation) state(now float64) string {
 	switch {
 	case i.NodeHash == nil && now >= i.ExpiresAt:
-		state = "expired"
+		return "expired"
 	case i.online(now):
-		state = "online"
+		return "online"
 	case i.LastSeen != nil:
-		state = "offline"
+		return "offline"
 	case i.NodeHash != nil:
-		state = "starting"
+		return "starting"
+	default:
+		return "waiting"
 	}
+}
+
+func (i relayInstallation) view(now float64) object {
 	return object{"id": i.ID, "name": i.Name, "region": i.Region, "address": i.Address, "port": i.Port,
-		"expires_at": i.ExpiresAt, "line_id": i.LineID, "state": state}
+		"expires_at": i.ExpiresAt, "line_id": i.LineID, "state": i.state(now)}
 }
 
 func relayInstallID(r *apiRequest) (int64, error) {

@@ -46,6 +46,7 @@
     --warn: #805412; --warn-soft: #faf0d9; --idle: #52647a; --idle-soft: #e8eef4;
     --node-ok: #84b5a6; --node-warn: #c7a266; --node-bad: #c9909d;
     --wire: #567f75; --canvas-dot: #ccd8e4;
+    --relay-ink: #265d92; --relay-line: #8bb0d3; --relay-surface: #edf5fc;
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     --side: 190px;
   }
@@ -58,6 +59,7 @@
     --warn: #f5ca80; --warn-soft: #392f24; --idle: #a7b8cb; --idle-soft: #263447;
     --node-ok: #46786b; --node-warn: #8b734a; --node-bad: #94586a;
     --wire: #5e9083; --canvas-dot: #2a3e52;
+    --relay-ink: #aed5fc; --relay-line: #4d78a2; --relay-surface: #182d44;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; }
@@ -163,8 +165,9 @@
   .map-root { position: relative; z-index: 1; min-width: 210px; padding: 11px 15px; display: flex; gap: 10px; align-items: center; border-radius: 12px; border: 1px solid var(--node-ok); background: var(--accent-soft); }
   .map-root b, .map-root small { display: block; }
   .map-root small { color: var(--muted); }
-  .map-grid { position: relative; display: grid; width: 100%; gap: 25px 12px; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .map-grid { position: relative; display: grid; align-items: start; width: 100%; gap: 25px 12px; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); }
   .map-grid.single { width: min(270px, 100%); grid-template-columns: minmax(0, 1fr); padding: 0; }
+  .map-branch { min-width: 0; display: grid; }
   .map-node { position: relative; text-align: left; padding: 11px 12px 9px; min-width: 0; border-radius: 11px; border-color: var(--line); white-space: normal; }
   .map-node.ok { border-color: var(--node-ok); }
   .map-node.warn { border-color: var(--node-warn); }
@@ -173,7 +176,8 @@
   .map-node:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .node-top { display: flex; gap: 6px; justify-content: space-between; align-items: flex-start; }
   .node-top b { overflow-wrap: anywhere; }
-  .node-address { display: block; color: var(--muted); font-size: 11px; margin: 2px 0 7px; overflow-wrap: anywhere; }
+  .node-transport { display: block; margin-top: 6px; font-size: 12px; font-weight: 650; }
+  .node-address { display: block; color: var(--muted); font-size: 12px; margin: 1px 0 5px; overflow-wrap: anywhere; }
   .node-metric { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; min-height: 23px; }
   .node-metric strong { color: var(--ok); font-family: var(--mono); font-size: 15px; }
   .node-metric span { color: var(--muted); font-size: 11px; }
@@ -181,8 +185,21 @@
   .node-top .badge, .map-legend span { display: inline-flex; gap: 5px; align-items: center; }
   .node-top .badge::before, .map-legend span::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .node-footer b { color: var(--ink); font-weight: 600; }
+  .relay-edge { position: relative; min-height: 29px; color: var(--relay-ink); }
+  .relay-edge svg { position: absolute; top: 0; left: 50%; transform: translateX(-50%); }
+  .relay-edge-label { position: absolute; top: 50%; left: calc(50% + 12px); transform: translateY(-50%); font-size: 11px; font-weight: 650; }
+  .relay-node { display: block; min-width: 0; padding: 9px 12px; border: 1px solid var(--relay-line); border-radius: 11px; color: var(--ink); background: var(--relay-surface); overflow-wrap: anywhere; }
+  a.relay-node:hover { border-color: var(--relay-ink); text-decoration: none; }
+  a.relay-node:hover .relay-name { text-decoration: underline; }
+  a.relay-node:focus-visible { outline: 2px solid var(--relay-ink); outline-offset: 2px; }
+  .relay-node.detached { margin-top: 8px; border-style: dashed; border-color: var(--line); background: var(--panel); }
+  .relay-name { flex: 1; }
+  .relay-role { display: block; color: var(--muted); font-size: 11px; }
+  .relay-latency { color: var(--relay-ink); font-size: 12px; }
+  .relay-latency strong { font-family: var(--mono); }
   .map-footer { display: flex; justify-content: space-between; gap: 6px 18px; flex-wrap: wrap; padding: 9px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
   .map-legend { display: flex; flex-wrap: wrap; gap: 4px 13px; }
+  .map-legend .management::before { width: 14px; height: 0; border-top: 2px dashed var(--wire); border-radius: 0; }
   .map-legend .ok { color: var(--ok); }
   .map-legend .warn { color: var(--warn); }
   .map-legend .bad, .map-update.bad { color: var(--bad); }
@@ -232,12 +249,6 @@
   .alert.critical { background: var(--bad-soft); }
   .extra { margin-top: 21px; }
 
-  @media (min-width: 1600px) {
-    .map-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  }
-  @media (max-width: 1100px) {
-    .map-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  }
   @media (max-width: 820px) {
     .shell { grid-template-columns: minmax(0, 1fr); }
     nav.side { position: static; height: auto; overflow: visible; border-right: 0; border-bottom: 1px solid var(--line); padding: 10px 12px; }
@@ -728,7 +739,7 @@
     if (agent.tone === "warn") return agent;
     if (entry.tone === "warn") return entry;
     if (!agent.tone) return agent;
-    return entry.tone === "ok" ? { tone: "ok", label: tr("Healthy") } : { tone: "", label: tr("No probes") };
+    return entry.tone === "ok" ? { tone: "ok", label: tr("Healthy") } : agent;
   }
 
   const statusBadge = ({ tone, label }) => `<span class="badge ${tone}">${esc(label)}</span>`;
@@ -748,6 +759,13 @@
     return `<p class="line mono">${esc(endpoint(entry.host, entry.port))} ${statusBadge(health)}</p>` + (rows.length ?
       `<div class="table-wrap"><table class="probe-table"><thead><tr><th>${trHTML("Location")}</th><th>${trHTML("Latency")}</th><th>${trHTML("Status")}</th><th>${trHTML("Last probe")}</th><th>${trHTML("History")}</th></tr></thead><tbody>` +
       rows.join("") + '</tbody></table></div>' : `<p class="line">${trHTML("No probes have reported yet.")}</p>`);
+  }
+
+  function hostEntry(node, time) {
+    if (!node?.p2p) return entryProbes(node?.entry, time);
+    return `<p class="line"><b>${trHTML("P2P direct (XTCP)")}</b> · ${trHTML("frps coordinator")}
+      <span class="mono">${esc(endpoint(node.p2p.server_addr, node.p2p.server_port))}</span></p>
+      <p class="line">${trHTML("Direct latency is measured by the client.")}</p>`;
   }
 
   function ipCard(ip, time) {
@@ -784,31 +802,76 @@
     }
     return topology.hosts.map((host) => {
       const ips = ipsByHost.get(host.name) || [];
+      const { p2p, relay, prepared = [] } = topology.routes?.[host.name] || {};
       const entry = entries.get(host.name);
       const agent = agents.get(host.name);
       const entryState = probeHealth(entry?.probes || [], topology.now);
       const failedIps = ips.filter((ip) => ipProbeHealth(ip.probes, topology.now).tone === "bad").length;
       return {
-        host, ips, entry, entryState, agent, failedIps,
+        host, ips, entry, entryState, agent, p2p, relay, prepared,
         devices: ips.reduce((total, ip) => total + ip.devices, 0),
         health: hostHealth(agentHealth(agent), entryState, failedIps),
       };
     });
   }
 
-  function nodeCard(node, selected) {
-    const { host, entry, entryState, health } = node;
+  function nodeCard(node, selected, ingress) {
+    const { host, entry, entryState, health, p2p } = node;
     const best = entryState.best;
-    return `<button class="map-node ${health.tone}" data-node="${esc(host.name)}" data-tone="${health.tone}"
+    return `<button class="map-node ${health.tone}${ingress ? " map-ingress" : ""}" data-node="${esc(host.name)}" data-tone="${health.tone}"
       type="button" aria-controls="host-inspector" aria-expanded="${host.name === selected}">
       <span class="node-top"><b>${esc(host.name)}</b>${statusBadge(health)}</span>
-      <span class="node-address mono">${esc(publicEntryLabel(host, entry?.port))}</span>
-      <span class="node-metric">${best ? '<strong>' + ms(best.latency_ms) + '</strong><span>' + esc(best.source) + '</span>' :
-        `<span>${trHTML("No current latency")}</span>`}</span>
+      <span class="node-transport">${trHTML(p2p ? "P2P direct (XTCP)" : "Public entry")}</span>
+      <span class="node-address">${p2p ? trHTML("frps coordinator") + " " : ""}<span class="mono">${esc(p2p
+        ? endpoint(p2p.server_addr, p2p.server_port) : publicEntryLabel(host, entry?.port))}</span></span>
+      <span class="node-metric">${best ? '<strong>' + esc(ms(best.latency_ms)) + '</strong><span>' + esc(best.source) + '</span>' :
+        `<span>${trHTML(p2p ? "Direct latency is measured by the client." : entry ? "No current latency" : "No assigned entry port")}</span>`}</span>
       <span class="node-footer"><span><b>${node.ips.length}</b> ${trHTML(node.ips.length === 1 ? "IP" : "IPs")}</span>
         <span><b>${host.users}</b> ${trHTML(host.users === 1 ? "user" : "users")}</span>
         <span><b>${node.devices}</b> ${trHTML(node.devices === 1 ? "device" : "devices")}</span></span>
     </button>`;
+  }
+
+  function relayState(relay) {
+    if (!relay.enabled) return { tone: "", label: tr("Disabled") };
+    if (relay.state === "ready") return { tone: "ok", label: tr("Ready") };
+    if (relay.state === "failed") return { tone: "bad", label: tr("Failed") };
+    return { tone: "warn", label: tr("Pending") };
+  }
+
+  function relayReading(sample) {
+    if (sample?.state === "ok" && sample.rtt_ms != null) return `<strong>${esc(ms(sample.rtt_ms))}</strong>`;
+    if (sample?.state === "stale") return trHTML("Stale");
+    if (sample?.state === "timeout") return trHTML("Timed out");
+    if (sample?.state === "unavailable") return trHTML("Unavailable");
+    return trHTML("No current latency");
+  }
+
+  const relayInstallStates = { waiting: "Waiting for installation", expired: "Install code expired",
+    starting: "Starting relay", online: "Online", offline: "Offline" };
+
+  function routeBranch(node, selected) {
+    const { host, relay, prepared } = node;
+    const connected = relay?.enabled && relay.state === "ready";
+    const relayHealth = relay && relayState(relay);
+    const link = connected ? `<div class="relay-edge">
+        <svg width="16" height="29" viewBox="0 0 16 29" aria-hidden="true"><path d="M8 0v26m-4-4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+        <span class="relay-edge-label">${trHTML("Relay → exit")}</span>
+      </div>` : "";
+    const active = relay ? `<a class="relay-node ${connected ? "map-ingress" : "detached"}" data-tone="${relayHealth.tone}"
+      data-relay-host="${esc(host.name)}" href="#/hosts/${enc(host.name)}?section=relay">
+      <span class="relay-role">${trHTML("Relay route")}</span>
+      <span class="node-top"><b class="relay-name">${esc(relay.name)}</b>${statusBadge(relayHealth)}</span>
+      <span class="node-address">${relay.region ? esc(relay.region) + " · " : ""}<span class="mono">${esc(endpoint(relay.server_addr, relay.server_port))}</span></span>
+      ${connected ? `<span class="relay-latency">${trHTML("Round-trip latency")} · ${relayReading(relay.latency)}</span>` : ""}
+      </a>` : "";
+    const staged = prepared.map((relay) => `<div class="relay-node detached">
+      <span class="relay-role">${trHTML("Relay pending activation")}</span>
+      <span class="node-top"><b>${esc(relay.name)}</b>${statusBadge({ tone: "", label: tr(relayInstallStates[relay.state] || "Unknown") })}</span>
+      <span class="node-address">${relay.region ? esc(relay.region) + " · " : ""}<span class="mono">${esc(endpoint(relay.address, relay.port))}</span></span>
+      </div>`).join("");
+    const exit = nodeCard(node, selected, !connected);
+    return `<div class="map-branch">${connected ? active + link + exit : exit + active}${staged}</div>`;
   }
 
   // Draw a bus across each rendered row. Recompute it when the grid reflows.
@@ -818,7 +881,7 @@
     const center = (bounds) => Math.round(bounds.left - rect.left + bounds.width / 2);
     const rootX = center(rootRect);
     const rows = new Map();
-    for (const node of grid.querySelectorAll(".map-node")) {
+    for (const node of grid.querySelectorAll(".map-ingress")) {
       const bounds = node.getBoundingClientRect();
       const y = Math.round(bounds.top - rect.top);
       if (!rows.has(y)) rows.set(y, []);
@@ -827,9 +890,8 @@
     if (!rows.size) { wires.replaceChildren(); return; }
     const tracks = Array.from(rows.keys());
     const rootY = Math.round(rootRect.bottom - rect.top);
-    const oneColumn = rows.size > 1 && rows.size === grid.children.length;
-    const trunkX = oneColumn ? 15 : rootX;
-    const rise = oneColumn ? 8 : 14;
+    const trunkX = rows.size > 1 ? 8 : rootX;
+    const rise = rows.size > 1 ? 8 : 14;
     const firstBus = tracks[0] - rise;
     const lastBus = tracks.at(-1) - rise;
     const stem = `M ${rootX} ${rootY} V ${firstBus} H ${trunkX} V ${lastBus}`;
@@ -856,7 +918,7 @@
             <dt>${trHTML("Installed config")}</dt><dd class="mono small">${esc(agent?.config_etag || "—")}</dd></dl>
           ${agent?.apply_error && !agent.in_sync ? '<p class="line">' + esc(agent.apply_error) + "</p>" : ""}
         </section>
-        <section class="tcard"><h3>${trHTML("Entry probes")}</h3>${entryProbes(node.entry, time)}</section>
+        <section class="tcard"><h3>${trHTML(node.p2p ? "Client entry" : "Entry probes")}</h3>${hostEntry(node, time)}</section>
       </div>
       <div class="inspector-head ip-heading"><h3>${trHTML("Egress IPs ({count})", { count: node.ips.length })}</h3><a href="#/ips?host=${enc(host.name)}">${trHTML("Open IP inventory")}</a></div>
       ${node.ips.length ? '<div class="tgrid">' + node.ips.map((ip) => ipCard(ip, time)).join("") + "</div>" :
@@ -869,7 +931,7 @@
       <div id="topology-stats" class="summary" aria-label="${trHTML("Network summary")}" hidden></div>
       <section class="topology" aria-labelledby="map-title">
         <div class="map-header">
-          <h2 id="map-title">${trHTML("Egress hosts")}</h2>
+          <h2 id="map-title">${trHTML("Egress topology")}</h2>
           <div class="map-controls">
             <input id="host-search" type="search" aria-label="${trHTML("Find a host")}" placeholder="${trHTML("Find a host")}">
             <select id="health-filter" aria-label="${trHTML("Host health")}">
@@ -887,7 +949,7 @@
           <div id="map-empty" class="map-empty empty" role="status">${trHTML("Loading topology…")}</div>
         </div>
         <div class="map-footer">
-          <div class="map-legend"><span class="ok">${trHTML("Healthy")}</span><span class="warn">${trHTML("Warning")}</span><span class="bad">${trHTML("Failed")}</span><span>${trHTML("No data")}</span></div>
+          <div class="map-legend"><span class="management">${trHTML("Agent management")}</span><span class="ok">${trHTML("Healthy")}</span><span class="warn">${trHTML("Warning")}</span><span class="bad">${trHTML("Failed")}</span><span>${trHTML("No data")}</span></div>
           <span id="map-update" class="map-update"></span>
         </div>
       </section>
@@ -905,7 +967,7 @@
     observer.observe(grid);
     stopObserving = () => observer.disconnect();
 
-    const nodeButton = (name) => Array.from(grid.children).find((button) => button.dataset.node === name);
+    const gridItem = (field, name) => $$("[data-node], [data-relay-host]", grid).find((item) => item.dataset[field] === name);
     const syncSelection = () => {
       const node = hosts.find(({ host }) => host.name === selected);
       const focused = panel.contains(document.activeElement) ? document.activeElement : null;
@@ -930,28 +992,32 @@
       selected = selected === name ? "" : name;
       draw();
       if (selected) $("#inspector-title", panel).focus();
-      else nodeButton(previous)?.focus();
+      else gridItem("node", previous)?.focus();
     };
 
     const draw = () => {
       if (!topology) return;
       const query = search.value.trim().toLowerCase();
       const state = filter.value;
-      const visible = hosts.filter(({ host, ips, health }) => {
+      const visible = hosts.filter(({ host, ips, health, p2p, relay, prepared }) => {
         const matchesState = state === "all" || state === (health.tone || "unknown") ||
           (state === "attention" && (health.tone === "bad" || health.tone === "warn"));
-        return matchesState && (!query || host.name.toLowerCase().includes(query) ||
-          host.public_host.toLowerCase().includes(query) || ips.some((ip) => ip.ip.includes(query)));
+        const names = [host.name, p2p?.server_addr || host.public_host, relay?.name, relay?.region, relay?.server_addr,
+          ...ips.map((ip) => ip.ip), ...prepared.flatMap((node) => [node.name, node.region, node.address])];
+        return matchesState && (!query || names.some((value) => value?.toLowerCase().includes(query)));
       });
       if (!visible.some(({ host }) => host.name === selected)) selected = "";
-      const focused = grid.contains(document.activeElement) ? document.activeElement.dataset.node : null;
-      const html = visible.map((node) => nodeCard(node, selected)).join("");
+      const focused = grid.contains(document.activeElement) ? document.activeElement.dataset : null;
+      const html = visible.map((node) => routeBranch(node, selected)).join("");
       grid.hidden = !visible.length;
       grid.classList.toggle("single", visible.length === 1);
       if (renderedNodes !== html) {
         grid.innerHTML = html;
         renderedNodes = html;
-        if (focused) (nodeButton(focused) || search).focus({ preventScroll: true });
+        if (focused) {
+          const item = focused.node ? gridItem("node", focused.node) : gridItem("relayHost", focused.relayHost);
+          (item || search).focus({ preventScroll: true });
+        }
       }
       root.hidden = false;
       $("#host-count").textContent = tr("{visible} of {total} hosts", { visible: visible.length, total: hosts.length });
@@ -1153,8 +1219,12 @@
     updateAlertCount(topo.alerts || []);
     const agents = Object.fromEntries(topo.agents.map((a) => [a.name, a]));
     $("#view").innerHTML = `<div class="toolbar"><span class="muted">${trHTML("{count} hosts", { count: hosts.length })}</span><span class="spacer"></span><button class="primary" id="add-host">${trHTML("Add host")}</button></div>` +
-      `<div class="table-wrap"><table><thead><tr><th>${trHTML("Name")}</th><th>${trHTML("Public entry")}</th><th>${trHTML("Port range")}</th><th>${trHTML("Egress IPs")}</th><th>${trHTML("Users")}</th><th>${trHTML("Agent")}</th><th>${trHTML("Agent version")}</th><th>${trHTML("TLS server name")}</th></tr></thead><tbody>` +
-      (hosts.map((h) => "<tr><td><a href=\"#/hosts/" + enc(h.name) + '"><b>' + esc(h.name) + "</b></a></td><td class=\"mono\">" + esc(publicEntryLabel(h)) + '</td><td class="mono">' + h.port_range[0] + "–" + h.port_range[1] + "</td><td>" + h.ips + "</td><td>" + h.users + "</td><td>" + statusBadge(agentHealth(agents[h.name])) + '</td><td class="mono small">' + esc(agents[h.name]?.agent_version || tr("Unavailable")) + '</td><td class="mono small">' + esc(h.server_name) + "</td></tr>").join("") ||
+      `<div class="table-wrap"><table><thead><tr><th>${trHTML("Name")}</th><th>${trHTML("Client entry")}</th><th>${trHTML("Port range")}</th><th>${trHTML("Egress IPs")}</th><th>${trHTML("Users")}</th><th>${trHTML("Agent")}</th><th>${trHTML("Agent version")}</th><th>${trHTML("TLS server name")}</th></tr></thead><tbody>` +
+      (hosts.map((h) => `<tr><td><a href="#/hosts/${enc(h.name)}"><b>${esc(h.name)}</b></a></td>
+        <td>${topo.routes?.[h.name]?.p2p ? trHTML("P2P direct (XTCP)") : `<span class="mono">${esc(publicEntryLabel(h))}</span>`}</td>
+        <td class="mono">${h.port_range[0]}–${h.port_range[1]}</td><td>${h.ips}</td><td>${h.users}</td>
+        <td>${statusBadge(agentHealth(agents[h.name]))}</td><td class="mono small">${esc(agents[h.name]?.agent_version || tr("Unavailable"))}</td>
+        <td class="mono small">${esc(h.server_name)}</td></tr>`).join("") ||
         `<tr><td colspan="8" class="empty">${trHTML("No egress hosts yet.")}</td></tr>`) + "</tbody></table></div>";
     $("#add-host").onclick = async () => {
       const r = await form(tr("Add egress host"), [{ name: "name", label: tr("Host name"), required: true, placeholder: "hk-1" }, ...hostFields()],
@@ -1237,15 +1307,13 @@
 
   function managedRelayRows(installations, currentRelay) {
     if (!installations.length) return "";
-    const states = { waiting: tr("Waiting for installation"), expired: tr("Install code expired"), starting: tr("Starting relay"),
-      online: tr("Online"), offline: tr("Offline") };
     const rows = installations.map((node) => {
       const active = node.line_id !== null && node.line_id === currentRelay.line_id;
       const actions = node.state === "online" && !active
         ? '<button type="button" data-relay-activate="' + esc(node.id) + '">' + trHTML("Activate") + "</button>"
         : "";
       return "<tr><td>" + esc(node.name) + "</td><td class=\"mono\">" + esc(endpoint(node.address, node.port)) +
-        "</td><td>" + esc(states[node.state] || tr("Unknown")) +
+        "</td><td>" + trHTML(relayInstallStates[node.state] || "Unknown") +
         (active && currentRelay.enabled ? " · " + trHTML("Assigned relay") : "") + "</td>" +
         '<td class="actions">' + actions + ' <button type="button" class="danger" data-relay-revoke="' + esc(node.id) + '">' +
         trHTML("Revoke") + "</button></td></tr>";
@@ -1332,6 +1400,8 @@
     if (!h) { $("#view").innerHTML = `<div class="empty">${trHTML("Host not found.")} <a href="#/hosts">${trHTML("Back to list")}</a></div>`; return; }
     const node = topologyHosts(topo).find(({ host }) => host.name === name);
     const agent = node?.agent;
+    const relaySample = node?.relay && node.relay.line_id === relay.line_id && node.relay.revision === relay.revision
+      ? node.relay.latency : undefined;
     const probes = new Map(topo.ips.map((ip) => [ip.ip, ip.probes]));
     const onHost = users.filter((u) => u.host === name);
     updateAlertCount(topo.alerts || []);
@@ -1344,9 +1414,11 @@
         <button class="danger" id="del" type="button">${trHTML("Delete host")}</button>
       </div>
       <div class="grid2 section">
-        <section class="card"><h2>${trHTML("Public entry")}</h2><dl class="kv">
-          <dt>${trHTML("Address")}</dt><dd class="mono">${esc(publicEntryLabel(h))}</dd>
-          <dt>${trHTML("Address mode")}</dt><dd>${h.auto_public_host ? tr("Automatic") : tr("Manual")}</dd>
+        <section class="card"><h2>${trHTML(node?.p2p ? "Client entry" : "Public entry")}</h2><dl class="kv">
+          ${node?.p2p ? `<dt>${trHTML("Mode")}</dt><dd>${trHTML("P2P direct (XTCP)")}</dd>
+          <dt>${trHTML("frps coordinator")}</dt><dd class="mono">${esc(endpoint(node.p2p.server_addr, node.p2p.server_port))}</dd>` :
+          `<dt>${trHTML("Address")}</dt><dd class="mono">${esc(publicEntryLabel(h))}</dd>
+          <dt>${trHTML("Address mode")}</dt><dd>${h.auto_public_host ? trHTML("Automatic") : trHTML("Manual")}</dd>`}
           <dt>${trHTML("Port range")}</dt><dd class="mono">${h.port_range[0]}–${h.port_range[1]}</dd>
           <dt>${trHTML("Entry capacity")}</dt><dd>${trHTML("{used} of {capacity} ports in use · {free} free", { used: h.users, capacity: h.port_capacity, free: h.free_ports })}${h.free_ports === 0 ? ` <span class="badge warn">${trHTML("Full")}</span>` : ""}<div class="small muted">${trHTML("Each user needs a distinct entry port, also when users share an egress IP.")}</div></dd>
           <dt>${trHTML("TLS server name")}</dt><dd class="mono">${esc(h.server_name)}</dd>
@@ -1374,7 +1446,7 @@
           <dt>${trHTML("Credentials")}</dt><dd>${xtcp.has_auth_token ? tr("frps token set") : tr("no frps token")}, ${xtcp.has_secret_key ? tr("secret key set") : tr("no secret key")} ${trHTML("(never shown again)")}</dd>
         </dl><p class="small muted">${trHTML(xtcp.sync?.agent_capable ? "The exit Agent applies XTCP changes on its next sync." : "The install command sets up frpc too. Run it again on the host after a change here.")}</p>`
           : `<p class="muted">${trHTML("Public entry: clients connect to the public address above. Configure XTCP for a host behind NAT; the install command then also installs frpc.")}</p>`}</div></section>
-      <section class="section" id="relay"><h2>${trHTML("Relay route")}<span class="spacer"></span>
+      <section class="section" id="relay"><h2 id="relay-title" tabindex="-1">${trHTML("Relay route")}<span class="spacer"></span>
           <button class="primary" id="relay-install" type="button">${trHTML("Install relay Agent")}</button>
           <button id="relay-refresh" type="button">${trHTML("Refresh")}</button>
           ${!relay.managed ? `<button id="relay-edit" type="button">${relay.transport === "relay" ? tr("Edit relay") : tr("Configure relay")}</button>` : ""}
@@ -1385,12 +1457,13 @@
           <dt>${trHTML("Region")}</dt><dd>${esc(relay.region || "—")}</dd>
           <dt>${trHTML("Relay ingress")}</dt><dd class="mono">${esc(endpoint(relay.server_addr, relay.server_port))}</dd>
           <dt>${trHTML("TLS server name")}</dt><dd class="mono">${esc(relay.tls_server_name)}</dd>
-          <dt>${trHTML("State")}</dt><dd>${relay.enabled ? tr(({ ready: "Ready", pending: "Pending", failed: "Failed" })[relay.state] || "Pending") : tr("Disabled")}</dd>
+          <dt>${trHTML("State")}</dt><dd>${statusBadge(relayState(relay))}</dd>
+          ${relay.enabled && relay.state === "ready" ? `<dt>${trHTML("Relay → exit")}</dt><dd class="relay-latency">${relayReading(relaySample)}</dd>` : ""}
           <dt>${trHTML("Credentials")}</dt><dd>${relay.has_auth_token ? tr("Relay token set") : tr("No relay token")} ${trHTML("(never shown again)")}</dd>
         </dl><p class="small muted">${trHTML("Relay traffic uses a separately authenticated STCP path to this exit. The Agent confirms registration before desktop clients can show it as ready.")}</p>`
           : `<p class="muted">${trHTML("No relay route is configured for this exit.")}</p>`}</div>
         ${managedRelayRows(relayInstallations, relay)}</section>
-      <section class="section"><h2>${trHTML("Entry probes")}</h2><div class="card">${entryProbes(node?.entry, topo.now)}</div></section>
+      <section class="section"><h2>${trHTML(node?.p2p ? "Direct latency" : "Entry probes")}</h2><div class="card">${hostEntry(node, topo.now)}</div></section>
       <section class="section"><h2>${trHTML("Egress IPs ({count})", { count: ips.length })}<span class="spacer"></span><button class="primary" id="add-ips" type="button">${trHTML("Add IPs")}</button></h2>
         ${ipTable(ips, probes, topo.now, false)}</section>
       <section class="section"><h2>${trHTML("Assigned users ({count})", { count: onHost.length })}</h2><div class="table-wrap">
@@ -1431,6 +1504,7 @@
       if (await act(() => api("DELETE", "/admin/hosts/" + enc(name)), tr("Deleted."))) location.hash = "#/hosts";
     };
     $("#add-ips").onclick = () => addIps(name);
+    if (new URLSearchParams(location.hash.split("?")[1]).get("section") === "relay") $("#relay-title").focus();
     bindIpActions();
   }
 

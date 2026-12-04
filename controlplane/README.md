@@ -168,7 +168,7 @@ release, the exit-agent workflow's artifact) and roll one out to chosen hosts: `
 | Agent egress probe | HTTP GET bound to an egress IP, with time to response headers. Status 2xx or 3xx counts as success | 60 seconds |
 | `prober.py` | Best latency of three TCP connection attempts from a named network | 30 seconds |
 
-A vantage probe targets the lowest entry port in use on each host and any additional `monitor.entries` targets. Probe data is retained for seven days. The topology shows the latest 20 results per source and target. Probes and alerts have no effect on the configuration version.
+A vantage probe targets the lowest public entry port in use on each host and any additional `monitor.entries` targets. XTCP visitor addresses are local to the client. Probe data is retained for seven days. The topology shows the latest 20 results per source and target. Probes and alerts have no effect on the configuration version.
 
 ```bash
 curl -X PUT "$CP_URL/admin/settings" -H "Authorization: Bearer $CP_ADMIN_TOKEN" -d '{"monitor": {
@@ -177,7 +177,7 @@ curl -X PUT "$CP_URL/admin/settings" -H "Authorization: Bearer $CP_ADMIN_TOKEN" 
 CP_PROBE_TOKEN=YOUR_PROBE_TOKEN controlplane/prober.py --cp "$CP_URL" --vantage sh-telecom
 ```
 
-Topology refreshes every ten seconds. Search by host, entry, or egress IP. **Needs attention** surfaces failures and warnings. Select a host to see heartbeat, applied configuration, probe history, users, and devices. The IP inventory shows allocation and probe health separately. Results older than three minutes are stale.
+Topology refreshes every ten seconds. Search by host, entry, relay, or egress IP. **Needs attention** surfaces host failures and warnings. Select a host to see heartbeat, applied configuration, probe history, users, and devices. The map shows ready relay routes between the control plane and their exit hosts. The relay observer reports relay-to-exit round-trip time. Clients measure direct latency. The IP inventory shows allocation and probe health separately. Entry and egress probe results older than three minutes are stale.
 
 ## Per-device usage
 

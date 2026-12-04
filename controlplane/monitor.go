@@ -32,7 +32,9 @@ type monitorSettings struct {
 func listEntries(ctx context.Context, db database, monitor monitorSettings) ([]probeEntry, error) {
 	out, err := rowsOf[probeEntry](ctx, db, `SELECT h.name, `+publicEntryHostSQL+` AS host, min(u.port) AS port, 'host' AS kind
 		FROM hosts h JOIN users u ON u.host = h.name
-		WHERE h.public_host <> '' OR h.observed_public_ipv4 IS NOT NULL GROUP BY h.name ORDER BY h.name`)
+		WHERE (h.public_host <> '' OR h.observed_public_ipv4 IS NOT NULL)
+		AND NOT (h.public_host = $1 AND EXISTS (SELECT 1 FROM host_xtcp x WHERE x.host = h.name))
+		GROUP BY h.name ORDER BY h.name`, xtcpVisitorBindAddr)
 	if err != nil {
 		return nil, err
 	}
