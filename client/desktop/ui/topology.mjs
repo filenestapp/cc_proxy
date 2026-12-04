@@ -61,9 +61,9 @@ export function renderTopology(view, pending, stopping, translate, language) {
   const sample = changing || !view.want_connected ? null : view.latency;
   const https = sample?.total_method === "https";
   const totalLabel = translate(https ? "route_total_https" : sample?.total_method === "exit" ? "route_total_exit" : "route_total");
-  const totalHelp = translate(https ? "route_https_help" : "route_total_exit");
+  const totalHelp = translate(https ? "route_https_help" : "route_total_exit_help");
   const ingress = relayed ? sample?.ingress : https ? null : sample?.total;
-  const firstText = setReading("route-first", ingress, translate(relayed ? "route_first_link" : "route_total_exit"), translate, language);
+  const firstText = setReading("route-first", ingress, translate(relayed ? "route_first_link" : "route_total_exit_help"), translate, language);
   const secondText = setReading("route-second", sample?.backhaul, translate("route_second_link"), translate, language);
   // A compatibility HTTPS sample includes the service beyond the exit. It
   // belongs in the footer, never on a physical device-to-exit segment.

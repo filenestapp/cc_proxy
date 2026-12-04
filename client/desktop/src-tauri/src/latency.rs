@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
+#[cfg(not(windows))]
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
@@ -251,16 +252,25 @@ where
     (Reading::from_result(https()), TotalMethod::Https)
 }
 
-struct ConnectIo {
+#[cfg(windows)]
+mod windows;
+
+#[cfg(windows)]
+type ProbeStream = TcpStream;
+
+#[cfg(not(windows))]
+struct ProbeStream {
     input: std::process::ChildStdin,
     output: std::process::ChildStdout,
 }
-impl Read for ConnectIo {
+#[cfg(not(windows))]
+impl Read for ProbeStream {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
         self.output.read(bytes)
     }
 }
-impl Write for ConnectIo {
+#[cfg(not(windows))]
+impl Write for ProbeStream {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.input.write(bytes)
     }
@@ -281,30 +291,36 @@ fn via_exit(
     binary: &Path,
     destination: &str,
     setup_budget: Duration,
-    probe: impl FnOnce(ConnectIo, &mpsc::Sender<ProbeEvent>) -> io::Result<Duration> + Send,
+    probe: impl FnOnce(ProbeStream, &mpsc::Sender<ProbeEvent>) -> io::Result<Duration> + Send,
 ) -> io::Result<Duration> {
     let bytes = runtime::read_client_config(client_config).map_err(|_| invalid())?;
     let config = runtime::render_exit_probe(&bytes, fingerprint).map_err(|_| invalid())?;
-    let mut file = tempfile::NamedTempFile::new()?;
-    serde_json::to_writer(file.as_file_mut(), &config)?;
-    file.flush()?;
-    let mut command = Command::new(binary);
-    command
-        .arg("-c")
-        .arg(file.path())
-        .args(["tools", "connect", "--outbound", "egress", destination])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    let setup_end = Instant::now() + setup_budget;
+
     #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    let mut child = command.spawn()?;
-    let connection = ConnectIo {
-        input: child.stdin.take().expect("piped stdin"),
-        output: child.stdout.take().expect("piped stdout"),
+    let scratch = tempfile::tempdir()?;
+    #[cfg(windows)]
+    let (mut child, connection) = windows::start(binary, config, destination, scratch.path(), setup_end)?;
+
+    #[cfg(not(windows))]
+    let mut file = tempfile::NamedTempFile::new()?;
+    #[cfg(not(windows))]
+    let (mut child, connection) = {
+        serde_json::to_writer(file.as_file_mut(), &config)?;
+        file.flush()?;
+        let mut child = Command::new(binary)
+            .arg("-c")
+            .arg(file.path())
+            .args(["tools", "connect", "--outbound", "egress", destination])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let connection = ProbeStream {
+            input: child.stdin.take().expect("piped stdin"),
+            output: child.stdout.take().expect("piped stdout"),
+        };
+        (child, connection)
     };
     std::thread::scope(|scope| {
         let (send, receive) = mpsc::channel();
@@ -318,7 +334,7 @@ fn via_exit(
                 mpsc::RecvTimeoutError::Disconnected => invalid(),
             })
         };
-        let result = match wait(setup_budget) {
+        let result = match remaining(setup_end).and_then(wait) {
             Ok(ProbeEvent::Finished(result)) => result,
             Ok(ProbeEvent::Warm) => match wait(DEADLINE) {
                 Ok(ProbeEvent::Finished(result)) => result,
@@ -421,8 +437,8 @@ fn resolve(host: &str, end: Instant, busy: &'static AtomicBool) -> io::Result<Ve
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
 }
 
-// Time the authenticated TLS exchange on a connected socket. A TCP proxy
-// acknowledging the initial SYN cannot satisfy the certificate check.
+// Time TCP connection establishment, then verify TLS on that socket before
+// accepting the sample. DNS and TLS negotiation have separate setup costs.
 fn ingress_rtt(line: &visitor::RelayTarget, ca: &Path) -> io::Result<Duration> {
     let end = Instant::now() + DEADLINE;
     let mut roots = rustls::RootCertStore::empty();
@@ -438,26 +454,29 @@ fn ingress_rtt(line: &visitor::RelayTarget, ca: &Path) -> io::Result<Duration> {
     let mut error = io::ErrorKind::NotConnected.into();
     static RESOLVING: AtomicBool = AtomicBool::new(false);
     for addr in resolve(&format!("{}:{}", line.server_addr, line.server_port), end, &RESOLVING)? {
-        let mut socket = match TcpStream::connect_timeout(&addr, remaining(end)?) {
+        let budget = remaining(end)?;
+        let start = Instant::now();
+        let mut socket = match TcpStream::connect_timeout(&addr, budget) {
             Ok(s) => s,
             Err(e) => {
                 error = e;
                 continue;
             }
         };
+        let connected_in = start.elapsed();
         socket.set_write_timeout(Some(remaining(end)?))?;
         // frps accepts its explicit TLS discriminator before a normal TLS handshake.
         let mut tls = rustls::ClientConnection::new(config.into(), server).map_err(|_| invalid())?;
         let mut hello = vec![0x17];
         tls.write_tls(&mut hello)?;
-        let start = Instant::now();
         socket.write_all(&hello)?;
         while tls.is_handshaking() {
             socket.set_read_timeout(Some(remaining(end)?))?;
             socket.set_write_timeout(Some(remaining(end)?))?;
             tls.complete_io(&mut socket)?;
         }
-        return Ok(start.elapsed());
+        remaining(end)?;
+        return Ok(connected_in);
     }
     Err(error)
 }
@@ -512,7 +531,7 @@ fn reported_rtt(app: &App, line: &visitor::RelayTarget) -> Reading {
     }
 }
 
-fn exchange(input: &mut impl Write, output: &mut impl Read) -> io::Result<Duration> {
+fn exchange(connection: &mut (impl Read + Write)) -> io::Result<Duration> {
     let mut id = [0; 2];
     getrandom::fill(&mut id).map_err(|_| invalid())?;
     let mut query = vec![
@@ -533,16 +552,16 @@ fn exchange(input: &mut impl Write, output: &mut impl Read) -> io::Result<Durati
     ];
     query.extend_from_slice(QUESTION);
     let start = Instant::now();
-    input.write_all(&query)?;
-    input.flush()?;
+    connection.write_all(&query)?;
+    connection.flush()?;
     let mut size = [0; 2];
-    output.read_exact(&mut size)?;
+    connection.read_exact(&mut size)?;
     let size = u16::from_be_bytes(size) as usize;
     if !(12 + QUESTION.len() + 14..=512).contains(&size) {
         return Err(invalid());
     }
     let mut response = vec![0; size];
-    output.read_exact(&mut response)?;
+    connection.read_exact(&mut response)?;
     let elapsed = start.elapsed();
     let rr = &response[size - 14..];
     if response[..2] != id
@@ -568,9 +587,9 @@ fn exit_rtt(client_config: &Path, fingerprint: &str, binary: &Path) -> io::Resul
         "192.0.2.254:53053",
         DEADLINE,
         |mut transport, send| {
-            exchange(&mut transport.input, &mut transport.output)?;
+            exchange(&mut transport)?;
             send.send(ProbeEvent::Warm).map_err(|_| invalid())?;
-            exchange(&mut transport.input, &mut transport.output)
+            exchange(&mut transport)
         },
     )
 }

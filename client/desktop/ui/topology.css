@@ -19,7 +19,7 @@
 .route-map-note { position:absolute; inset:5px auto auto 9px; color:var(--muted); font-size:10px; line-height:1.3; pointer-events:none; }
 .route-land { opacity:var(--land-opacity); }
 .map-edge { fill:none; stroke:var(--start); stroke-width:2.4; stroke-linecap:round; }
-.map-edge.edge-1 { stroke:var(--end); }
+.map-edge.edge-1, .map-time-leader.edge-1 { stroke:var(--end); }
 [data-active="false"] .map-edge { stroke:var(--muted); stroke-dasharray:4 5; }
 .map-pin { color:var(--end); }
 .map-pin.pin-local { color:var(--start); }
@@ -30,6 +30,7 @@
 .area-roles { fill:var(--muted); font-size:10px; font-weight:550; }
 .map-time { fill:var(--ink); font:11px var(--mono); }
 .map-time-bg { fill:var(--panel); stroke:var(--line); stroke-width:.8; }
+.map-time-leader { stroke:var(--start); stroke-width:1.2; stroke-linecap:round; }
 .route-stops { list-style:none; margin:0; padding:4px 12px; }
 .route-node { position:relative; display:grid; grid-template-columns:8px minmax(0,1fr) auto; gap:9px; align-items:center; min-height:36px; padding:5px 0; line-height:1.3; }
 .route-node::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--end); z-index:1; }

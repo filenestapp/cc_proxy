@@ -139,10 +139,14 @@ relay visitor and restores the direct route.
 
 | Desktop reading | Measurement |
 | --- | --- |
-| Device to relay | TLS handshake with the configured relay, verified against its certificate authority. |
+| Device to relay | Time to establish a TCP connection to the configured ingress. The client accepts the measurement after validating the relay certificate on the same connection. |
 | Relay to exit | An authenticated challenge from the relay observer over the existing STCP backhaul to the exit Agent. |
 | Exit round trip | A warmed DNS exchange answered by the assigned exit over the selected transport. This requires a control plane and exit configuration that support the responder. |
 | HTTPS via exit | A warmed HTTP/1.1 request to `https://aifree.sg/robots.txt` sent through the active, fingerprint-verified egress. This includes the network beyond the exit. |
+
+The segment readings and the exit round trip come from independent probes.
+On Windows the endpoint probes use a temporary loopback listener that forwards
+only to the measurement destination over the active, fingerprint-verified egress.
 
 An older control plane answers the responder enrollment request with HTTP 404.
 The desktop then measures HTTPS via the selected exit. It also uses this
