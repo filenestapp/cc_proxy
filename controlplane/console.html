@@ -1212,6 +1212,66 @@
     route();
   }
 
+  async function installManagedRelay(name) {
+    const url = "/admin/hosts/" + enc(name) + "/relay-installations";
+    const fields = [
+      { name: "name", label: tr("Relay name"), placeholder: "Hong Kong Relay 01", required: true },
+      { name: "region", label: tr("Region (optional)"), placeholder: "HK" },
+      { name: "address", label: tr("Relay address"), placeholder: "hk-relay.example.com", required: true },
+      { name: "port", label: tr("Relay port"), type: "number", value: 7003, required: true },
+    ];
+    const setup = await form(tr("Install relay Agent"), fields, (v) => api("POST", url, {
+      name: v.name, region: v.region, address: v.address, port: Number(v.port),
+    }), tr("Generate install command"));
+    if (!setup) return;
+    const panel = reveal(tr("Install relay Agent"), tr("One-time installation code"), setup.install_code,
+      '<p class="small">' + trHTML("Run this command on the Linux relay server, then paste the installation code at the prompt. The code expires after 30 minutes.") + '</p>' +
+      '<div class="install-cmd"><pre class="snippet">' + esc(setup.install) + '</pre><button type="button" data-copy-install>' +
+      trHTML("Copy install command") + '</button></div>');
+    $("[data-copy-install]", panel).onclick = async () => {
+      try { await navigator.clipboard.writeText(setup.install); toast(tr("Copied")); }
+      catch { toast(tr("Could not copy. Select the value and copy it manually."), true); }
+    };
+    route();
+  }
+
+  function managedRelayRows(installations, currentRelay) {
+    if (!installations.length) return "";
+    const states = { waiting: tr("Waiting for installation"), expired: tr("Install code expired"), starting: tr("Starting relay"),
+      online: tr("Online"), offline: tr("Offline") };
+    const rows = installations.map((node) => {
+      const active = node.line_id !== null && node.line_id === currentRelay.line_id;
+      const actions = node.state === "online" && !active
+        ? '<button type="button" data-relay-activate="' + esc(node.id) + '">' + trHTML("Activate") + "</button>"
+        : "";
+      return "<tr><td>" + esc(node.name) + "</td><td class=\"mono\">" + esc(endpoint(node.address, node.port)) +
+        "</td><td>" + esc(states[node.state] || tr("Unknown")) +
+        (active && currentRelay.enabled ? " · " + trHTML("Assigned relay") : "") + "</td>" +
+        '<td class="actions">' + actions + ' <button type="button" class="danger" data-relay-revoke="' + esc(node.id) + '">' +
+        trHTML("Revoke") + "</button></td></tr>";
+    });
+    return '<div class="table-wrap"><table><thead><tr><th>' + trHTML("Relay name") + "</th><th>" + trHTML("Relay ingress") +
+      "</th><th>" + trHTML("State") + "</th><th></th></tr></thead><tbody>" + rows.join("") + "</tbody></table></div>";
+  }
+
+  function bindManagedRelays(name, relay) {
+    const url = "/admin/hosts/" + enc(name) + "/relay-installations";
+    $("#relay-install").onclick = () => installManagedRelay(name);
+    $("#relay-refresh").onclick = () => route();
+    $$("[data-relay-activate]").forEach((button) => button.onclick = async () => {
+      if (relay.enabled && !(await confirmBox(tr("Replace the active relay"),
+        trHTML("This switches the relay for this exit. Clients using relay may need to select it again."), tr("Activate")))) return;
+      if (await act(() => api("POST", url + "/" + enc(button.dataset.relayActivate) + "/activate",
+        { current_line_id: relay.line_id || 0, current_revision: relay.revision || 0 }))) route();
+    });
+    $$("[data-relay-revoke]").forEach((button) => button.onclick = async () => {
+      if (!(await confirmBox(tr("Revoke relay installation"),
+        trHTML("The installed Agent loses access. If it serves this exit, its relay line is disabled."), tr("Revoke")))) return;
+      if (await act(() => api("DELETE", url + "/" + enc(button.dataset.relayRevoke)))) route();
+    });
+  }
+
+
   // Per-port readiness from the agent's XTCP sync: ready only when frpc registered the proxy and sing-box listens.
   const XTCP_STATUS = {
     ready: ["Ready", "ok"],
@@ -1263,9 +1323,10 @@
   }
   async function hostDetail(name, token) {
     setTitle(name);
-    const [hosts, ips, topo, users, xtcp, relay] = await Promise.all([api("GET", "/admin/hosts"), api("GET", "/admin/ips?host=" + enc(name)), api("GET", "/admin/topology"), api("GET", "/admin/users"),
+    const [hosts, ips, topo, users, xtcp, relay, relayInstallations] = await Promise.all([api("GET", "/admin/hosts"), api("GET", "/admin/ips?host=" + enc(name)), api("GET", "/admin/topology"), api("GET", "/admin/users"),
       api("GET", "/admin/hosts/" + enc(name) + "/xtcp").catch(() => ({ transport: "public" })),
-      api("GET", "/admin/hosts/" + enc(name) + "/relay").catch(() => ({ transport: "none" }))]);
+      api("GET", "/admin/hosts/" + enc(name) + "/relay").catch(() => ({ transport: "none" })),
+      api("GET", "/admin/hosts/" + enc(name) + "/relay-installations")]);
     if (!current(token)) return;
     const h = hosts.find((x) => x.name === name);
     if (!h) { $("#view").innerHTML = `<div class="empty">${trHTML("Host not found.")} <a href="#/hosts">${trHTML("Back to list")}</a></div>`; return; }
@@ -1314,7 +1375,9 @@
         </dl><p class="small muted">${trHTML(xtcp.sync?.agent_capable ? "The exit Agent applies XTCP changes on its next sync." : "The install command sets up frpc too. Run it again on the host after a change here.")}</p>`
           : `<p class="muted">${trHTML("Public entry: clients connect to the public address above. Configure XTCP for a host behind NAT; the install command then also installs frpc.")}</p>`}</div></section>
       <section class="section" id="relay"><h2>${trHTML("Relay route")}<span class="spacer"></span>
-          <button id="relay-edit" type="button">${relay.transport === "relay" ? tr("Edit relay") : tr("Configure relay")}</button>
+          <button class="primary" id="relay-install" type="button">${trHTML("Install relay Agent")}</button>
+          <button id="relay-refresh" type="button">${trHTML("Refresh")}</button>
+          ${!relay.managed ? `<button id="relay-edit" type="button">${relay.transport === "relay" ? tr("Edit relay") : tr("Configure relay")}</button>` : ""}
           ${relay.transport === "relay" && !relay.enabled ? `<button id="relay-on" type="button">${trHTML("Enable relay")}</button>` : ""}
           ${relay.transport === "relay" && relay.enabled ? `<button class="danger" id="relay-off" type="button">${trHTML("Disable relay")}</button>` : ""}</h2>
         <div class="card">${relay.transport === "relay" ? `<dl class="kv">
@@ -1325,7 +1388,8 @@
           <dt>${trHTML("State")}</dt><dd>${relay.enabled ? tr(({ ready: "Ready", pending: "Pending", failed: "Failed" })[relay.state] || "Pending") : tr("Disabled")}</dd>
           <dt>${trHTML("Credentials")}</dt><dd>${relay.has_auth_token ? tr("Relay token set") : tr("No relay token")} ${trHTML("(never shown again)")}</dd>
         </dl><p class="small muted">${trHTML("Relay traffic uses a separately authenticated STCP path to this exit. The Agent confirms registration before desktop clients can show it as ready.")}</p>`
-          : `<p class="muted">${trHTML("No relay route is configured for this exit.")}</p>`}</div></section>
+          : `<p class="muted">${trHTML("No relay route is configured for this exit.")}</p>`}</div>
+        ${managedRelayRows(relayInstallations, relay)}</section>
       <section class="section"><h2>${trHTML("Entry probes")}</h2><div class="card">${entryProbes(node?.entry, topo.now)}</div></section>
       <section class="section"><h2>${trHTML("Egress IPs ({count})", { count: ips.length })}<span class="spacer"></span><button class="primary" id="add-ips" type="button">${trHTML("Add IPs")}</button></h2>
         ${ipTable(ips, probes, topo.now, false)}</section>
@@ -1344,7 +1408,8 @@
     $("#install").onclick = () => showInstall(name, xtcp);
     $$("[data-visitor]").forEach((b) => b.onclick = () => showVisitor(b.dataset.visitor));
     $("#xtcp-edit").onclick = () => editXtcp(name, h, xtcp);
-    $("#relay-edit").onclick = () => editRelay(name, relay);
+    if ($("#relay-edit")) $("#relay-edit").onclick = () => editRelay(name, relay);
+    bindManagedRelays(name, relay);
     if ($("#relay-on")) $("#relay-on").onclick = async () => {
       if (await act(() => api("PUT", "/admin/hosts/" + enc(name) + "/relay", {enabled: true}), tr("Saved. The exit agent applies it on its next sync."))) route();
     };

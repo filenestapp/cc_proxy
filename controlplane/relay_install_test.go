@@ -1,0 +1,174 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func installRequest(t *testing.T, h http.Handler, method, path, token string, payload object, want int) *httptest.ResponseRecorder {
+	t.Helper()
+	body := ""
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		require(t, err)
+		body = string(data)
+	}
+	rec := relayCall(h, method, path, token, body)
+	if rec.Code != want {
+		t.Fatalf("%s %s: got HTTP %d, want %d (%s)", method, path, rec.Code, want, rec.Body)
+	}
+	return rec
+}
+
+type installTicket struct {
+	ID   int64  `json:"id"`
+	Code string `json:"install_code"`
+	Cmd  string `json:"install"`
+}
+
+func createRelayInstall(t *testing.T, h http.Handler, host, address string) installTicket {
+	t.Helper()
+	rec := installRequest(t, h, "POST", "/admin/hosts/"+host+"/relay-installations", testAdminToken,
+		object{"name": "Hong Kong Relay", "region": "HK", "address": address, "port": 7003}, 201)
+	var ticket installTicket
+	require(t, json.Unmarshal(rec.Body.Bytes(), &ticket))
+	if ticket.ID < 1 || strings.Contains(ticket.Cmd, ticket.Code) || !strings.Contains(ticket.Cmd, "/install/relay.sh") {
+		t.Fatal("installation command must be copyable without credentials")
+	}
+	return ticket
+}
+
+func TestManagedRelayRequiresAClaimedIngressAndVerifiedBackhaul(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	hostToken := testHost(t, s, "hk-test", "192.0.2", 20440)
+	require(t, s.addUser(ctx, "alice", testPassword, "shared", 5))
+	_, err := s.assign(ctx, "alice", assignment{IP: ptr("192.0.2.3"), Port: ptr(integer(20440))}, false)
+	require(t, err)
+	deviceToken, _, err := s.loginUser(ctx, "alice", testPassword, "desktop", "linux")
+	require(t, err)
+	h := newAPI(s, testAdminToken, "", nil)
+	dist, _ := fakeDist(t)
+	t.Setenv("CP_AGENT_DIST", dist)
+
+	host := "/admin/hosts/hk-test"
+	issued := createRelayInstall(t, h, "hk-test", "relay.example.net")
+	expired := createRelayInstall(t, h, "hk-test", "expired.example.net")
+	_, err = s.pool.Exec(ctx, "UPDATE relay_installations SET expires_at=$2 WHERE id=$1", expired.ID, s.now()-1)
+	require(t, err)
+	key := "rn_" + randomToken(32)
+	install := "/relay-installations/" + itoa(issued.ID)
+	binary := "/install/relay-agent/" + itoa(issued.ID) + "/linux-amd64"
+	installRequest(t, h, "GET", "/install/relay.sh", "", nil, 200)
+	installRequest(t, h, "GET", binary, deviceToken, nil, 401)
+	installRequest(t, h, "GET", binary, issued.Code, nil, 200)
+	installRequest(t, h, "POST", "/relay-installations/"+itoa(expired.ID)+"/claim", expired.Code, object{"node_key": key}, 401)
+	installRequest(t, h, "POST", install+"/claim", issued.Code, object{"node_key": key}, 204)
+	installRequest(t, h, "POST", install+"/claim", issued.Code, object{"node_key": "rn_" + randomToken(32)}, 401)
+	installRequest(t, h, "GET", binary, issued.Code, nil, 401)
+	installRequest(t, h, "GET", binary, key, nil, 200)
+	installRequest(t, h, "GET", install+"/config", hostToken, nil, 401)
+	installRequest(t, h, "GET", "/relay-installations/"+itoa(expired.ID)+"/config", key, nil, 401)
+	installRequest(t, h, "GET", "/v1/config", key, nil, 401)
+	installRequest(t, h, "GET", "/agent/relay", key, nil, 401)
+	installRequest(t, h, "GET", "/v1/relay-route", deviceToken, nil, 204)
+
+	cert := testCertPEM(t, true)
+	online := installRequest(t, h, "POST", install+"/ready", key, object{"ca_pem": cert}, 200)
+	var node struct {
+		AuthToken string `json:"auth_token"`
+		Observer  struct {
+			ID    int64  `json:"line_id"`
+			Token string `json:"observer_token"`
+		} `json:"observer"`
+	}
+	require(t, json.Unmarshal(online.Body.Bytes(), &node))
+	if node.Observer.ID < 1 || node.Observer.Token == "" || node.AuthToken == "" {
+		t.Fatal("idle exit did not auto-attach its relay")
+	}
+	view := installRequest(t, h, "GET", host+"/relay-installations", testAdminToken, nil, 200)
+	for _, credential := range []string{issued.Code, key, node.Observer.Token, node.AuthToken} {
+		if strings.Contains(view.Body.String(), credential) {
+			t.Fatal("installation list must stay free of credentials")
+		}
+	}
+	installRequest(t, h, "POST", install+"/ready", key, object{"ca_pem": testCertPEM(t, true)}, 409)
+	desired := installRequest(t, h, "GET", "/agent/relay", hostToken, nil, 200)
+	var output relayDesired
+	require(t, json.Unmarshal(desired.Body.Bytes(), &output))
+	if output.LineID != node.Observer.ID || output.AuthToken != node.AuthToken || output.CAPEM != cert {
+		t.Fatal("exit received the wrong TLS relay mapping")
+	}
+	var mapped []string
+	for _, m := range output.Mappings {
+		mapped = append(mapped, m.ProxyName)
+	}
+	installRequest(t, h, "POST", "/agent/relay/report", hostToken,
+		object{"line_id": output.LineID, "revision": output.Revision, "state": "ready", "registered": mapped}, 200)
+	installRequest(t, h, "GET", "/v1/relay-route", deviceToken, nil, 409)
+	probe := "/relay-observer/" + itoa(output.LineID) + "/latency"
+	installRequest(t, h, "POST", probe, node.Observer.Token,
+		object{"revision": output.Revision, "state": "timeout", "measured_at": s.now()}, 204)
+	installRequest(t, h, "GET", "/v1/relay-route", deviceToken, nil, 409)
+	installRequest(t, h, "POST", probe, node.Observer.Token,
+		object{"revision": output.Revision, "state": "ok", "rtt_ms": 11.1, "measured_at": s.now()}, 204)
+	installRequest(t, h, "GET", "/v1/relay-route", deviceToken, nil, 200)
+	// An observer timeout after proof leaves the ready business path available.
+	installRequest(t, h, "POST", probe, node.Observer.Token,
+		object{"revision": output.Revision, "state": "timeout", "measured_at": s.now()}, 204)
+	installRequest(t, h, "GET", "/v1/relay-route", deviceToken, nil, 200)
+	_, err = s.pool.Exec(ctx, "UPDATE relay_installations SET last_seen=$2 WHERE id=$1", issued.ID, s.now()-relayReportFreshFor-1)
+	require(t, err)
+	installRequest(t, h, "GET", "/v1/relay-route", deviceToken, nil, 409)
+	installRequest(t, h, "POST", install+"/ready", key, object{"ca_pem": cert}, 200)
+	installRequest(t, h, "GET", "/v1/relay-route", deviceToken, nil, 200)
+
+	installRequest(t, h, "DELETE", host+"/relay-installations/"+itoa(issued.ID), testAdminToken, nil, 200)
+	installRequest(t, h, "GET", install+"/config", key, nil, 401)
+	installRequest(t, h, "GET", "/v1/relay-route", deviceToken, nil, 204)
+	installRequest(t, h, "PUT", host+"/relay", testAdminToken, object{"enabled": true}, 409)
+}
+
+func TestManagedRelayStagesWithoutReplacingCurrentRelay(t *testing.T) {
+	s := testStore(t)
+	testHost(t, s, "exit", "192.0.2", 20440)
+	testHost(t, s, "other", "198.51.100", 20444)
+	h := newAPI(s, testAdminToken, "", nil)
+	host := "/admin/hosts/exit"
+	ca := testCertPEM(t, true)
+	installRequest(t, h, "PUT", host+"/relay", testAdminToken, object{"name": "Singapore Relay", "region": "SG",
+		"server_addr": "sg.example.net", "ca_pem": ca, "auth_token": "singapore-token-0123456789", "proxy_name": "singapore"}, 200)
+	old, _, err := getRelay(t.Context(), s.pool, "exit")
+	require(t, err)
+	issued := createRelayInstall(t, h, "exit", "hk.example.net")
+	activation := host + "/relay-installations/" + itoa(issued.ID) + "/activate"
+	expect := object{"current_line_id": old.LineID, "current_revision": old.Revision}
+	installRequest(t, h, "POST", activation, testAdminToken, expect, 409)
+	install := "/relay-installations/" + itoa(issued.ID)
+	key := "rn_" + randomToken(32)
+	installRequest(t, h, "POST", install+"/claim", issued.Code, object{"node_key": key}, 204)
+	online := installRequest(t, h, "POST", install+"/ready", key, object{"ca_pem": ca}, 200)
+	if strings.Contains(online.Body.String(), "observer_token") {
+		t.Fatal("prepared relay received the existing relay's observer credentials")
+	}
+	still, _, err := getRelay(t.Context(), s.pool, "exit")
+	require(t, err)
+	if still.LineID != old.LineID || still.Name != old.Name || still.AuthToken != old.AuthToken {
+		t.Fatal("preparing an installation changed the current relay")
+	}
+	installRequest(t, h, "POST", "/admin/hosts/other/relay-installations/"+itoa(issued.ID)+"/activate", testAdminToken, expect, 404)
+	installRequest(t, h, "POST", activation, testAdminToken,
+		object{"current_line_id": old.LineID, "current_revision": old.Revision + 1}, 409)
+	installRequest(t, h, "POST", activation, testAdminToken, expect, 200)
+	active, _, err := getRelay(t.Context(), s.pool, "exit")
+	require(t, err)
+	if active.LineID == old.LineID || active.Region != "HK" || active.AuthToken == old.AuthToken || active.MappingSecret == old.MappingSecret {
+		t.Fatal("replacement must have a fresh relay and credential identity")
+	}
+	installRequest(t, h, "GET", "/relay-observer/"+itoa(old.LineID)+"/config", observerToken(old), nil, 401)
+	installRequest(t, h, "GET", "/relay-observer/"+itoa(active.LineID)+"/config", observerToken(old), nil, 401)
+	installRequest(t, h, "PUT", host+"/relay", testAdminToken, object{"server_addr": "other.example.net"}, 409)
+}

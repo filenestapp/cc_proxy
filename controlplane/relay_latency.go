@@ -72,11 +72,15 @@ func (a *api) relayObserverConfig(req *apiRequest) (response, error) {
 	if err != nil || !found || !r.Enabled || strconv.FormatInt(r.LineID, 10) != req.PathValue("id") {
 		return noContent, err
 	}
+	return ok(relayProbeConfiguration(r), nil)
+}
+
+func relayProbeConfiguration(r relaySettings) object {
 	proxy := r.ProxyName + "-probe"
-	return ok(object{"line_id": r.LineID, "revision": r.Revision,
+	return object{"line_id": r.LineID, "revision": r.Revision,
 		"server_addr": r.ServerAddr, "server_port": r.ServerPort, "tls_server_name": r.TLSServerName,
 		"ca_pem": r.CAPEM, "auth_token": r.AuthToken, "probe_proxy_name": proxy,
-		"probe_secret_key": userSecretKey(r.MappingSecret, proxy, "relay-probe")}, nil)
+		"probe_secret_key": userSecretKey(r.MappingSecret, proxy, "relay-probe")}
 }
 
 type linkReading struct {
@@ -107,15 +111,20 @@ func (a *api) recordRelayLatency(req *apiRequest) (response, error) {
 	default:
 		return response{}, failure(400, "unknown measurement state")
 	}
-	tag, err := a.store.pool.Exec(req.Context(), `INSERT INTO relay_latency(line_id,revision,state,rtt_ms,measured_at)
+	var stored bool
+	err := a.store.pool.QueryRow(req.Context(), `WITH sample AS (INSERT INTO relay_latency(line_id,revision,state,rtt_ms,measured_at)
 		SELECT line_id,revision,$3,$4,$5 FROM host_relay WHERE host=$1 AND revision=$2 AND enabled AND line_id::text=$6
 		ON CONFLICT(line_id) DO UPDATE SET revision=excluded.revision,state=excluded.state,rtt_ms=excluded.rtt_ms,measured_at=excluded.measured_at
-		WHERE relay_latency.revision < excluded.revision OR (relay_latency.revision=excluded.revision AND relay_latency.measured_at <= excluded.measured_at)`,
-		req.Agent, sample.Revision, sample.State, sample.RTT, sample.MeasuredAt, req.PathValue("id"))
+		WHERE relay_latency.revision < excluded.revision OR (relay_latency.revision=excluded.revision AND relay_latency.measured_at <= excluded.measured_at)
+		RETURNING line_id,revision),
+		verified AS (UPDATE relay_installations i SET verified_revision=sample.revision FROM sample
+			WHERE i.line_id=sample.line_id AND NOT i.revoked AND $3='ok' AND i.verified_revision<sample.revision)
+		SELECT EXISTS(SELECT 1 FROM sample)`,
+		req.Agent, sample.Revision, sample.State, sample.RTT, sample.MeasuredAt, req.PathValue("id")).Scan(&stored)
 	if err != nil {
 		return response{}, err
 	}
-	if tag.RowsAffected() == 0 {
+	if !stored {
 		return response{}, failure(409, "line revision or measurement was superseded")
 	}
 	return noContent, nil

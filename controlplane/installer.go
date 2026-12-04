@@ -31,7 +31,7 @@ import (
 	"strings"
 )
 
-//go:embed install/exit.sh install/exit.ps1 install/sing-box.json install/frpc.json
+//go:embed install/exit.sh install/exit.ps1 install/relay.sh install/sing-box.json install/frpc.json
 var installFiles embed.FS
 
 var (
@@ -291,6 +291,7 @@ func controlPlanePublicURL(value string) (string, error) {
 func (a *api) installRoutes() {
 	a.bind("GET /install/exit.sh", "", "", a.installScript("exit.sh"))
 	a.bind("GET /install/exit.ps1", "", "", a.installScript("exit.ps1"))
+	a.bind("GET /install/relay.sh", "", "", a.installScript("relay.sh"))
 	a.bind("GET /install/manifest.json", "", "", a.installManifest)
 	a.bind("GET /install/agent/{platform}", "agent", "", a.installAgent)
 	a.bind("GET /admin/install-url", "admin", "", func(*apiRequest) (response, error) {

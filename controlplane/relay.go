@@ -40,6 +40,7 @@ var relaySQL = []string{
 		updated_at double precision NOT NULL
 	)`,
 	relayLatencyTableSQL,
+	relayInstallSQL,
 	`CREATE TABLE IF NOT EXISTS host_relay_agent (
 		host text COLLATE "C" PRIMARY KEY REFERENCES host_relay(host) ON DELETE CASCADE,
 		line_id bigint NOT NULL,
@@ -120,6 +121,21 @@ func (s *store) putRelay(ctx context.Context, hostName string, req relayRequest)
 		r, exists, err := getRelay(ctx, tx, hostName)
 		if err != nil {
 			return err
+		}
+		if exists {
+			var revoked bool
+			err = tx.QueryRow(ctx, "SELECT revoked FROM relay_installations WHERE line_id=$1", r.LineID).Scan(&revoked)
+			if err == nil {
+				if req.Enabled == nil || req.ServerAddr != nil || req.ServerPort != nil || req.TLSServerName != nil ||
+					req.CAPEM != nil || req.AuthToken != nil || req.ProxyName != nil || req.Name != nil || req.Region != nil {
+					return failure(409, "change a managed relay through its installation")
+				}
+				if revoked && *req.Enabled {
+					return failure(409, "the managed relay installation was revoked")
+				}
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
 		}
 		if !exists {
 			r = relaySettings{Host: hostName, ServerPort: defaultFrpsPort, Name: hostName + " relay", ProxyName: "ccproxy-" + hostName + "-relay", Enabled: true, MappingSecret: newXTCPSecret()}
@@ -246,6 +262,7 @@ func (a *api) relayRoutes() {
 	a.bind("POST /agent/relay/report", "agent", "", a.agentRelayReport)
 	a.bind("GET /v1/relay-route", "device", "", a.deviceRelayRoute)
 	a.relayLatencyRoutes()
+	a.relayInstallationRoutes()
 }
 
 func (a *api) relayGet(req *apiRequest) (response, error) {
@@ -265,13 +282,17 @@ func (a *api) relayGet(req *apiRequest) (response, error) {
 	var state string
 	var reportedAt float64
 	err = a.store.pool.QueryRow(req.Context(), "SELECT line_id,revision,state,reported_at FROM host_relay_agent WHERE host=$1", name).Scan(&reportedLine, &reportedRevision, &state, &reportedAt)
-	if err == nil && r.Enabled && reportedLine == r.LineID && reportedRevision == r.Revision && reportedAt >= a.store.now()-relayReportFreshFor {
-		view["state"] = state
-	} else if errors.Is(err, pgx.ErrNoRows) || err == nil {
-		view["state"] = "pending"
-	} else {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return response{}, err
 	}
+	if err != nil || !r.Enabled || reportedLine != r.LineID || reportedRevision != r.Revision || reportedAt < a.store.now()-relayReportFreshFor {
+		state = "pending"
+	}
+	managed, state, err := relayInstallationStatus(req.Context(), a.store.pool, r, a.store.now(), state)
+	if err != nil {
+		return response{}, err
+	}
+	view["managed"], view["state"] = managed, state
 	return ok(view, nil)
 }
 func (a *api) relayPut(req *apiRequest) (response, error) {
@@ -433,6 +454,10 @@ func (a *api) deviceRelayRoute(req *apiRequest) (response, error) {
 			state = reported.State
 		}
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		_, state, err = relayInstallationStatus(req.Context(), tx, r, a.store.now(), state)
+		if err != nil {
 			return err
 		}
 		if !summary && state != "ready" {
