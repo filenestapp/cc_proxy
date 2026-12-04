@@ -186,6 +186,11 @@ pins. It uses the Debian `ccx-tools` image built by the existing XTCP suite.
 To enable native probe checks, stage the desktop sidecars as described in the
 client build guide and add the native binary arguments below.
 
+The lab has two modes, each with its own invocation.
+
+The default public Direct/Relay regression. The native timing arguments are
+optional and apply only to this mode:
+
 ```sh
 controlplane/test/relay/run-e2e.sh --assets "$RELAY_LINUX_ARCHIVES" \
   --native-frpc "$NATIVE_FRPC" --native-sing-box "$NATIVE_SING_BOX" --delay-check
@@ -194,3 +199,56 @@ controlplane/test/relay/run-e2e.sh --assets "$RELAY_LINUX_ARCHIVES" \
 The lab takes the direct interface away from the desktop, observes application
 traffic at the relay, and checks the source address at an independent
 destination. An 80 ms delay on each link in turn checks segment attribution.
+
+The NATed exit, run with `--nat`:
+
+```sh
+controlplane/test/relay/run-e2e.sh --assets "$RELAY_LINUX_ARCHIVES" --nat \
+  --evidence "$EVIDENCE_DIR/relay-nat-acceptance.json"
+```
+
+Each NAT run creates four networks with a random `ccrelay-` prefix and removes
+them afterwards:
+
+| Network | Members |
+| --- | --- |
+| `client` | The desktop and the relay's client side |
+| `public` | The relay, the control plane, the destination and the test NAT gateway |
+| `home` | Only the exit and the gateway. Docker masquerade is disabled on this bridge, and the exit's default route points at the gateway |
+| `db` | PostgreSQL |
+
+The gateway masquerades the home network. It counts the exit's outbound
+control-plane and relay flows, and any connection forwarded into the home
+network. Inbound forwarding stays closed for the whole run. The gateway image is
+built from `--image` with iptables and removed afterwards. To use an existing
+image instead, pass `--nat-image`.
+
+The NAT run checks the following, in order:
+
+1. The Agent registers outbound through the gateway, and the relay sees the
+   gateway's address. This is recorded as registration only.
+2. With the user port listening, neither the desktop nor a public peer can
+   dial the exit or the gateway's user port.
+3. A relayed application request reaches the destination, which observes the
+   gateway's public IPv4 in its response and in its own log. The payload is
+   visible on the relay's interfaces and on the gateway's exit-to-relay
+   counter, and no inbound connection is used.
+4. Stopping the relay breaks forwarding. After a restart, a new application
+   request must succeed before registration is checked again.
+5. A line change reaches the Agent, device discovery and the observer.
+6. A second user on the same exit receives only their own mapping. Their STCP
+   secret cannot reach the first user's mapping.
+7. A revoked device is refused by the exit while the relay stays registered.
+8. The second user's own visitor and credentials, on that user's own loopback
+   bind port, reach the gateway's IPv4 while the first user's also do.
+   Releasing the second user raises the line revision. The Agent confirms it,
+   and the mapping disappears from the exit's relay configuration and from
+   the relay frpc's live status. The second user's still-running visitor then
+   fails, and the first user's request still succeeds.
+9. Disabling the line stops the exit's relay frpc and removes its
+   configuration. Device discovery then offers no relay route, relayed
+   requests stop, and the exit's heartbeat keeps being accepted.
+
+`--evidence` writes role names, lab addresses and check results with every lab
+credential redacted. The file is written even after a failure, and lab
+resources are removed afterwards in either case.

@@ -69,7 +69,7 @@ type relaySync struct {
 	client      *http.Client
 	desired     *relayDesired
 	etag        string
-	unsupported bool
+	lineAbsent  bool // the control plane confirmed that this exit has no relay line
 	state       relayState
 	status, err string
 	retryAfter  time.Time
@@ -204,18 +204,17 @@ func (r *relaySync) render(d relayDesired) string {
 
 func (r *relaySync) fetch() error {
 	status, etag, body, err := r.a.get("/agent/relay", r.etag)
+	// This endpoint uses 204 for an absent line. An older control plane returns 404. Handle both before
+	// the generic status error from Agent.get.
+	if status == http.StatusNoContent || status == http.StatusNotFound {
+		r.desired, r.etag, r.lineAbsent = nil, "", true
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	r.unsupported = status == http.StatusNotFound
 	switch status {
 	case http.StatusNotModified:
-		return nil
-	case http.StatusNoContent:
-		r.desired, r.etag = nil, etag
-		return nil
-	case http.StatusNotFound:
-		r.desired, r.etag = nil, ""
 		return nil
 	case http.StatusOK:
 		var d relayDesired
@@ -225,7 +224,7 @@ func (r *relaySync) fetch() error {
 		if err := validRelayText(d); err != nil {
 			return fmt.Errorf("GET /agent/relay: %w", err)
 		}
-		r.desired, r.etag = &d, etag
+		r.desired, r.etag, r.lineAbsent = &d, etag, false
 		return nil
 	default:
 		return fmt.Errorf("GET /agent/relay: HTTP %d", status)
@@ -275,9 +274,16 @@ func (r *relaySync) health(d relayDesired, checkListeners bool) error {
 		if live[m.ProxyName].Status != "running" {
 			return fmt.Errorf("relay mapping %s is not running", m.ProxyName)
 		}
-		if !checkListeners {
-			continue
-		}
+	}
+	if checkListeners {
+		return assignedListenersReady(d)
+	}
+	return nil
+}
+
+// assignedListenersReady checks that sing-box listens on every mapped user port.
+func assignedListenersReady(d relayDesired) error {
+	for _, m := range d.Mappings {
 		conn, err := net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", m.LocalPort), 300*time.Millisecond)
 		if err != nil {
 			return fmt.Errorf("assigned exit listener on port %d is unavailable", m.LocalPort)
@@ -311,7 +317,7 @@ func (r *relaySync) stop() error {
 		r.probe.Close()
 		r.probe = nil
 	}
-	r.state, r.status, r.err = relayState{}, "", ""
+	r.state, r.status, r.err, r.retryAfter = relayState{}, "", "", time.Time{}
 	r.save()
 	return nil
 }
@@ -377,7 +383,9 @@ func (r *relaySync) Sync() error {
 	if r.desired == nil {
 		if r.state.LineID != 0 || r.probe != nil || isRegular(r.a.opt.RelayFrpcConfig) {
 			if err := r.stop(); err != nil {
+				// Retried on the next cycle. The retired line is not reported meanwhile (see report).
 				r.status, r.err = relayFailed, err.Error()
+				return err
 			}
 		}
 		return nil
@@ -394,12 +402,22 @@ func (r *relaySync) Sync() error {
 	if r.now().Before(r.retryAfter) {
 		return nil
 	}
+	// A new user port is installed by sing-box in a later pass of the same Agent cycle loop. Restarting frpc now
+	// would only wait for a listener this loop cannot create meanwhile, then back off. Keep the applied relay
+	// configuration, report the desired revision as pending, and try again on the next pass.
+	if err := assignedListenersReady(d); err != nil {
+		r.status, r.err = relayPending, err.Error()
+		return nil
+	}
 	r.apply(d)
 	return nil
 }
 
 func (r *relaySync) report() map[string]any {
-	if r.unsupported || (r.desired == nil && r.state.LineID == 0) {
+	// After a confirmed 204 or 404 the control plane has no current line for this exit: a retired line id or
+	// revision would be refused (HTTP 409) and take the rest of the heartbeat with it, even while a local stop is
+	// still being retried.
+	if r.lineAbsent || (r.desired == nil && r.state.LineID == 0) {
 		return nil
 	}
 	lineID, revision := r.state.LineID, r.state.Revision

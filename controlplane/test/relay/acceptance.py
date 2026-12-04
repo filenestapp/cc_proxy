@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
-"""Run the desktop route contract on isolated client, relay, exit and destination networks."""
+"""Run the desktop route contract on isolated client, relay, exit and destination networks.
+
+Default: the public Direct/Relay regression (exit on a shared network, Direct, relay, optional timing checks).
+
+--nat: the exit sits behind an explicit test-owned NAT gateway on a home bridge without Docker masquerade. It
+reaches the control plane and the relay only by outbound connections through the gateway; inbound forwarding stays
+closed for the whole run. The destination must observe the gateway's public IPv4 for relayed application requests.
+"""
 
 import argparse
 import hashlib
 import ipaddress
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -19,10 +27,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
+USER_PORT, OTHER_PORT = 20443, 20444
+LARGE = 262144
+NAT_CHAINS = ("EXIT_CP", "EXIT_RELAY", "INBOUND_NEW")
 
 
-def command(*args, cwd=None, env=None, check=True):
-    result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, check=False)
+def command(*args, cwd=None, env=None, check=True, input=None):
+    result = subprocess.run(args, cwd=cwd, env=env, input=input, capture_output=True, text=True, check=False)
     if check and result.returncode:
         # Command arguments may contain short-lived credentials.
         detail = result.stderr[-1000:]
@@ -40,7 +51,7 @@ def wait_for(label, test, seconds=45):
             result = test()
             if result:
                 return result
-        except (OSError, ValueError, RuntimeError) as error:
+        except (OSError, ValueError, RuntimeError, AssertionError) as error:
             last_error = error
         time.sleep(0.4)
     raise RuntimeError("timed out waiting for " + label) from last_error
@@ -49,6 +60,73 @@ def wait_for(label, test, seconds=45):
 def save(path, content):
     path.write_text(content)
     path.chmod(0o600)
+
+
+# --- pure helpers (unit-tested in test_acceptance_helpers.py) ----------------------------------------------------
+
+
+def override_toml(text, overrides):
+    """Replace the value of each key named in overrides; other lines stay as they are."""
+    out = []
+    for line in text.splitlines():
+        key = line.partition("=")[0].strip()
+        out.append(key + " = " + overrides[key] if "=" in line and key in overrides else line)
+    return "\n".join(out) + "\n"
+
+
+def forward_counters(listing):
+    """Sum packets and bytes per jump target in `iptables -L FORWARD -v -n -x` output."""
+    counters = {}
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and fields[0].isdigit() and fields[1].isdigit() and fields[2] in NAT_CHAINS:
+            packets, size = counters.get(fields[2], (0, 0))
+            counters[fields[2]] = (packets + int(fields[0]), size + int(fields[1]))
+    return {chain: counters.get(chain, (0, 0)) for chain in NAT_CHAINS}
+
+
+def interface_for(addr_listing, address):
+    """The interface carrying address in `ip -o -4 addr show` output."""
+    for line in addr_listing.splitlines():
+        fields = line.split()
+        if "inet" in fields and fields[fields.index("inet") + 1].split("/")[0] == address:
+            return fields[1].split("@")[0]
+    raise ValueError("no interface has " + address)
+
+
+def established_peers(ss_listing, port):
+    """Peer IPv4 addresses of established TCP connections to local port, from `ss -tnH` output."""
+    peers = set()
+    for line in ss_listing.splitlines():
+        fields = line.split()
+        if len(fields) >= 5 and fields[0] == "ESTAB" and fields[3].rsplit(":", 1)[-1] == str(port):
+            peers.add(fields[4].rsplit(":", 1)[0].removeprefix("[::ffff:").removesuffix("]"))
+    return peers
+
+
+def destination_saw(log, path):
+    """Source addresses the destination logged for exactly this request path."""
+    seen = []
+    for line in log.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("path") == path:
+            seen.append(entry.get("src"))
+    return seen
+
+
+def sanitize(evidence, secret_values, prefix):
+    """Evidence JSON with container names reduced to role names and every known credential removed."""
+    text = json.dumps(evidence, indent=2, sort_keys=True).replace(prefix + "-", "")
+    for value in secret_values:
+        if value and len(value) >= 8:
+            text = text.replace(value, "[redacted]")
+    return text + "\n"
+
+
+# --- lab setup ----------------------------------------------------------------------------------------------------
 
 
 def extract_pinned(assets, out, pins_file, arch, programs):
@@ -127,7 +205,7 @@ def certificates(directory):
 
 
 class Lab:
-    def __init__(self, directory, image):
+    def __init__(self, directory, image, nat_image=None):
         self.directory = directory
         self.image = image
         self.prefix = "ccrelay-" + secrets.token_hex(4)
@@ -135,10 +213,14 @@ class Lab:
         self.networks = []
         self.admin = secrets.token_hex(24)
         self.frp_token = secrets.token_hex(24)
+        self.nat_image = nat_image
+        self.owned_images = []
+        self.secret_values = [self.admin, self.frp_token]
+        self.evidence = {"mode": "nat", "roles": {}, "checks": []}
 
-    def network(self, label):
+    def network(self, label, *options):
         name = self.prefix + "-" + label
-        command("docker", "network", "create", name)
+        command("docker", "network", "create", *options, name)
         self.networks.append(name)
         return name
 
@@ -181,6 +263,8 @@ class Lab:
             command("docker", "rm", "-f", name, check=False)
         for network in reversed(self.networks):
             command("docker", "network", "rm", network, check=False)
+        for image in self.owned_images:
+            command("docker", "image", "rm", "-f", image, check=False)
 
     def native_timings(self, client_dir, frps, ca, frpc, singbox):
         gateway_port = command("docker", "port", frps, "7003/tcp").stdout.strip().rsplit(":", 1)[1]
@@ -679,9 +763,537 @@ class Lab:
         assert through_exit().stdout.strip() == exit_ip
         print("PASS explicit return to Direct after a relay outage", flush=True)
 
+    # --- NAT mode -------------------------------------------------------------------------------------------------
+
+    def address(self, container, network):
+        networks = json.loads(command("docker", "inspect", "-f", "{{json .NetworkSettings.Networks}}", container).stdout)
+        value = networks[network]["IPAddress"]
+        ipaddress.IPv4Address(value)
+        return value
+
+    def subnet(self, network):
+        config = json.loads(command("docker", "network", "inspect", "-f", "{{json .IPAM.Config}}", network).stdout)
+        subnets = [ipaddress.ip_network(entry["Subnet"]) for entry in config if entry.get("Subnet")]
+        return str(next(subnet for subnet in subnets if subnet.version == 4))
+
+    def status(self, path, token):
+        try:
+            self.request(path, token)
+            return 200
+        except urllib.error.HTTPError as error:
+            return error.code
+
+    def record(self, check, **observed):
+        self.evidence["checks"].append({"check": check, **observed})
+        print("PASS " + check, flush=True)
+
+    def build_nat_image(self):
+        if self.nat_image:
+            return self.nat_image
+        tag = self.prefix + "-nat:lab"
+        dockerfile = (
+            f"FROM {self.image}\n"
+            "RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends iptables >/dev/null"
+            " && rm -rf /var/lib/apt/lists/*\n"
+        )
+        self.owned_images.append(tag)
+        command("docker", "build", "-q", "-t", tag, "-", input=dockerfile)
+        return tag
+
+    def nat_counters(self):
+        return forward_counters(self.exec(self.gateway, "iptables", "-L", "FORWARD", "-v", "-n", "-x").stdout)
+
+    def tcp_reachable(self, container, address, port):
+        probe = "import socket,sys;socket.create_connection((sys.argv[1],int(sys.argv[2])),2)"
+        return self.exec(container, "python3", "-c", probe, address, str(port), check=False).returncode == 0
+
+    def run_observer(self, frps, observer):
+        creds = self.request("/admin/hosts/exit/relay/observer", self.admin)
+        self.secret_values.extend(str(value) for value in creds.values() if isinstance(value, str))
+        save(observer / "credentials.json", json.dumps(creds))
+        self.exec(
+            frps, "python3", "/observe.py", "--once", "--cp", "https://cp:8443", "--cafile", "/tls/ca.pem",
+            "--credentials", "/observer/credentials.json", "--frpc", "/bin/lab/frpc",
+        )
+
+    def run_nat(self):
+        """Relay checks with the exit behind a test-owned NAT gateway; inbound forwarding is never opened."""
+        d = self.directory
+        bins, tls = d / "bin", d / "tls"
+        nat_image = self.build_nat_image()
+        client_net = self.network("client")
+        public = self.network("public")
+        # No Docker masquerade on the home bridge: the exit's only way out is the fixture gateway.
+        home = self.network("home", "-o", "com.docker.network.bridge.enable_ip_masquerade=false")
+        db_net = self.network("db")
+        addresses = self.evidence["roles"]
+
+        pg = self.start(
+            "pg", db_net, [],
+            ["--tmpfs", "/var/lib/postgresql/data:rw", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_DB=relay"],
+            "postgres:16-alpine",
+        )
+        wait_for(
+            "PostgreSQL",
+            lambda: self.exec(pg, "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres", check=False).returncode == 0,
+        )
+        db = "postgres://postgres@pg:5432/relay?sslmode=disable"
+        common = ["-v", f"{bins}:/bin/lab:ro", "-e", "DATABASE_URL=" + db, "-e", "CP_ADMIN_TOKEN=" + self.admin]
+        cp = self.start(
+            "cp", db_net,
+            ["/bin/lab/cp", "serve", "--listen", "0.0.0.0", "--port", "8443", "--tls-cert", "/tls/cp.pem",
+             "--tls-key", "/tls/cp.key"],
+            common + ["-v", f"{tls}:/tls:ro"],
+        )
+        command("docker", "network", "connect", "--alias", "cp", public, cp)
+        local_cp = self.start(
+            "local-cp", db_net, ["/bin/lab/cp", "serve", "--listen", "0.0.0.0", "--port", "8080"],
+            common + ["-p", "127.0.0.1::8080"],
+        )
+        port = command("docker", "port", local_cp, "8080/tcp").stdout.strip().rsplit(":", 1)[1]
+        self.url = "http://127.0.0.1:" + port
+        wait_for("control plane", lambda: self.request("/healthz"))
+
+        frps_conf = d / "frps.toml"
+        save(
+            frps_conf,
+            f'bindPort=7003\nauth.method="token"\nauth.token="{self.frp_token}"\ntransport.tls.force=true\n'
+            'transport.tls.certFile="/tls/frps.pem"\ntransport.tls.keyFile="/tls/frps.key"\n',
+        )
+        observer = d / "observer"
+        observer.mkdir()
+        frps = self.start(
+            "frps", client_net, ["/bin/lab/frps", "-c", "/frps.toml"],
+            ["-v", f"{bins}:/bin/lab:ro", "-v", f"{tls}:/tls:ro", "-v", f"{frps_conf}:/frps.toml:ro",
+             "-v", f"{ROOT / 'egress/relay/observe.py'}:/observe.py:ro", "-v", f"{observer}:/observer:ro"],
+        )
+        command("docker", "network", "connect", "--alias", "frps", public, frps)
+        destination = self.start(
+            "destination", public, ["python3", "-u", "/destination.py"],
+            ["-v", f"{HERE / 'destination.py'}:/destination.py:ro", "-v", f"{tls}:/tls:ro"],
+        )
+        gateway = self.start(
+            "nat", public, ["sleep", "infinity"],
+            ["--cap-add", "NET_ADMIN", "--sysctl", "net.ipv4.ip_forward=1"], nat_image,
+        )
+        command("docker", "network", "connect", home, gateway)
+        self.gateway = gateway
+        addresses.update({
+            "relay_client_side": self.address(frps, client_net),
+            "relay_public_side": self.address(frps, public),
+            "control_plane_public_side": self.address(cp, public),
+            "destination": self.address(destination, public),
+            "nat_public": self.address(gateway, public),
+            "nat_home": self.address(gateway, home),
+            "home_subnet": self.subnet(home),
+        })
+        listing = self.exec(gateway, "ip", "-o", "-4", "addr", "show").stdout
+        public_if = interface_for(listing, addresses["nat_public"])
+        home_if = interface_for(listing, addresses["nat_home"])
+        rules = [
+            ["-P", "FORWARD", "ACCEPT"],
+            ["-t", "nat", "-A", "POSTROUTING", "-s", addresses["home_subnet"], "-o", public_if, "-j", "MASQUERADE"],
+        ]
+        for chain in NAT_CHAINS:
+            action = "DROP" if chain == "INBOUND_NEW" else "RETURN"
+            rules += [["-N", chain], ["-A", chain, "-j", action]]
+        rules += [
+            ["-A", "FORWARD", "-s", addresses["home_subnet"], "-d", addresses["control_plane_public_side"],
+             "-p", "tcp", "--dport", "8443", "-j", "EXIT_CP"],
+            ["-A", "FORWARD", "-s", addresses["home_subnet"], "-d", addresses["relay_public_side"],
+             "-p", "tcp", "--dport", "7003", "-j", "EXIT_RELAY"],
+            ["-A", "FORWARD", "-i", public_if, "-o", home_if, "-m", "conntrack", "--ctstate", "NEW",
+             "-j", "INBOUND_NEW"],
+        ]
+        for rule in rules:
+            self.exec(gateway, "iptables", *rule)
+
+        exit_state = d / "exit"
+        exit_state.mkdir()
+        exit_node = self.start(
+            "exit", home, ["sleep", "infinity"],
+            [
+                "--init", "--cap-add", "NET_ADMIN",
+                "--add-host", "cp:" + addresses["control_plane_public_side"],
+                "--add-host", "frps:" + addresses["relay_public_side"],
+                "--add-host", "destination:" + addresses["destination"],
+                "-v", f"{bins}:/bin/lab:ro", "-v", f"{tls / 'ca.pem'}:/ca.pem:ro", "-v", f"{exit_state}:/exit",
+            ],
+        )
+        exit_home = addresses["exit_home"] = self.address(exit_node, home)
+        client_dir = d / "desktop"
+        client_dir.mkdir()
+        client = self.start(
+            "desktop", client_net, ["sleep", "infinity"],
+            ["-v", f"{bins}:/bin/lab:ro", "-v", f"{client_dir}:{client_dir}:ro",
+             "-v", f"{HERE / 'dns_probe.py'}:/dns_probe.py:ro"],
+        )
+        addresses["desktop"] = self.address(client, client_net)
+        nat_ip, dest_ip = addresses["nat_public"], addresses["destination"]
+        if nat_ip in {addresses["desktop"], addresses["relay_client_side"], addresses["relay_public_side"], exit_home}:
+            raise RuntimeError("the NAT public address is not distinct from the client, relay and exit")
+
+        # Roles are recorded; now route the exit through the gateway and wait for its outbound paths.
+        self.exec(exit_node, "ip", "route", "replace", "default", "via", addresses["nat_home"])
+        wait_for("exit outbound path to the control plane", lambda: self.tcp_reachable(exit_node, "cp", 8443), 20)
+        wait_for("exit outbound path to the relay", lambda: self.tcp_reachable(exit_node, "frps", 7003), 20)
+
+        host = self.request(
+            "/admin/hosts", self.admin,
+            {
+                "name": "exit", "public_host": nat_ip, "server_name": "handshake.test", "handshake_server": dest_ip,
+                "handshake_port": 9443, "port_min": USER_PORT, "port_max": OTHER_PORT, "block_private": False,
+                "block_cidrs": [],
+            },
+        )
+        self.secret_values.append(host["agent_token"])
+        self.request(
+            "/admin/settings", self.admin,
+            {"client_policy": {"domain_suffix": ["target.test"], "direct_dns": "127.0.0.11"}}, "PUT",
+        )
+        self.request("/admin/hosts/exit/ips", self.admin, {"ips": [exit_home]})
+        self.request("/admin/users", self.admin, {"name": "fixture", "password": "fixture-only-password"})
+        self.request("/admin/users/fixture/assign", self.admin, {"ip": exit_home, "port": USER_PORT})
+        line = self.request(
+            "/admin/hosts/exit/relay", self.admin,
+            {
+                "name": "Lab relay", "server_addr": "frps", "server_port": 7003, "tls_server_name": "frps",
+                "ca_pem": (tls / "ca.pem").read_text(), "auth_token": self.frp_token,
+            },
+            "PUT",
+        )
+        assert "auth_token" not in line
+
+        def login(user, password, device):
+            value = self.request(
+                "/v1/login", body={"username": user, "password": password, "device": device, "platform": "linux"}
+            )["token"]
+            self.secret_values.append(value)
+            return value
+
+        token = login("fixture", "fixture-only-password", "desktop")
+        self.request("/v1/route-latency/enable", token, {}, "POST")
+        save(exit_state / "agent.token", host["agent_token"])
+        for name, body in (
+            ("stop", 'if test -s /exit/frpc.pid; then kill "$(cat /exit/frpc.pid)" 2>/dev/null || true; fi\n'),
+            ("restart", "/exit/stop\n/bin/lab/frpc -c /exit/relay.toml >/exit/frpc.log 2>&1 &\necho $! >/exit/frpc.pid\n"),
+        ):
+            save(exit_state / name, "#!/bin/sh\nset -eu\n" + body)
+            (exit_state / name).chmod(0o700)
+        # Only count outbound flows after the Agent starts.
+        nat_before_agent = self.nat_counters()
+        command(
+            "docker", "exec", "-d", exit_node, "/bin/lab/agent", "--cp", "https://cp:8443", "--cafile", "/ca.pem",
+            "--token-file", "/exit/agent.token", "--state-dir", "/exit/state", "--config", "/exit/server.json",
+            "--singbox", "/bin/lab/sing-box", "--run", "--update", "off", "--interval", "1", "--settle", "1",
+            "--max-delay", "2", "--log-file", "/exit/agent.log", "--relay-frpc", "/bin/lab/frpc",
+            "--relay-frpc-config", "/exit/relay.toml", "--relay-frpc-ca", "/exit/ca.pem",
+            "--relay-frpc-restart-cmd", "/exit/restart", "--relay-frpc-stop-cmd", "/exit/stop",
+        )
+
+        def relay_view():
+            return self.request("/admin/hosts/exit/relay", self.admin)
+
+        def wait_ready(label, revision=None, seconds=75):
+            def ready():
+                view = relay_view()
+                return view if view.get("state") == "ready" and revision in (None, view["revision"]) else None
+
+            return wait_for(label, ready, seconds)
+
+        view = wait_ready("registered relay and live exit listener")
+        summary = self.request("/v1/relay-route?view=summary", token)
+        assert summary["exit_state"] == "ready" and "secret_key" not in summary
+        assert summary["id"] == view["line_id"] and summary["revision"] == view["revision"]
+        after = self.nat_counters()
+        nat = {chain: [after[chain][i] - nat_before_agent[chain][i] for i in (0, 1)] for chain in NAT_CHAINS}
+        assert nat["EXIT_CP"][0] > 0 and nat["EXIT_RELAY"][0] > 0, nat
+        assert after["INBOUND_NEW"][0] == 0, "a connection was forwarded into the home network"
+        peers = established_peers(self.exec(frps, "ss", "-tnH").stdout, 7003)
+        assert nat_ip in peers and exit_home not in peers, peers
+        self.record(
+            "exit registered outbound through NAT (registration only, not data-path readiness)",
+            line_id=view["line_id"], revision=view["revision"], agent_state=view["state"],
+            relay_peers_on_7003=sorted(peers), nat_counters=nat,
+        )
+
+        # Probe inbound reachability with the exit listener already running.
+        for position, container in (("client", client), ("public", destination)):
+            for target in (nat_ip, exit_home):
+                if self.tcp_reachable(container, target, USER_PORT):
+                    raise RuntimeError(f"{position} reached {target}:{USER_PORT} directly")
+        self.record(
+            "client and public peers cannot dial the NATed exit",
+            refused_or_unroutable=[f"{nat_ip}:{USER_PORT}", f"{exit_home}:{USER_PORT}"],
+            from_roles=["desktop", "destination"],
+        )
+
+        cfg = str(client_dir / "probe.json")
+
+        def choose(mode, state=client_dir, session_token=token):
+            command(
+                "cargo", "test", "--locked", "-q", "-p", "ccproxy-core", "--test", "relay_lab", "--", "--ignored",
+                cwd=ROOT / "client",
+                env={
+                    **os.environ, "AIFREE_LAB_CP": self.url, "AIFREE_LAB_TOKEN": session_token,
+                    "AIFREE_LAB_STATE": str(state), "AIFREE_LAB_ROUTE": mode,
+                },
+            )
+            data = json.loads((state / "sing-box.json").read_text())
+            save(
+                state / "probe.json",
+                json.dumps(
+                    {
+                        "log": {"disabled": True},
+                        "outbounds": [data["outbounds"][0]],
+                        "dns": {"servers": [{"type": "local", "tag": "local"}]},
+                        "route": {"final": "egress", "default_domain_resolver": "local"},
+                    }
+                ),
+            )
+            return data["outbounds"][0]
+
+        def through_exit(endpoint="ip", check=True, config=cfg):
+            return self.exec(
+                client, "timeout", "8", "/bin/lab/sing-box", "-c", config, "tools", "fetch", "--outbound", "egress",
+                f"http://{dest_ip}:8080/{endpoint}", check=check,
+            )
+
+        def relay_bytes():
+            raw = self.exec(
+                frps, "sh", "-c", "cat /sys/class/net/eth*/statistics/rx_bytes /sys/class/net/eth*/statistics/tx_bytes"
+            ).stdout
+            return sum(map(int, raw.split()))
+
+        tags = iter(range(1, 1000))
+
+        def destination_log(path):
+            # The destination logs right after it writes the response; allow it a moment to flush.
+            for _ in range(20):
+                seen = destination_saw(command("docker", "logs", destination).stdout, path)
+                if seen:
+                    return seen
+                time.sleep(0.15)
+            return []
+
+        def observe(label, config=cfg):
+            """One real application request; both the response and the destination's own log must show NAT egress."""
+            path = f"/ip?tag={label}-{next(tags)}"
+            body = through_exit(path.lstrip("/"), config=config).stdout.strip()
+            logged = destination_log(path)
+            if body != nat_ip or logged != [nat_ip]:
+                raise RuntimeError(f"{label}: destination saw {body!r} (logged {logged}), expected {nat_ip}")
+            return {"path": path, "destination_observed": logged[0]}
+
+        def payload(label):
+            before_relay, before_nat = relay_bytes(), self.nat_counters()
+            path = f"large?tag={label}"
+            size = len(through_exit(path).stdout)
+            relay_delta = relay_bytes() - before_relay
+            after_nat = self.nat_counters()
+            backhaul = after_nat["EXIT_RELAY"][1] - before_nat["EXIT_RELAY"][1]
+            inbound = after_nat["INBOUND_NEW"][0] - before_nat["INBOUND_NEW"][0]
+            logged = destination_log("/" + path)
+            assert size == LARGE and logged == [nat_ip], (size, logged)
+            assert relay_delta >= 200000, f"relayed payload missing at the relay: {relay_delta}"
+            assert backhaul >= 200000, f"relayed payload missing on the NAT backhaul: {backhaul}"
+            assert inbound == 0, "the relayed request used an inbound connection into the home network"
+            return {"bytes": size, "relay_interface_delta": relay_delta, "nat_exit_to_relay_bytes": backhaul,
+                    "nat_inbound_new": inbound, "destination_observed": logged[0]}
+
+        # Relay: the device-side STCP visitor, real requests, payload evidence at the relay and on the NAT backhaul.
+        outbound = choose("relay")
+        assert (outbound["server"], outbound["server_port"]) == ("127.0.0.1", USER_PORT), outbound
+        launch_visitor = 'cd "$1"; export FRP_AUTH_TOKEN="$(cat frp-token)"; exec /bin/lab/frpc -c "$2"'
+        self.secret_values.append((client_dir / "frp-token").read_text().strip())
+
+        def visitor(toml_name, directory=client_dir):
+            command("docker", "exec", "-d", client, "sh", "-c", launch_visitor, "visitor", str(directory), toml_name)
+
+        visitor("frpc-visitor.toml")
+        wait_for("relayed application request", lambda: observe("relay"), 35)
+        self.record("relayed request egress is the NAT IPv4", **observe("relay"), payload=payload("relay-payload"))
+        self.exec(client, "python3", "/dns_probe.py", cfg)
+        self.run_observer(frps, observer)
+        sample = self.request("/v1/relay-latency", token)
+        assert sample["line_id"] == summary["id"] and sample["revision"] == summary["revision"]
+        assert sample["state"] == "ok" and 0 < sample["rtt_ms"] <= 5000
+        self.record("observer HMAC sample for the current line revision", line_id=sample["line_id"],
+                    revision=sample["revision"], state=sample["state"])
+
+        # Break forwarding at the relay, restart it, and require the data path (not only registration) to recover.
+        relay_ips = (addresses["relay_client_side"], addresses["relay_public_side"])
+        command("docker", "stop", "-t", "1", frps)
+        assert through_exit(check=False).returncode != 0, "relay traffic survived a stopped relay"
+        stopped = time.monotonic()
+        command("docker", "start", frps)
+        if (self.address(frps, client_net), self.address(frps, public)) != relay_ips:
+            raise RuntimeError("the relay restarted on different addresses; the exit's pinned name is stale")
+        recovered = wait_for("relayed request after the relay restart", lambda: observe("relay-recovered"), 120)
+        data_path_s = round(time.monotonic() - stopped, 1)
+        view = wait_ready("Agent registration after the relay restart", seconds=90)
+        self.record(
+            "relay stop breaks forwarding; restart recovers the data path", **recovered,
+            data_path_recovered_after_s=data_path_s, agent_state=view["state"], revision=view["revision"],
+            payload=payload("relay-recovered-payload"),
+        )
+
+        # Revision: a line change is re-applied by the Agent and carried through device discovery and the observer.
+        old_revision = view["revision"]
+        changed = self.request("/admin/hosts/exit/relay", self.admin, {"name": "Lab relay revised"}, "PUT")
+        assert changed["revision"] == old_revision + 1, changed
+        wait_ready("Agent confirmation of the new revision", changed["revision"])
+        choose("relay")
+        summary = self.request("/v1/relay-route?view=summary", token)
+        assert summary["revision"] == changed["revision"] and summary["name"] == "Lab relay revised", summary
+        result = wait_for("relayed request at the new revision", lambda: observe("relay-revised"), 45)
+        self.run_observer(frps, observer)
+        sample = self.request("/v1/relay-latency", token)
+        assert sample["revision"] == changed["revision"] and sample["state"] == "ok", sample
+        self.record("revision change re-applied end to end", old_revision=old_revision,
+                    revision=changed["revision"], observer_revision=sample["revision"], **result)
+
+        # Scope: a second user on the same exit gets only its own mapping; secrets are not interchangeable.
+        self.request("/admin/users", self.admin, {"name": "other", "password": "other-only-password"})
+        self.request("/admin/users/other/assign", self.admin, {"ip": exit_home, "port": OTHER_PORT})
+        expected = relay_view()["revision"]
+        assert expected > changed["revision"], "assigning a user did not change the relay revision"
+        view = wait_ready("Agent registration of both user mappings", expected)
+        other_token = login("other", "other-only-password", "desktop")
+        mine = self.request("/v1/relay-route", token)
+        theirs = self.request("/v1/relay-route", other_token)
+        self.secret_values += [mine["secret_key"], theirs["secret_key"], mine["auth_token"]]
+        assert (mine["id"], mine["revision"]) == (theirs["id"], theirs["revision"]) == (view["line_id"], expected)
+        assert (mine["bind_port"], theirs["bind_port"]) == (USER_PORT, OTHER_PORT)
+        assert mine["proxy_name"] != theirs["proxy_name"] and mine["secret_key"] != theirs["secret_key"]
+        assert theirs["secret_key"] not in json.dumps(mine) and theirs["proxy_name"] not in json.dumps(mine)
+        template = (client_dir / "frpc-visitor.toml").read_text()
+        probe_config = json.loads((client_dir / "probe.json").read_text())
+        for label, secret, bind in (("own-secret", mine["secret_key"], 21443), ("other-secret", theirs["secret_key"], 21444)):
+            save(client_dir / f"scope-{label}.toml", override_toml(template, {
+                "name": f'"scope-{label}"', "serverName": json.dumps(mine["proxy_name"]),
+                "secretKey": json.dumps(secret), "bindPort": str(bind),
+            }))
+            probe_config["outbounds"][0]["server_port"] = bind
+            save(client_dir / f"scope-{label}.json", json.dumps(probe_config))
+            visitor(f"scope-{label}.toml")
+            wait_for(f"{label} visitor listener", lambda b=bind: self.tcp_reachable(client, "127.0.0.1", b), 15)
+        own = wait_for(
+            "control visitor with the device's own secret",
+            lambda: observe("scope-own", str(client_dir / "scope-own-secret.json")), 30,
+        )
+        for _ in range(3):
+            if through_exit(check=False, config=str(client_dir / "scope-other-secret.json")).returncode == 0:
+                raise RuntimeError("another user's STCP secret reached this user's exit mapping")
+        self.exec(client, "pkill", "-f", "scope-", check=False)
+        self.record("scoped discovery and per-user STCP secrets", revision=expected,
+                    bind_ports=[mine["bind_port"], theirs["bind_port"]], own_secret=own, other_secret="refused")
+
+        # The second user's own visitor and sing-box credentials, on that user's own loopback bind port.
+        second_dir = client_dir / "second"
+        second_dir.mkdir()
+        second_out = choose("relay", second_dir, other_token)
+        assert (second_out["server"], second_out["server_port"]) == ("127.0.0.1", OTHER_PORT), second_out
+        second_visitor = str(second_dir / "frpc-visitor.toml")
+        assert f"bindPort = {OTHER_PORT}" in (second_dir / "frpc-visitor.toml").read_text()
+        self.secret_values.append((second_dir / "frp-token").read_text().strip())
+        # An absolute path keeps this visitor distinguishable from the first user's in pgrep/pkill.
+        visitor(second_visitor, second_dir)
+        second_cfg = str(second_dir / "probe.json")
+        second = wait_for("second user's own relayed request", lambda: observe("second-user", second_cfg), 45)
+        self.record("second user's own visitor and credentials reach the NAT IPv4", bind_port=OTHER_PORT,
+                    second_user=second, first_user=observe("first-user-alongside-second"))
+
+        # Revocation: the relay stays registered, but the revoked device is refused by the exit itself.
+        laptop_dir = client_dir / "laptop"
+        laptop_dir.mkdir()
+        laptop = login("fixture", "fixture-only-password", "laptop")
+        choose("relay", laptop_dir, laptop)
+        laptop_cfg = str(laptop_dir / "probe.json")
+        wait_for("second device through the shared user visitor", lambda: observe("laptop", laptop_cfg), 45)
+        self.request("/admin/users/fixture/devices/laptop/revoke", self.admin, {}, "POST")
+        assert self.status("/v1/relay-route?view=summary", laptop) == 401
+        wait_for(
+            "the exit to refuse the revoked device",
+            lambda: through_exit(check=False, config=laptop_cfg).returncode != 0, 45,
+        )
+        view = relay_view()
+        assert view["state"] == "ready" and view["revision"] == expected, view
+        self.record("revoked device refused while the relay stays registered", agent_state=view["state"],
+                    revision=view["revision"], still_authorized_device=observe("after-revoke"))
+
+        # Withdrawal: releasing the second user removes its mapping from the applied line. Its visitor keeps
+        # running but no longer reaches the exit; the first user's visitor still does.
+        self.request("/admin/users/other/release", self.admin, {}, "POST")
+        released = relay_view()["revision"]
+        assert released > expected, "releasing a user did not change the relay revision"
+        view = wait_ready("Agent confirmation of the withdrawn mapping", released)
+        live_toml = (exit_state / "relay.toml").read_text()
+        assert mine["proxy_name"] in live_toml and theirs["proxy_name"] not in live_toml, "relay.toml mappings"
+        # The relay frpc's loopback admin API, with the disposable password the Agent wrote into relay.toml.
+        admin = dict(re.findall(r'^webServer\.(port|password) = "?([^"\n]+)"?$', live_toml, re.M))
+        self.secret_values.append(admin["password"])
+
+        def frpc_proxies():
+            raw = self.exec(
+                exit_node, "curl", "-q", "-sS", "--max-time", "5", "-u", "ccproxy-agent:" + admin["password"],
+                f"http://127.0.0.1:{admin['port']}/api/status",
+            ).stdout
+            return sorted(proxy["name"] for group in json.loads(raw).values() for proxy in group)
+
+        def withdrawn():
+            names = frpc_proxies()
+            return names if mine["proxy_name"] in names and theirs["proxy_name"] not in names else None
+
+        proxies = wait_for("frpc to drop the withdrawn proxy", withdrawn, 30)
+        assert self.exec(client, "pgrep", "-f", second_visitor, check=False).returncode == 0, "second visitor exited"
+        wait_for(
+            "the withdrawn mapping to refuse the second user's running visitor",
+            lambda: through_exit(check=False, config=second_cfg).returncode != 0, 45,
+        )
+        for _ in range(3):
+            if through_exit(check=False, config=second_cfg).returncode == 0:
+                raise RuntimeError("the released user's visitor still reached the exit")
+        first = wait_for("first user after the withdrawal", lambda: observe("first-user-after-release"), 45)
+        self.exec(client, "pkill", "-f", second_visitor, check=False)
+        self.record(
+            "released user's mapping withdrawn; its running visitor fails, the first user still succeeds",
+            old_revision=expected, revision=view["revision"], agent_state=view["state"],
+            frpc_proxies_after=proxies, second_user="refused", first_user=first,
+        )
+
+        # Disable the line. The Agent stops its relay frpc and removes the configuration, discovery offers no relay,
+        # and the exit's heartbeat stays accepted: last_seen is written in the same transaction as the relay report,
+        # so a refused (retired) relay report would stop it from advancing.
+        def agent_last_seen():
+            agents = self.request("/admin/topology", self.admin)["agents"]
+            return next(agent["last_seen"] for agent in agents if agent["name"] == "exit")
+
+        frpc_pid = (exit_state / "frpc.pid").read_text().strip()
+        self.request("/admin/hosts/exit/relay", self.admin, method="DELETE")
+        assert relay_view()["enabled"] is False
+        wait_for("the Agent to remove the relay configuration", lambda: not (exit_state / "relay.toml").exists(), 45)
+        wait_for(
+            "the relay frpc process to stop",
+            lambda: self.exec(exit_node, "kill", "-0", frpc_pid, check=False).returncode != 0, 30,
+        )
+        assert self.request("/v1/relay-route?view=summary", token) is None, "discovery still offers the line"
+        marker = agent_last_seen()
+        wait_for("an accepted heartbeat after the withdrawal", lambda: agent_last_seen() > marker, 30)
+        wait_for(
+            "relayed requests to stop after the withdrawal",
+            lambda: through_exit(check=False).returncode != 0, 30,
+        )
+        self.record("disabled line: relay frpc stopped, configuration removed, heartbeat still accepted",
+                    relay_enabled=False, discovery="no relay route", relay_config_removed=True)
+
+        final = self.nat_counters()
+        assert final["INBOUND_NEW"][0] == 0, "a connection was forwarded into the home network"
+        self.record("no inbound connection reached the home network during the run", nat_counters=final)
+
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
         "--assets",
         type=Path,
@@ -700,11 +1312,19 @@ def main():
         action="store_true",
         help="add 80 ms netem to each relay hop and verify measured link separation",
     )
+    parser.add_argument("--nat", action="store_true", help="run the NATed-exit relay acceptance instead")
+    parser.add_argument("--nat-image", help="with --nat: image with iptables for the gateway (default: build a "
+                        "test-owned image from --image and remove it afterwards)")
+    parser.add_argument("--evidence", type=Path, help="with --nat: write sanitized evidence JSON")
     args = parser.parse_args()
     if args.delay_check and not args.native_frpc:
         parser.error("--delay-check requires both native binaries")
     if bool(args.native_frpc) != bool(args.native_sing_box):
         parser.error("pass both native binaries together")
+    if args.nat and (args.native_frpc or args.delay_check):
+        parser.error("the timing options run on the default public baseline, not with --nat")
+    if not args.nat and (args.nat_image or args.evidence):
+        parser.error("--nat-image and --evidence require --nat")
     arch = command("docker", "info", "--format", "{{.Architecture}}").stdout.strip()
     arch = {"aarch64": "arm64", "arm64": "arm64", "amd64": "amd64", "x86_64": "amd64"}[arch]
     with tempfile.TemporaryDirectory(prefix="ccrelay-", dir="/tmp") as tmp:
@@ -718,21 +1338,32 @@ def main():
         env = {**os.environ, "CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": arch}
         for name, module in (("cp", "controlplane"), ("agent", "egress/agent")):
             command("go", "build", "-o", str(bins / name), ".", cwd=ROOT / module, env=env)
-        lab = Lab(directory, args.image)
+        lab = Lab(directory, args.image, args.nat_image)
+        outcome = "failed"
         try:
-            lab.run(args.native_frpc, args.native_sing_box, args.delay_check)
+            if args.nat:
+                lab.run_nat()
+            else:
+                lab.run(args.native_frpc, args.native_sing_box, args.delay_check)
+            outcome = "passed"
         except Exception:
             # Restrict diagnostics to generated lab services and redact disposable credentials.
             for log in (directory / "exit/agent.log", directory / "exit/frpc.log"):
                 if log.is_file():
-                    print(
-                        log.name,
-                        log.read_text(errors="replace")[-1400:].replace(lab.frp_token, "[redacted]"),
-                        flush=True,
-                    )
+                    text = log.read_text(errors="replace")[-1400:]
+                    for value in lab.secret_values:
+                        if value and len(value) >= 8:
+                            text = text.replace(value, "[redacted]")
+                    print(log.name, text, flush=True)
             raise
         finally:
-            lab.close()
+            try:
+                if args.evidence:
+                    lab.evidence["outcome"] = outcome
+                    args.evidence.parent.mkdir(parents=True, exist_ok=True)
+                    args.evidence.write_text(sanitize(lab.evidence, lab.secret_values, lab.prefix))
+            finally:
+                lab.close()
 
 
 if __name__ == "__main__":
