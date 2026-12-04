@@ -1,0 +1,10 @@
+[package]
+name = "windows-latency-probe"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
+serde_json = "=1.0.150"
+tempfile = "=3.27.0"
+webpki-roots = "=0.26.11"

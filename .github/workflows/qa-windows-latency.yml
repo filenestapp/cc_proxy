@@ -1,0 +1,28 @@
+name: Windows latency investigation
+on:
+  push:
+    branches: [codex/qa-windows-latency]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract sing-box from the published Windows build
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'aifree_0.2.4_x64-setup.exe'
+          Invoke-WebRequest -Uri 'https://downloads.aifree.sg/desktop/0.2.4/windows-x86_64/aifree_0.2.4_x64-setup.exe' -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLower() -ne '2689b8a2f6eb52af9ff784f2daf80569ca50228a5043573501be450fe266dac9') { throw 'Unexpected release checksum' }
+          $dir = Join-Path $env:RUNNER_TEMP 'published-aifree'
+          & 7z x -y $installer "-o$dir" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Installer extraction failed' }
+          $binary = Get-ChildItem -Path $dir -Recurse -File -Filter 'sing-box.exe' | Select-Object -First 1
+          if (!$binary) { throw 'Released sing-box was not found' }
+          & $binary.FullName version
+          "QA_SINGBOX=$($binary.FullName)" >> $env:GITHUB_ENV
+      - name: Run the released probe pattern
+        shell: pwsh
+        run: cargo run --manifest-path .qa/windows-probe/Cargo.toml -- $env:QA_SINGBOX
