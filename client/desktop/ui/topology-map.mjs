@@ -13,7 +13,7 @@ function curve(x1, y1, x2, y2) {
   const bend = Math.min(length * 0.09, 12) / Math.max(length, 1);
   const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
   return { d: `M${x1} ${y1} Q${mx - dy * bend} ${my + dx * bend} ${x2} ${y2}`,
-    x: mx - dy * bend / 2, y: my + dx * bend / 2, length };
+    x: mx - dy * bend / 2, y: my + dx * bend / 2 };
 }
 
 const clamp = (n, min, max) => Math.min(Math.max(n, min), max);
@@ -48,6 +48,34 @@ function regionLabel(svg, pin, layout, occupied, translate, language) {
   occupied.push(spot);
 }
 
+function latencyLabel(svg, arc, layout, occupied) {
+  const group = element("g", { "data-leg": arc.index });
+  const text = element("text", { class: "map-time" }, arc.value);
+  group.append(text);
+  svg.append(group);
+  const bounds = text.getBBox();
+  const w = bounds.width + 8, h = bounds.height + 2;
+  const side = w / 2 + 8, rise = h / 2 + 9;
+  const offsets = [[0,0], [-side,0], [side,0], [0,-rise], [0,rise],
+    [-side,-rise], [side,-rise], [-side,rise], [side,rise]];
+  const candidates = offsets.map(([dx, dy]) => ({
+    x: clamp(arc.x + dx - w / 2, 3, layout.width - w - 3),
+    y: clamp(arc.y + dy - h / 2, 3, layout.height - h - 3), w, h
+  }));
+  const spot = candidates.find((rect) => !occupied.some((other) => intersects(rect, other)));
+  if (!spot) { group.remove(); return; }
+
+  const x2 = clamp(arc.x, spot.x, spot.x + w);
+  const y2 = clamp(arc.y, spot.y, spot.y + h);
+  if (x2 !== arc.x || y2 !== arc.y) {
+    group.insertBefore(element("line", { x1: arc.x, y1: arc.y, x2, y2, class: "map-time-leader edge-" + arc.index }), text);
+  }
+  group.insertBefore(element("rect", { x: spot.x, y: spot.y, width: w, height: h, rx: 4, class: "map-time-bg" }), text);
+  text.setAttribute("x", spot.x - bounds.x + 4);
+  text.setAttribute("y", spot.y - bounds.y + 1);
+  occupied.push(spot);
+}
+
 export function drawRouteMap(stops, readings, translate, language) {
   const frame = document.getElementById("route-map-frame");
   const svg = document.getElementById("route-map");
@@ -69,7 +97,9 @@ export function drawRouteMap(stops, readings, translate, language) {
     for (const copy of leg.copies) {
       const arc = curve(copy.x1, leg.y1, copy.x2, leg.y2);
       svg.append(element("path", { d: arc.d, class: "map-edge edge-" + leg.index }));
-      if (leg.copies.length === 1) curves.push({ ...arc, value: readings[leg.index] });
+      if (leg.copies.length === 1 && readings[leg.index]) {
+        curves.push({ ...arc, index: leg.index, value: readings[leg.index] });
+      }
     }
   }
   const occupied = layout.pins.map((p) => ({ x: p.x-7, y: p.y-7, w: 14, h: 14 }));
@@ -81,15 +111,6 @@ export function drawRouteMap(stops, readings, translate, language) {
     if (pin.roles.length > 1) marker.append(element("circle",{ r:2.3, class:"pin-shared" }));
     svg.append(marker);
   }
+  for (const arc of curves) latencyLabel(svg, arc, layout, occupied);
   for (const pin of layout.pins) regionLabel(svg, pin, layout, occupied, translate, language);
-  for (const arc of curves) {
-    if (!arc.value || arc.length < 58) continue;
-    const text = element("text", { x: arc.x, y: arc.y + 4, class: "map-time", "text-anchor":"middle" }, arc.value);
-    svg.append(text);
-    const box = text.getBBox();
-    const rect = {x:box.x-4, y:box.y-1, w:box.width+8, h:box.height+2};
-    if (occupied.some((other) => intersects(rect,other))) { text.remove(); continue; }
-    svg.insertBefore(element("rect", { x:rect.x, y:rect.y, width:rect.w, height:rect.h, rx:4, class:"map-time-bg" }), text);
-    occupied.push(rect);
-  }
 }
