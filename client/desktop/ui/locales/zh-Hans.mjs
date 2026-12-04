@@ -1,4 +1,7 @@
 export default {
+  route_geo_note: "网络地区 · IP 估算",
+  route_unknown_area: "位置未知",
+  route_https_help: "通过当前出口访问 aifree.sg 的 HTTPS 往返时间，包含出口到测量站这一段。",
   route_retry: "重试",
   route_choice: "连接线路",
   route_direct: "直连",
@@ -11,6 +14,8 @@ export default {
   route_local: "本机",
   route_exit: "出口",
   route_total: "全程往返",
+  route_total_exit: "出口往返",
+  route_total_https: "经出口 HTTPS 往返",
   route_first_link: "本机至中继 · TLS 握手",
   route_second_link: "中继至出口 · 最近上报的往返延时",
   route_tested: "最近测速",

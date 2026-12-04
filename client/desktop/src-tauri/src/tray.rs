@@ -277,6 +277,7 @@ mod tests {
             exit_name: None,
             latency: None,
             route: crate::RouteView { requested: Default::default(), effective: None, generation: None, relay: None },
+            topology_geo: crate::geography::TopologyGeo::default(),
             tunnel: tunnel.to_owned(),
             tunnel_message: String::new(),
             want_connected,

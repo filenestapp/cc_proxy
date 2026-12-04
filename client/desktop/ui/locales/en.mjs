@@ -1,4 +1,7 @@
 export default {
+  route_geo_note: "Network regions · IP estimates",
+  route_unknown_area: "Location unknown",
+  route_https_help: "HTTPS round trip to aifree.sg through the selected exit. Includes the link from the exit to the service.",
   route_retry: "Retry",
   route_choice: "Connection path",
   route_direct: "Direct",
@@ -11,6 +14,8 @@ export default {
   route_local: "This device",
   route_exit: "Assigned exit",
   route_total: "End to end",
+  route_total_exit: "Exit round trip",
+  route_total_https: "HTTPS via exit",
   route_first_link: "Device to relay · verified TLS handshake",
   route_second_link: "Relay to exit · last reported round trip",
   route_tested: "Tested",

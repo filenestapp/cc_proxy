@@ -11,6 +11,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod exit_probe;
+mod geography;
 mod latency;
 mod netcheck;
 mod tray;
@@ -44,9 +45,10 @@ struct App {
     assignment: Mutex<Option<(String, bool)>>,
     exit_name: Mutex<Option<(String, String)>>,
     expected_exit: Mutex<Option<(String, std::net::Ipv4Addr)>>,
-    latency_device: Mutex<Option<String>>,
+    latency_device: Mutex<Option<latency::Capability>>,
     relay: Mutex<Option<(String, RelayView)>>,
     exit_observation: Mutex<Option<Observation>>,
+    geography: Mutex<Option<geography::Observation>>,
     latency: Mutex<latency::Cache>,
     tray_language: Mutex<tray::Language>,
     /// The XTCP visitor guard, when the exit host needs one.
@@ -142,6 +144,7 @@ struct View {
     tunnel_message: String,
     want_connected: bool,
     route: RouteView,
+    topology_geo: geography::TopologyGeo,
     message: Option<AppMessage>,
 }
 
@@ -186,6 +189,7 @@ impl App {
             want_connected: false,
             route: RouteView { requested: session.as_ref().map(|session| route_preference(&self.paths, session)).unwrap_or_default(),
                 effective: None, generation: None, relay: None },
+            topology_geo: geography::display(self, session.as_ref()),
             message: self.message.lock().unwrap().clone(),
         };
         if !v.signed_in {
@@ -196,16 +200,21 @@ impl App {
             if let Ok(api) = Api::new(&session.server) {
                 let reply = api.me(&session.token);
                 let relay = api.relay_summary(&session.token);
-                let enroll = self.latency_device.lock().unwrap().as_ref() != Some(&session.id);
-                if enroll && matches!(&reply, Ok(Some(_))) && api.enable_exit_latency(&session.token).unwrap_or(false) {
-                    *self.latency_device.lock().unwrap() = Some(session.id.clone());
-                }
+                let enroll = self.latency_device.lock().unwrap().as_ref().is_none_or(|c| c.needs_refresh(&session.id));
+                let capability = if enroll && matches!(&reply, Ok(Some(_))) {
+                    api.enable_exit_latency(&session.token).ok()
+                } else { None };
                 // Apply the reply only if this session is still the signed-in one (review finding CC-07).
                 let Ok(_g) = ccproxy_core::session::lock(&self.paths) else {
                     v.message = Some(AppMessage::OperationFailed("Could not lock the device session.".into()));
                     return v;
                 };
                 if Session::is_current(&self.paths, &session.id) {
+                    if let Some(supported) = capability {
+                        *self.latency_device.lock().unwrap() = Some(latency::Capability {
+                            session: session.id.clone(), supported, checked: Instant::now(),
+                        });
+                    }
                     match reply {
                         Ok(Some(me)) => {
                             *self.assignment.lock().unwrap() = Some((session.id.clone(), me.entry.is_some()));
@@ -244,6 +253,7 @@ impl App {
         let status = self.current_status();
         v.want_connected = commands::connection_requested(&self.paths, status.as_ref());
         if let Some(status) = status {
+            if v.want_connected { v.topology_geo.exit = exit_probe::country(self, &session, &status); }
             v.route.generation = status.running_route().map(|(pid, generation)|
                 format!("{}:{pid}:{generation}", status.connection_id.as_deref().unwrap_or("")));
             v.tunnel = status.state.clone();
@@ -486,6 +496,7 @@ fn main() {
         latency_device: Mutex::new(None),
         relay: Mutex::new(None),
         exit_observation: Mutex::new(None),
+        geography: Mutex::new(None),
         latency: Mutex::new(latency::Cache::default()),
         tray_language: Mutex::new(tray::Language::preferred()),
         visitor: Mutex::new(VisitorProcess::default()),
@@ -507,9 +518,11 @@ fn main() {
             let heartbeat = state.inner().clone();
             let exit = state.inner().clone();
             let timings = state.inner().clone();
+            let regions = state.inner().clone();
             std::thread::spawn(move || background(heartbeat));
             std::thread::spawn(move || exit_probe::monitor(exit));
             std::thread::spawn(move || latency::monitor(timings));
+            std::thread::spawn(move || geography::monitor(regions));
             updates::start_automatic_updates(app.handle().clone());
             if let Err(error) = tray::install(app.handle(), state.inner().clone()) {
                 eprintln!("Could not create the system tray: {error}");

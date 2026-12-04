@@ -64,7 +64,7 @@ In the operator console, open the exit host and add a relay line.
 | Field | Value |
 | --- | --- |
 | Name | Route name shown to eligible clients |
-| Region | Optional display region |
+| Region | Optional ISO country or territory code, or an exact region name for the relay pin |
 | Relay host | frps DNS name or IPv4 address |
 | Relay port | frps TCP port |
 | TLS server name | Certificate name presented by frps |
@@ -98,21 +98,30 @@ relay visitor and restores the direct route.
 
 ## Topology and latency
 
-| Reading | What it measures |
+| Desktop reading | Measurement |
 | --- | --- |
-| Device to relay | TLS handshake with the configured relay, verified against its certificate authority |
-| Relay to exit | A warmed STCP probe from the relay observer to the exit Agent loopback responder |
-| End to end | A request through the currently effective route to the controlled exit-side responder |
+| Device to relay | TLS handshake with the configured relay, verified against its certificate authority. |
+| Relay to exit | An authenticated challenge from the relay observer over the existing STCP backhaul to the exit Agent. |
+| Exit round trip | A warmed DNS exchange answered by the assigned exit over the selected transport. This requires a control plane and exit configuration that support the responder. |
+| HTTPS via exit | A warmed HTTP/1.1 request to `https://aifree.sg/robots.txt` sent through the active, fingerprint-verified egress. This includes the network beyond the exit. |
 
-The observer sends a fresh nonce and verifies the HMAC response before
-reporting the relay-to-exit sample. A latency value therefore describes the
-current line revision.
+An older control plane answers the responder enrollment request with HTTP 404.
+The desktop then measures HTTPS via the selected exit. It also uses this
+measurement while a newly enrolled exit is still applying its configuration.
+The footer identifies the method. Only the exit-local measurement can supply
+a numeric direct-link label on the map. Either method can time out during an
+actual connectivity problem. The public exit IP is verified independently.
 
-Timeout, unavailable, and stale describe measurement state. They do not by
-themselves prove application traffic has failed. A direct test through a
-controlled destination establishes transfer health. A healthy transfer can
-coexist with a stale observer reading until a new sample arrives. The topology
-keeps valid segment readings when another segment is unavailable.
+The map places the device and exit at representative country or territory
+coordinates. The desktop obtains the device's network region using a direct
+HTTPS request to `aifree.sg/cdn-cgi/trace`. The exit region and observed
+address come from the same trace through the active egress. For a relay,
+an exact operator-provided region name or ISO country code supplies the
+location. An unknown location stays in the ordered route without a map pin.
+Multiple roles in the same region share a pin. Network regions can reflect
+an upstream VPN and have country-level accuracy. The bundled coastline and
+label points use the same projection and work without a map tile service.
+[Cloudflare trace endpoint](https://developers.cloudflare.com/fundamentals/reference/cdn-cgi-endpoint/) · [Natural Earth public-domain map data](https://www.naturalearthdata.com/about/terms-of-use/)
 
 ## Run the relay observer
 

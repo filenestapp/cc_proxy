@@ -3,7 +3,7 @@ use ccproxy_core::{runtime, session::Session, visitor};
 use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -15,6 +15,8 @@ const DEADLINE: Duration = Duration::from_secs(5);
 const REFRESH: Duration = Duration::from_secs(30);
 const FRESH: Duration = Duration::from_secs(60);
 const QUESTION: &[u8] = b"\x03rtt\x06aifree\x07invalid\x00\x00\x01\x00\x01";
+const HTTPS_HOST: &str = "aifree.sg";
+const HTTPS_PATH: &str = "/robots.txt";
 
 #[derive(Clone, PartialEq, Eq)]
 struct Target {
@@ -33,7 +35,7 @@ impl Target {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum State {
     Pending,
@@ -97,6 +99,7 @@ pub(super) struct Display {
     path_confirmed: bool,
     measuring: bool,
     total: Reading,
+    total_method: Option<TotalMethod>,
     ingress: Reading,
     backhaul: Reading,
 }
@@ -113,6 +116,7 @@ impl Default for Display {
             measuring: false,
             path_confirmed: false,
             total: Reading::empty(State::Pending),
+            total_method: None,
             ingress: Reading::empty(State::Pending),
             backhaul: Reading::empty(State::Pending),
         }
@@ -181,15 +185,22 @@ pub(super) fn monitor(app: Arc<App>) {
                 .relay
                 .as_ref()
                 .map(|line| scope.spawn(|| reported_rtt(&app, line)));
-            let total = Reading::from_result(exit_rtt(
-                &app.paths.config(),
-                target.exit.fingerprint(),
-                &sidecar("sing-box"),
-            ));
+            let supported = app
+                .latency_device
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|entry| entry.session == target.exit.session_id() && entry.supported);
+            let (total, total_method) = choose_total(
+                supported,
+                || exit_rtt(&app.paths.config(), target.exit.fingerprint(), &sidecar("sing-box")),
+                || https_rtt(&app.paths.config(), target.exit.fingerprint(), &sidecar("sing-box")),
+            );
             Display {
                 measuring: false,
-                path_confirmed: total.state == State::Ok,
+                path_confirmed: matches!(total_method, TotalMethod::Exit) && total.state == State::Ok,
                 total,
+                total_method: Some(total_method),
                 ingress: ingress.map_or_else(
                     || Reading::empty(State::Unavailable),
                     |handle| Reading::from_result(handle.join().unwrap()),
@@ -205,6 +216,179 @@ pub(super) fn monitor(app: Arc<App>) {
             cache.finished = Some(Instant::now());
         }
     }
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TotalMethod {
+    Exit,
+    Https,
+}
+
+pub(super) struct Capability {
+    pub(super) session: String,
+    pub(super) supported: bool,
+    pub(super) checked: Instant,
+}
+
+impl Capability {
+    pub(super) fn needs_refresh(&self, session: &str) -> bool {
+        self.session != session
+            || self.checked.elapsed() >= Duration::from_secs(if self.supported { 3600 } else { 600 })
+    }
+}
+
+fn choose_total<E, H>(supported: bool, exit: E, https: H) -> (Reading, TotalMethod)
+where
+    E: FnOnce() -> io::Result<Duration>,
+    H: FnOnce() -> io::Result<Duration>,
+{
+    if supported {
+        if let Ok(value) = exit() {
+            return (Reading::from_result(Ok(value)), TotalMethod::Exit);
+        }
+    }
+    (Reading::from_result(https()), TotalMethod::Https)
+}
+
+struct ConnectIo {
+    input: std::process::ChildStdin,
+    output: std::process::ChildStdout,
+}
+impl Read for ConnectIo {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.output.read(bytes)
+    }
+}
+impl Write for ConnectIo {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.input.write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.input.flush()
+    }
+}
+
+enum ProbeEvent {
+    Warm,
+    Finished(io::Result<Duration>),
+}
+
+/// Both methods use the supervisor's active, validated outbound and reap the helper on timeout.
+fn via_exit(
+    client_config: &Path,
+    fingerprint: &str,
+    binary: &Path,
+    destination: &str,
+    setup_budget: Duration,
+    probe: impl FnOnce(ConnectIo, &mpsc::Sender<ProbeEvent>) -> io::Result<Duration> + Send,
+) -> io::Result<Duration> {
+    let bytes = runtime::read_client_config(client_config).map_err(|_| invalid())?;
+    let config = runtime::render_exit_probe(&bytes, fingerprint).map_err(|_| invalid())?;
+    let mut file = tempfile::NamedTempFile::new()?;
+    serde_json::to_writer(file.as_file_mut(), &config)?;
+    file.flush()?;
+    let mut command = Command::new(binary);
+    command
+        .arg("-c")
+        .arg(file.path())
+        .args(["tools", "connect", "--outbound", "egress", destination])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command.spawn()?;
+    let connection = ConnectIo {
+        input: child.stdin.take().expect("piped stdin"),
+        output: child.stdout.take().expect("piped stdout"),
+    };
+    std::thread::scope(|scope| {
+        let (send, receive) = mpsc::channel();
+        scope.spawn(move || {
+            let result = probe(connection, &send);
+            let _ = send.send(ProbeEvent::Finished(result));
+        });
+        let wait = |budget| {
+            receive.recv_timeout(budget).map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => io::Error::from(io::ErrorKind::TimedOut),
+                mpsc::RecvTimeoutError::Disconnected => invalid(),
+            })
+        };
+        let result = match wait(setup_budget) {
+            Ok(ProbeEvent::Finished(result)) => result,
+            Ok(ProbeEvent::Warm) => match wait(DEADLINE) {
+                Ok(ProbeEvent::Finished(result)) => result,
+                Ok(ProbeEvent::Warm) => Err(invalid()),
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        result
+    })
+}
+
+fn head_response(reader: &mut impl io::BufRead) -> io::Result<()> {
+    let mut remaining = 16 * 1024;
+    let mut first = true;
+    let mut line = Vec::new();
+    while remaining > 0 {
+        line.clear();
+        let count = reader.take(remaining).read_until(b'\n', &mut line)?;
+        if count == 0 || !line.ends_with(b"\r\n") {
+            return Err(invalid());
+        }
+        remaining -= count as u64;
+        if first {
+            let mut words = line[..line.len() - 2].split(|byte| *byte == b' ');
+            if words.next() != Some(b"HTTP/1.1".as_slice()) || words.next() != Some(b"200".as_slice()) {
+                return Err(invalid());
+            }
+            first = false;
+        } else if line == b"\r\n" {
+            return Ok(());
+        }
+    }
+    Err(invalid())
+}
+
+fn https_rtt(client_config: &Path, fingerprint: &str, binary: &Path) -> io::Result<Duration> {
+    via_exit(
+        client_config,
+        fingerprint,
+        binary,
+        "aifree.sg:443",
+        Duration::from_secs(8),
+        |transport, send| {
+            let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let mut config =
+                rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                    .with_safe_default_protocol_versions()
+                    .map_err(|_| invalid())?
+                    .with_root_certificates(roots)
+                    .with_no_client_auth();
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            let server = ServerName::try_from(HTTPS_HOST).map_err(|_| invalid())?;
+            let tls = rustls::ClientConnection::new(Arc::new(config), server).map_err(|_| invalid())?;
+            let mut stream = io::BufReader::new(rustls::StreamOwned::new(tls, transport));
+            let request = format!("HEAD {HTTPS_PATH} HTTP/1.1\r\nHost: {HTTPS_HOST}\r\nUser-Agent: aifree/{}\r\nConnection: keep-alive\r\n\r\n", env!("CARGO_PKG_VERSION"));
+            let mut round_trip = || {
+                let start = Instant::now();
+                stream.get_mut().write_all(request.as_bytes())?;
+                stream.get_mut().flush()?;
+                head_response(&mut stream)?;
+                Ok(start.elapsed())
+            };
+            round_trip()?; // Negotiate TLS and establish HTTP keep-alive before starting the timed request.
+            send.send(ProbeEvent::Warm).map_err(|_| invalid())?;
+            round_trip()
+        },
+    )
 }
 
 fn invalid() -> io::Error {
@@ -377,40 +561,18 @@ fn exchange(input: &mut impl Write, output: &mut impl Read) -> io::Result<Durati
 // The first exchange establishes the regular VLESS path. The second measures
 // only a round trip on the warmed connection, excluding helper and tunnel setup.
 fn exit_rtt(client_config: &Path, fingerprint: &str, binary: &Path) -> io::Result<Duration> {
-    let bytes = runtime::read_client_config(client_config).map_err(|_| invalid())?;
-    let config = runtime::render_exit_probe(&bytes, fingerprint).map_err(|_| invalid())?;
-    let mut file = tempfile::NamedTempFile::new()?;
-    serde_json::to_writer(file.as_file_mut(), &config)?;
-    file.flush()?;
-    let mut command = Command::new(binary);
-    command
-        .arg("-c")
-        .arg(file.path())
-        .args(["tools", "connect", "--outbound", "egress", "192.0.2.254:53053"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    let mut child = command.spawn()?;
-    let mut input = child.stdin.take().unwrap();
-    let mut output = child.stdout.take().unwrap();
-    let (tx, rx) = mpsc::sync_channel(1);
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let result = exchange(&mut input, &mut output).and_then(|_| exchange(&mut input, &mut output));
-            let _ = tx.send(result);
-        });
-        let result = rx
-            .recv_timeout(DEADLINE)
-            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut));
-        let _ = child.kill();
-        let _ = child.wait();
-        result?
-    })
+    via_exit(
+        client_config,
+        fingerprint,
+        binary,
+        "192.0.2.254:53053",
+        DEADLINE,
+        |mut transport, send| {
+            exchange(&mut transport.input, &mut transport.output)?;
+            send.send(ProbeEvent::Warm).map_err(|_| invalid())?;
+            exchange(&mut transport.input, &mut transport.output)
+        },
+    )
 }
 
 #[cfg(test)]
