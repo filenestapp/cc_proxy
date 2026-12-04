@@ -372,7 +372,8 @@ func (a *api) topology(r *apiRequest) (response, error) {
 	ctx := r.Context()
 	var out struct {
 		topologyView
-		Alerts []alertView `json:"alerts"`
+		Alerts []alertView                `json:"alerts"`
+		Routes map[string]*topologyRoutes `json:"routes"`
 	}
 	err := a.store.snapshot(ctx, func(tx pgx.Tx) error {
 		cfg, err := loadSettings(ctx, tx)
@@ -384,6 +385,10 @@ func (a *api) topology(r *apiRequest) (response, error) {
 			return err
 		}
 		out.topologyView, err = a.store.topology(ctx, tx, monitor)
+		if err != nil {
+			return err
+		}
+		out.Routes, err = topologyTransportRoutes(ctx, tx, out.Now)
 		if err != nil {
 			return err
 		}

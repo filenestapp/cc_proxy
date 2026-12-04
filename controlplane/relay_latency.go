@@ -90,13 +90,23 @@ type linkReading struct {
 	MeasuredAt float64  `json:"measured_at"`
 }
 
+const relayLatencyFreshFor = 60
+
+func (sample *linkReading) expire(now float64) float64 {
+	age := math.Max(0, now-sample.MeasuredAt)
+	if age >= relayLatencyFreshFor {
+		sample.State, sample.RTT = "stale", nil
+	}
+	return age
+}
+
 func (a *api) recordRelayLatency(req *apiRequest) (response, error) {
 	var sample linkReading
 	if err := req.decode(&sample, "revision", "state", "measured_at"); err != nil {
 		return response{}, err
 	}
 	now := a.store.now()
-	if sample.Revision < 1 || sample.MeasuredAt < now-60 || sample.MeasuredAt > now+5 {
+	if sample.Revision < 1 || sample.MeasuredAt < now-relayLatencyFreshFor || sample.MeasuredAt > now+5 {
 		return response{}, failure(400, "invalid measurement revision or time")
 	}
 	switch sample.State {
@@ -144,10 +154,7 @@ func (a *api) deviceRelayLatency(req *apiRequest) (response, error) {
 	if err != nil {
 		return response{}, err
 	}
-	age := math.Max(0, a.store.now()-sample.MeasuredAt)
-	if age >= 60 {
-		sample.State, sample.RTT = "stale", nil
-	}
+	age := sample.expire(a.store.now())
 	return ok(object{"line_id": line, "revision": sample.Revision, "state": sample.State,
 		"rtt_ms": sample.RTT, "measured_at": sample.MeasuredAt, "age_ms": int64(age * 1000)}, nil)
 }

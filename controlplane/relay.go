@@ -278,23 +278,31 @@ func (a *api) relayGet(req *apiRequest) (response, error) {
 		return ok(object{"transport": "none"}, nil)
 	}
 	view := relayView(r)
-	var reportedLine, reportedRevision int64
-	var state string
-	var reportedAt float64
-	err = a.store.pool.QueryRow(req.Context(), "SELECT line_id,revision,state,reported_at FROM host_relay_agent WHERE host=$1", name).Scan(&reportedLine, &reportedRevision, &state, &reportedAt)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return response{}, err
-	}
-	if err != nil || !r.Enabled || reportedLine != r.LineID || reportedRevision != r.Revision || reportedAt < a.store.now()-relayReportFreshFor {
-		state = "pending"
-	}
-	managed, state, err := relayInstallationStatus(req.Context(), a.store.pool, r, a.store.now(), state)
+	managed, state, err := relayReadiness(req.Context(), a.store.pool, r, a.store.now())
 	if err != nil {
 		return response{}, err
 	}
 	view["managed"], view["state"] = managed, state
 	return ok(view, nil)
 }
+
+func relayReadiness(ctx context.Context, db database, r relaySettings, now float64) (bool, string, error) {
+	state := "pending"
+	if !r.Enabled {
+		return relayInstallationStatus(ctx, db, r, now, state)
+	}
+	var reported string
+	err := db.QueryRow(ctx, `SELECT state FROM host_relay_agent WHERE host = $1
+		AND line_id = $2 AND revision = $3 AND reported_at >= $4`, r.Host, r.LineID, r.Revision, now-relayReportFreshFor).Scan(&reported)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, "", err
+	}
+	if err == nil {
+		state = reported
+	}
+	return relayInstallationStatus(ctx, db, r, now, state)
+}
+
 func (a *api) relayPut(req *apiRequest) (response, error) {
 	var body relayRequest
 	if err := req.decode(&body); err != nil {
@@ -446,17 +454,7 @@ func (a *api) deviceRelayRoute(req *apiRequest) (response, error) {
 		if err != nil {
 			return err
 		}
-		state := "pending"
-		var reported relayReport
-		var reportedAt float64
-		err = tx.QueryRow(req.Context(), "SELECT line_id,revision,state,detail,registered,reported_at FROM host_relay_agent WHERE host=$1", *host).Scan(&reported.LineID, &reported.Revision, &reported.State, &reported.Detail, &reported.Registered, &reportedAt)
-		if err == nil && reported.LineID == r.LineID && reported.Revision == r.Revision && reportedAt >= a.store.now()-relayReportFreshFor {
-			state = reported.State
-		}
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		_, state, err = relayInstallationStatus(req.Context(), tx, r, a.store.now(), state)
+		_, state, err := relayReadiness(req.Context(), tx, r, a.store.now())
 		if err != nil {
 			return err
 		}
