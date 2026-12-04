@@ -1,3 +1,4 @@
+mod windows;
 
 use rustls::pki_types::ServerName;
 use std::fs;
@@ -215,5 +216,104 @@ fn main() -> io::Result<()> {
         let https = https_rtt(&config, "", binary);
         println!("close-config={closed} HTTPS: {https:?}, wall={:?}", started.elapsed());
     }
+    fixed_vless_probes(binary)?;
     Ok(())
+}
+
+fn remaining(end: Instant) -> io::Result<Duration> {
+    end.checked_duration_since(Instant::now()).filter(|v| !v.is_zero()).ok_or(io::ErrorKind::TimedOut.into())
+}
+
+fn fixed_exchange(
+    binary: &Path,
+    config: serde_json::Value,
+    dest: &str,
+    run: impl FnOnce(std::net::TcpStream) -> io::Result<()>,
+) -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (mut child, stream) = windows::start(binary, config, dest, dir.path(), Instant::now() + Duration::from_secs(8))?;
+    let result = (|| {
+        stream.set_read_timeout(Some(DEADLINE))?;
+        stream.set_write_timeout(Some(DEADLINE))?;
+        run(stream)
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    result
+}
+
+fn fixed_vless_probes(binary: &Path) -> io::Result<()> {
+    use serde_json::json;
+    let uuid = "60790000-0000-4000-8000-000000000001";
+    let fixture = tempfile::tempdir()?;
+    let file = fixture.path().join("exit.json");
+    let log = fixture.path().join("exit.log");
+    fs::write(&file, serde_json::to_vec(&json!({
+        "log":{"level":"info","output":log},
+        "inbounds":[{"type":"vless","tag":"fixture-exit","listen":"127.0.0.1","listen_port":0,"users":[{"uuid":uuid}]}],
+        "outbounds":[{"type":"direct","tag":"direct"}],
+        "dns":{"servers":[{"type":"local","tag":"local"}]},
+        "route":{"final":"direct","default_domain_resolver":"local"}
+    }))?)?;
+    let mut exit = Command::new(binary).arg("-c").arg(file).arg("run").stdin(Stdio::null()).spawn()?;
+    let result = (|| {
+        let end = Instant::now() + Duration::from_secs(8);
+        let port = loop {
+            if let Ok(text) = fs::read_to_string(&log) {
+                if let Some(addr) = text.lines().find_map(|line| line.split_once("inbound/vless[fixture-exit]: tcp server started at ").map(|x|x.1)) {
+                    break addr.parse::<std::net::SocketAddr>().unwrap().port();
+                }
+            }
+            std::thread::sleep(remaining(end)?.min(Duration::from_millis(20)));
+        };
+        let cfg = json!({
+            "log":{"disabled":true},
+            "outbounds":[{"type":"vless","tag":"egress","server":"127.0.0.1","server_port":port,"uuid":uuid}],
+            "dns":{"servers":[{"type":"local","tag":"local"}]},
+            "route":{"final":"egress","default_domain_resolver":"local"}
+        });
+
+        let echo = TcpListener::bind("127.0.0.1:0")?;
+        let addr = echo.local_addr()?.to_string();
+        let server = std::thread::spawn(move || -> io::Result<()> {
+            let (mut socket, _) = echo.accept()?;
+            let mut bytes = [0; 32];
+            socket.set_read_timeout(Some(DEADLINE))?;
+            for _ in 0..2 {
+                socket.read_exact(&mut bytes)?;
+                socket.write_all(&bytes)?;
+            }
+            Ok(())
+        });
+        fixed_exchange(binary, cfg.clone(), &addr, |mut conn| {
+            for stage in ["warm", "timed"] {
+                let start = Instant::now();
+                conn.write_all(&[37;32])?;
+                let mut echo = [0;32];
+                conn.read_exact(&mut echo)?;
+                assert_eq!(echo, [37;32]);
+                println!("fixed VLESS exit probe {stage}: {:?}", start.elapsed());
+            }
+            Ok(())
+        })?;
+        server.join().unwrap()?;
+        fixed_exchange(binary, cfg, "aifree.sg:443", |transport| {
+            let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions().map_err(|_| invalid())?.with_root_certificates(roots).with_no_client_auth();
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            let tls = rustls::ClientConnection::new(Arc::new(config), ServerName::try_from("aifree.sg").unwrap()).map_err(|_| invalid())?;
+            let mut stream = io::BufReader::new(rustls::StreamOwned::new(tls, transport));
+            for stage in ["warm", "timed"] {
+                let start = Instant::now();
+                stream.get_mut().write_all(b"HEAD /robots.txt HTTP/1.1\r\nHost: aifree.sg\r\nUser-Agent: aifree/0.1.0\r\nConnection: keep-alive\r\n\r\n")?;
+                head_response(&mut stream)?;
+                println!("fixed VLESS HTTPS {stage}: {:?}", start.elapsed());
+            }
+            Ok(())
+        })
+    })();
+    let _ = exit.kill();
+    let _ = exit.wait();
+    result
 }
