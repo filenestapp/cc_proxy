@@ -20,6 +20,45 @@ The exit Agent's relay frpc is separate from XTCP. The Unix installer installs
 the pinned frpc binary and an inactive relay service for public-entry and XTCP
 exits. On Windows the installer registers the demand-start CCProxyExitRelayFrpc scheduled task. The Agent starts it only after it writes a relay configuration.
 
+## Install a managed Linux relay
+
+Publish a control plane and Agent install distribution from the same source revision.
+The assigned exit needs a relay-capable Agent and its relay frpc service. An exit
+already using STCP, such as one running the 208 pilot Agent, is ready for this flow.
+
+1. Open the assigned exit in the operator console and select **Install relay Agent**.
+   Enter a name, the relay's public DNS name or IPv4, and its TCP port. Set the
+   region to `HK` for a Hong Kong relay. The default port is `7003`.
+2. Allow inbound TCP on that port in the relay's network and host firewalls.
+   The relay needs outbound HTTPS to the control plane and the frp download.
+   Clients and the assigned exit both connect to the relay's public TCP port.
+3. Run the generated command on a Linux amd64 or arm64 relay with systemd.
+   Paste the installation code at the prompt. The 30-minute code binds the
+   first node that claims it. The command contains the installation ID.
+4. Refresh the exit page to see the Agent come online. An exit without a
+   relay attaches it automatically. For an exit with a configured relay,
+   use **Activate** when ready to switch that exit to the prepared relay.
+
+The installer verifies the Go Agent binary and the pinned frp archive, then
+enables `ccproxy-relay.service`. The Agent creates a local CA and a renewable
+TLS certificate for the relay's public address, starts frps, and registers the
+public CA with the control plane. The exit Agent fetches its STCP mappings on
+its next sync. The relay Agent starts its own measurement visitor and reports
+the backhaul RTT. The line becomes ready for clients after the exit Agent
+confirms its mappings and the relay Agent verifies the first backhaul response.
+
+For non-interactive installation, pass a private `--token-file` to the downloaded
+installer. These commands show the service state and logs on the relay server.
+
+```sh
+systemctl status ccproxy-relay.service
+journalctl -u ccproxy-relay.service -f
+```
+
+The console can revoke one installation. Revocation disables its active line
+and invalidates that node's credential. This release assigns one active relay
+per exit. A prepared line can come online alongside a configured line.
+
 ## Set up one relay ingress
 
 Run frps on a host with a stable DNS name or IPv4 address. Configure a TLS

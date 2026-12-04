@@ -71,6 +71,12 @@ func main() {
 			os.Exit(ipsCommand(os.Args[2:]))
 		case "check-args":
 			os.Exit(checkArgs(os.Args[2:]))
+		case "relay-node":
+			if err := relayNodeCommand(os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(os.Stderr, "relay-node:", err)
+				os.Exit(1)
+			}
+			return
 		}
 	}
 	// The stable launcher (launcher.go) picks the release to run; it returns here to run this binary itself.

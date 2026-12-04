@@ -205,7 +205,7 @@ def certificates(directory):
 
 
 class Lab:
-    def __init__(self, directory, image, nat_image=None):
+    def __init__(self, directory, image, nat_image=None, managed=False):
         self.directory = directory
         self.image = image
         self.prefix = "ccrelay-" + secrets.token_hex(4)
@@ -214,6 +214,7 @@ class Lab:
         self.admin = secrets.token_hex(24)
         self.frp_token = secrets.token_hex(24)
         self.nat_image = nat_image
+        self.managed = managed
         self.owned_images = []
         self.secret_values = [self.admin, self.frp_token]
         self.evidence = {"mode": "nat", "roles": {}, "checks": []}
@@ -816,6 +817,43 @@ class Lab:
             "--credentials", "/observer/credentials.json", "--frpc", "/bin/lab/frpc",
         )
 
+    def install_managed_ingress(self, frps):
+        install_path = "/admin/hosts/exit/relay-installations"
+        setup = self.request(install_path, self.admin,
+                             {"name": "Hong Kong Relay", "region": "HK", "address": "frps", "port": 7003}, "POST")
+        install_id = setup["id"]
+        self.secret_values.append(setup["install_code"])
+        save(self.directory / "relay-setup" / "code", setup["install_code"] + "\n")
+        assert setup["install_code"] not in setup["install"] and "https://cp:8443/install/relay.sh" in setup["install"]
+        self.exec(frps, "install", "-m", "0644", "/tls/ca.pem", "/usr/local/share/ca-certificates/relay-lab.crt")
+        self.exec(frps, "update-ca-certificates")
+        # Exercise the console command with the install code supplied from a private file for automation.
+        command_line = setup["install"].replace(f"--id {install_id};", f"--id {install_id} --token-file /setup/code;")
+        wait_for("systemd control socket on relay server", lambda: self.exec(
+            frps, "systemctl", "show", "-p", "Version", check=False).returncode == 0)
+        self.exec(frps, "sh", "-c", command_line)
+        try:
+            wait_for("managed ingress auto-attaches to the exit", lambda: self.request(
+                "/admin/hosts/exit/relay", self.admin).get("managed"), 45)
+        except RuntimeError:
+            logs = self.exec(frps, "journalctl", "-u", "ccproxy-relay.service", "-n", "15", "--no-pager", check=False)
+            print(logs.stdout.replace(setup["install_code"], "[redacted]"), flush=True)
+            raise
+        pid = self.exec(frps, "systemctl", "show", "-p", "MainPID", "--value", "ccproxy-relay.service").stdout.strip()
+        self.exec(frps, "sh", "-c", command_line)
+        assert pid != "0" and pid == self.exec(
+            frps, "systemctl", "show", "-p", "MainPID", "--value", "ccproxy-relay.service").stdout.strip()
+        self.record("console command installed and enabled a persistent relay Agent", installation_id=install_id)
+        return install_id
+
+    def wait_observer(self, frps, observer, token, revision):
+        if not self.managed:
+            self.run_observer(frps, observer)
+        def fresh():
+            sample = self.request("/v1/relay-latency", token)
+            return sample if sample and sample["revision"] == revision and sample["state"] == "ok" else None
+        return wait_for("authenticated and current relay backhaul sample", fresh, 35)
+
     def run_nat(self):
         """Relay checks with the exit behind a test-owned NAT gateway; inbound forwarding is never opened."""
         d = self.directory
@@ -839,6 +877,8 @@ class Lab:
         )
         db = "postgres://postgres@pg:5432/relay?sslmode=disable"
         common = ["-v", f"{bins}:/bin/lab:ro", "-e", "DATABASE_URL=" + db, "-e", "CP_ADMIN_TOKEN=" + self.admin]
+        if self.managed:
+            common += ["-e", "CP_AGENT_DIST=/bin/lab/agent-dist"]
         cp = self.start(
             "cp", db_net,
             ["/bin/lab/cp", "serve", "--listen", "0.0.0.0", "--port", "8443", "--tls-cert", "/tls/cp.pem",
@@ -847,26 +887,36 @@ class Lab:
         )
         command("docker", "network", "connect", "--alias", "cp", public, cp)
         local_cp = self.start(
-            "local-cp", db_net, ["/bin/lab/cp", "serve", "--listen", "0.0.0.0", "--port", "8080"],
+            "local-cp", db_net, ["/bin/lab/cp", "serve", "--listen", "0.0.0.0", "--port", "8080",
+                                  "--public-url", "https://cp:8443"],
             common + ["-p", "127.0.0.1::8080"],
         )
         port = command("docker", "port", local_cp, "8080/tcp").stdout.strip().rsplit(":", 1)[1]
         self.url = "http://127.0.0.1:" + port
         wait_for("control plane", lambda: self.request("/healthz"))
 
-        frps_conf = d / "frps.toml"
-        save(
-            frps_conf,
-            f'bindPort=7003\nauth.method="token"\nauth.token="{self.frp_token}"\ntransport.tls.force=true\n'
-            'transport.tls.certFile="/tls/frps.pem"\ntransport.tls.keyFile="/tls/frps.key"\n',
-        )
         observer = d / "observer"
         observer.mkdir()
-        frps = self.start(
-            "frps", client_net, ["/bin/lab/frps", "-c", "/frps.toml"],
-            ["-v", f"{bins}:/bin/lab:ro", "-v", f"{tls}:/tls:ro", "-v", f"{frps_conf}:/frps.toml:ro",
-             "-v", f"{ROOT / 'egress/relay/observe.py'}:/observe.py:ro", "-v", f"{observer}:/observer:ro"],
-        )
+        if self.managed:
+            setup_dir = d / "relay-setup"
+            setup_dir.mkdir()
+            frps = self.start("frps", client_net, [], [
+                "--privileged", "--cgroupns=host", "--tmpfs", "/run", "--tmpfs", "/run/lock",
+                "-v", "/sys/fs/cgroup:/sys/fs/cgroup:rw", "-v", f"{tls}:/tls:ro",
+                "-v", f"{setup_dir}:/setup:ro",
+            ], "ccx-systemd")
+        else:
+            frps_conf = d / "frps.toml"
+            save(
+                frps_conf,
+                f'bindPort=7003\nauth.method="token"\nauth.token="{self.frp_token}"\ntransport.tls.force=true\n'
+                'transport.tls.certFile="/tls/frps.pem"\ntransport.tls.keyFile="/tls/frps.key"\n',
+            )
+            frps = self.start(
+                "frps", client_net, ["/bin/lab/frps", "-c", "/frps.toml"],
+                ["-v", f"{bins}:/bin/lab:ro", "-v", f"{tls}:/tls:ro", "-v", f"{frps_conf}:/frps.toml:ro",
+                 "-v", f"{ROOT / 'egress/relay/observe.py'}:/observe.py:ro", "-v", f"{observer}:/observer:ro"],
+            )
         command("docker", "network", "connect", "--alias", "frps", public, frps)
         destination = self.start(
             "destination", public, ["python3", "-u", "/destination.py"],
@@ -936,7 +986,6 @@ class Lab:
         # Roles are recorded; now route the exit through the gateway and wait for its outbound paths.
         self.exec(exit_node, "ip", "route", "replace", "default", "via", addresses["nat_home"])
         wait_for("exit outbound path to the control plane", lambda: self.tcp_reachable(exit_node, "cp", 8443), 20)
-        wait_for("exit outbound path to the relay", lambda: self.tcp_reachable(exit_node, "frps", 7003), 20)
 
         host = self.request(
             "/admin/hosts", self.admin,
@@ -954,15 +1003,20 @@ class Lab:
         self.request("/admin/hosts/exit/ips", self.admin, {"ips": [exit_home]})
         self.request("/admin/users", self.admin, {"name": "fixture", "password": "fixture-only-password"})
         self.request("/admin/users/fixture/assign", self.admin, {"ip": exit_home, "port": USER_PORT})
-        line = self.request(
-            "/admin/hosts/exit/relay", self.admin,
-            {
-                "name": "Lab relay", "server_addr": "frps", "server_port": 7003, "tls_server_name": "frps",
-                "ca_pem": (tls / "ca.pem").read_text(), "auth_token": self.frp_token,
-            },
-            "PUT",
-        )
-        assert "auth_token" not in line
+        if self.managed:
+            install_id = self.install_managed_ingress(frps)
+        else:
+            line = self.request(
+                "/admin/hosts/exit/relay", self.admin,
+                {
+                    "name": "Lab relay", "server_addr": "frps", "server_port": 7003, "tls_server_name": "frps",
+                    "ca_pem": (tls / "ca.pem").read_text(), "auth_token": self.frp_token,
+                },
+                "PUT",
+            )
+            assert "auth_token" not in line
+
+        wait_for("exit outbound path to the relay", lambda: self.tcp_reachable(exit_node, "frps", 7003), 20)
 
         def login(user, password, device):
             value = self.request(
@@ -1114,8 +1168,7 @@ class Lab:
         wait_for("relayed application request", lambda: observe("relay"), 35)
         self.record("relayed request egress is the NAT IPv4", **observe("relay"), payload=payload("relay-payload"))
         self.exec(client, "python3", "/dns_probe.py", cfg)
-        self.run_observer(frps, observer)
-        sample = self.request("/v1/relay-latency", token)
+        sample = self.wait_observer(frps, observer, token, summary["revision"])
         assert sample["line_id"] == summary["id"] and sample["revision"] == summary["revision"]
         assert sample["state"] == "ok" and 0 < sample["rtt_ms"] <= 5000
         self.record("observer HMAC sample for the current line revision", line_id=sample["line_id"],
@@ -1140,15 +1193,19 @@ class Lab:
 
         # Revision: a line change is re-applied by the Agent and carried through device discovery and the observer.
         old_revision = view["revision"]
-        changed = self.request("/admin/hosts/exit/relay", self.admin, {"name": "Lab relay revised"}, "PUT")
-        assert changed["revision"] == old_revision + 1, changed
+        if self.managed:
+            self.request("/admin/hosts/exit/relay", self.admin, method="DELETE")
+            wait_for("exit removes the disabled managed configuration", lambda: not (exit_state / "relay.toml").exists())
+            changed = self.request("/admin/hosts/exit/relay", self.admin, {"enabled": True}, "PUT")
+        else:
+            changed = self.request("/admin/hosts/exit/relay", self.admin, {"name": "Lab relay revised"}, "PUT")
+        assert changed["revision"] > old_revision, changed
         wait_ready("Agent confirmation of the new revision", changed["revision"])
         choose("relay")
         summary = self.request("/v1/relay-route?view=summary", token)
-        assert summary["revision"] == changed["revision"] and summary["name"] == "Lab relay revised", summary
+        assert summary["revision"] == changed["revision"] and summary["name"] == changed["name"], summary
         result = wait_for("relayed request at the new revision", lambda: observe("relay-revised"), 45)
-        self.run_observer(frps, observer)
-        sample = self.request("/v1/relay-latency", token)
+        sample = self.wait_observer(frps, observer, token, changed["revision"])
         assert sample["revision"] == changed["revision"] and sample["state"] == "ok", sample
         self.record("revision change re-applied end to end", old_revision=old_revision,
                     revision=changed["revision"], observer_revision=sample["revision"], **result)
@@ -1287,6 +1344,11 @@ class Lab:
         self.record("disabled line: relay frpc stopped, configuration removed, heartbeat still accepted",
                     relay_enabled=False, discovery="no relay route", relay_config_removed=True)
 
+        if self.managed:
+            self.request("/admin/hosts/exit/relay-installations/" + str(install_id), self.admin, method="DELETE")
+            wait_for("revoked Agent stops the public relay listener",
+                     lambda: not self.tcp_reachable(client, "frps", 7003), 45)
+            self.record("revoking the installation stops its relay service", installation_id=install_id)
         final = self.nat_counters()
         assert final["INBOUND_NEW"][0] == 0, "a connection was forwarded into the home network"
         self.record("no inbound connection reached the home network during the run", nat_counters=final)
@@ -1313,6 +1375,7 @@ def main():
         help="add 80 ms netem to each relay hop and verify measured link separation",
     )
     parser.add_argument("--nat", action="store_true", help="run the NATed-exit relay acceptance instead")
+    parser.add_argument("--managed", action="store_true", help="with --nat: use the one-command Linux relay installer")
     parser.add_argument("--nat-image", help="with --nat: image with iptables for the gateway (default: build a "
                         "test-owned image from --image and remove it afterwards)")
     parser.add_argument("--evidence", type=Path, help="with --nat: write sanitized evidence JSON")
@@ -1323,8 +1386,8 @@ def main():
         parser.error("pass both native binaries together")
     if args.nat and (args.native_frpc or args.delay_check):
         parser.error("the timing options run on the default public baseline, not with --nat")
-    if not args.nat and (args.nat_image or args.evidence):
-        parser.error("--nat-image and --evidence require --nat")
+    if not args.nat and (args.nat_image or args.evidence or args.managed):
+        parser.error("--nat-image, --evidence and --managed require --nat")
     arch = command("docker", "info", "--format", "{{.Architecture}}").stdout.strip()
     arch = {"aarch64": "arm64", "arm64": "arm64", "amd64": "amd64", "x86_64": "amd64"}[arch]
     with tempfile.TemporaryDirectory(prefix="ccrelay-", dir="/tmp") as tmp:
@@ -1338,7 +1401,12 @@ def main():
         env = {**os.environ, "CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": arch}
         for name, module in (("cp", "controlplane"), ("agent", "egress/agent")):
             command("go", "build", "-o", str(bins / name), ".", cwd=ROOT / module, env=env)
-        lab = Lab(directory, args.image, args.nat_image)
+        if args.managed:
+            source = directory / "agent-build"
+            shutil.copytree(ROOT / "egress/agent", source, ignore=shutil.ignore_patterns("dist"))
+            command("sh", "build.sh", "relay-lab", cwd=source)
+            (source / "dist").rename(bins / "agent-dist")
+        lab = Lab(directory, args.image, args.nat_image, args.managed)
         outcome = "failed"
         try:
             if args.nat:

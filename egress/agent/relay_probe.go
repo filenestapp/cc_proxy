@@ -46,8 +46,12 @@ func (p *relayProbe) Set(lineID, revision int64, secret string) {
 func (p *relayProbe) response(nonce string) string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
-	payload := fmt.Sprintf("ccproxy-relay %d %d %s", p.lineID, p.revision, nonce)
-	mac := hmac.New(sha256.New, []byte(p.secret))
+	return relayProbeResponse(p.lineID, p.revision, p.secret, nonce)
+}
+
+func relayProbeResponse(lineID, revision int64, secret, nonce string) string {
+	payload := fmt.Sprintf("ccproxy-relay %d %d %s", lineID, revision, nonce)
+	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte(payload))
 	return payload + " " + hex.EncodeToString(mac.Sum(nil)) + "\n"
 }
