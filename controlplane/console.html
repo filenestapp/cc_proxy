@@ -1189,6 +1189,29 @@
     route();
   }
 
+  async function editRelay(name, relay) {
+    const on = relay.transport === "relay";
+    const fields = [
+      { name: "name", label: tr("Relay name"), value: relay.name || name + " relay", required: true, placeholder: "Singapore relay" },
+      { name: "region", label: tr("Region (optional)"), value: relay.region || "", placeholder: "Singapore" },
+      { name: "server_addr", label: tr("Relay address"), value: relay.server_addr || "", required: true, placeholder: "relay.example.com" },
+      { name: "server_port", label: tr("Relay port"), type: "number", value: relay.server_port || 7003, required: true },
+      { name: "tls_server_name", label: tr("Relay TLS server name"), value: relay.tls_server_name || "", placeholder: tr("Defaults to the relay address") },
+      { name: "ca_pem", label: on ? tr("CA certificate (PEM; leave empty to keep)") : tr("CA certificate (PEM)"), type: "textarea", value: "", required: !on, placeholder: "-----BEGIN CERTIFICATE-----" },
+      { name: "auth_token", label: on ? tr("Relay token (leave empty to keep)") : tr("Relay token"), type: "password", value: "", required: !on },
+      { name: "proxy_name", label: tr("Relay proxy name"), value: relay.proxy_name || "ccproxy-" + name + "-relay", required: true },
+    ];
+    const r = await form(tr(on ? "Edit relay for {host}" : "Configure relay for {host}", { host: name }), fields, (v) => {
+      const b = { name: v.name, region: v.region, server_addr: v.server_addr, server_port: Number(v.server_port), proxy_name: v.proxy_name };
+      if (v.tls_server_name) b.tls_server_name = v.tls_server_name;
+      for (const k of ["ca_pem", "auth_token"]) if (v[k]) b[k] = v[k];
+      return api("PUT", "/admin/hosts/" + enc(name) + "/relay", b);
+    }, tr("Save"));
+    if (!r) return;
+    toast(tr("Saved. The exit agent applies it on its next sync."));
+    route();
+  }
+
   // Per-port readiness from the agent's XTCP sync: ready only when frpc registered the proxy and sing-box listens.
   const XTCP_STATUS = {
     ready: ["Ready", "ok"],
@@ -1240,8 +1263,9 @@
   }
   async function hostDetail(name, token) {
     setTitle(name);
-    const [hosts, ips, topo, users, xtcp] = await Promise.all([api("GET", "/admin/hosts"), api("GET", "/admin/ips?host=" + enc(name)), api("GET", "/admin/topology"), api("GET", "/admin/users"),
-      api("GET", "/admin/hosts/" + enc(name) + "/xtcp").catch(() => ({ transport: "public" }))]);
+    const [hosts, ips, topo, users, xtcp, relay] = await Promise.all([api("GET", "/admin/hosts"), api("GET", "/admin/ips?host=" + enc(name)), api("GET", "/admin/topology"), api("GET", "/admin/users"),
+      api("GET", "/admin/hosts/" + enc(name) + "/xtcp").catch(() => ({ transport: "public" })),
+      api("GET", "/admin/hosts/" + enc(name) + "/relay").catch(() => ({ transport: "none" }))]);
     if (!current(token)) return;
     const h = hosts.find((x) => x.name === name);
     if (!h) { $("#view").innerHTML = `<div class="empty">${trHTML("Host not found.")} <a href="#/hosts">${trHTML("Back to list")}</a></div>`; return; }
@@ -1289,6 +1313,19 @@
           <dt>${trHTML("Credentials")}</dt><dd>${xtcp.has_auth_token ? tr("frps token set") : tr("no frps token")}, ${xtcp.has_secret_key ? tr("secret key set") : tr("no secret key")} ${trHTML("(never shown again)")}</dd>
         </dl><p class="small muted">${trHTML(xtcp.sync?.agent_capable ? "The exit Agent applies XTCP changes on its next sync." : "The install command sets up frpc too. Run it again on the host after a change here.")}</p>`
           : `<p class="muted">${trHTML("Public entry: clients connect to the public address above. Configure XTCP for a host behind NAT; the install command then also installs frpc.")}</p>`}</div></section>
+      <section class="section" id="relay"><h2>${trHTML("Relay route")}<span class="spacer"></span>
+          <button id="relay-edit" type="button">${relay.transport === "relay" ? tr("Edit relay") : tr("Configure relay")}</button>
+          ${relay.transport === "relay" && !relay.enabled ? `<button id="relay-on" type="button">${trHTML("Enable relay")}</button>` : ""}
+          ${relay.transport === "relay" && relay.enabled ? `<button class="danger" id="relay-off" type="button">${trHTML("Disable relay")}</button>` : ""}</h2>
+        <div class="card">${relay.transport === "relay" ? `<dl class="kv">
+          <dt>${trHTML("Name")}</dt><dd>${esc(relay.name)}</dd>
+          <dt>${trHTML("Region")}</dt><dd>${esc(relay.region || "—")}</dd>
+          <dt>${trHTML("Relay ingress")}</dt><dd class="mono">${esc(endpoint(relay.server_addr, relay.server_port))}</dd>
+          <dt>${trHTML("TLS server name")}</dt><dd class="mono">${esc(relay.tls_server_name)}</dd>
+          <dt>${trHTML("State")}</dt><dd>${relay.enabled ? tr(({ ready: "Ready", pending: "Pending", failed: "Failed" })[relay.state] || "Pending") : tr("Disabled")}</dd>
+          <dt>${trHTML("Credentials")}</dt><dd>${relay.has_auth_token ? tr("Relay token set") : tr("No relay token")} ${trHTML("(never shown again)")}</dd>
+        </dl><p class="small muted">${trHTML("Relay traffic uses a separately authenticated STCP path to this exit. The Agent confirms registration before desktop clients can show it as ready.")}</p>`
+          : `<p class="muted">${trHTML("No relay route is configured for this exit.")}</p>`}</div></section>
       <section class="section"><h2>${trHTML("Entry probes")}</h2><div class="card">${entryProbes(node?.entry, topo.now)}</div></section>
       <section class="section"><h2>${trHTML("Egress IPs ({count})", { count: ips.length })}<span class="spacer"></span><button class="primary" id="add-ips" type="button">${trHTML("Add IPs")}</button></h2>
         ${ipTable(ips, probes, topo.now, false)}</section>
@@ -1307,6 +1344,14 @@
     $("#install").onclick = () => showInstall(name, xtcp);
     $$("[data-visitor]").forEach((b) => b.onclick = () => showVisitor(b.dataset.visitor));
     $("#xtcp-edit").onclick = () => editXtcp(name, h, xtcp);
+    $("#relay-edit").onclick = () => editRelay(name, relay);
+    if ($("#relay-on")) $("#relay-on").onclick = async () => {
+      if (await act(() => api("PUT", "/admin/hosts/" + enc(name) + "/relay", {enabled: true}), tr("Saved. The exit agent applies it on its next sync."))) route();
+    };
+    if ($("#relay-off")) $("#relay-off").onclick = async () => {
+      if (!(await confirmBox(tr("Disable relay for {host}", { host: name }), trHTML("Connected relay clients need to choose a route again."), tr("Disable relay")))) return;
+      if (await act(() => api("DELETE", "/admin/hosts/" + enc(name) + "/relay"), tr("Saved. The Agent stops the relay mapping on its next sync."))) route();
+    };
     if ($("#xtcp-off")) $("#xtcp-off").onclick = async () => {
       if (!(await confirmBox(tr("Use the public entry for {host}", { host: name }), trHTML("frps credentials for this host are deleted. Run the install command again on the host: it stops and removes frpc."), tr("Use public entry")))) return;
       if (await act(() => api("DELETE", "/admin/hosts/" + enc(name) + "/xtcp"), tr("Saved. Run the install command again on the host."))) route();

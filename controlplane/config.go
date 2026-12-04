@@ -95,9 +95,10 @@ type boundUser struct {
 }
 
 type credential struct {
-	User string
-	Name string
-	UUID string
+	RouteLatency bool `db:"route_latency"`
+	User         string
+	Name         string
+	UUID         string
 }
 
 func serverConfig(ctx context.Context, db database, h host) (renderedConfig, error) {
@@ -105,7 +106,7 @@ func serverConfig(ctx context.Context, db database, h host) (renderedConfig, err
 	if err != nil {
 		return renderedConfig{}, err
 	}
-	devices, err := rowsOf[credential](ctx, db, `SELECT d.user_name AS "user", d.name, d.uuid::text AS uuid
+	devices, err := rowsOf[credential](ctx, db, `SELECT d.user_name AS "user", d.name, d.uuid::text AS uuid, d.route_latency
 		FROM devices d JOIN users u ON d.user_name = u.name WHERE u.host = $1 AND d.revoked_at IS NULL ORDER BY d.name`, h.Name)
 	if err != nil {
 		return renderedConfig{}, err
@@ -114,8 +115,10 @@ func serverConfig(ctx context.Context, db database, h host) (renderedConfig, err
 }
 
 func buildServerConfig(h host, users []boundUser, devices []credential) configObject {
+	enableLatency := false
 	byUser := make(map[string][]configObject)
 	for _, d := range devices {
+		enableLatency = enableLatency || d.RouteLatency
 		byUser[d.User] = append(byUser[d.User], configObject{
 			{"name", d.User + "/" + d.Name}, {"uuid", d.UUID}, {"flow", vlessFlow},
 		})
@@ -130,6 +133,22 @@ func buildServerConfig(h host, users []boundUser, devices []credential) configOb
 		{{"action", "sniff"}},
 		{{"action", "resolve"}, {"strategy", "ipv4_only"}},
 		{{"ip_cidr", []string{"::/0"}}, {"action", "reject"}},
+	}
+	dns := configObject{{"servers", []configObject{{{"type", "local"}, {"tag", "local"}}}}, {"strategy", "ipv4_only"}}
+	if enableLatency {
+		rules = append([]configObject{
+			// Only authenticated VLESS traffic can enter these inbounds. The reserved
+			// destination terminates the measurement at this exit, even behind NAT.
+			{{"ip_cidr", "192.0.2.254/32"}, {"port", 53053}, {"network", "tcp"}, {"action", "sniff"}, {"sniffer", []string{"dns"}}},
+			{{"ip_cidr", "192.0.2.254/32"}, {"port", 53053}, {"network", "tcp"}, {"protocol", "dns"}, {"action", "hijack-dns"}},
+			{{"ip_cidr", "192.0.2.254/32"}, {"port", 53053}, {"action", "reject"}},
+		}, rules...)
+		// A hijacked stream has an empty destination (port zero). Refuse every
+		// other question on that stream before the system resolver can see it.
+		dns = append(dns, configField{"rules", []configObject{
+			{{"protocol", "dns"}, {"network", "tcp"}, {"port", []int{0}}, {"domain", "rtt.aifree.invalid"}, {"query_type", "A"}, {"action", "predefined"}, {"answer", "rtt.aifree.invalid. 0 IN A 192.0.2.42"}},
+			{{"protocol", "dns"}, {"network", "tcp"}, {"port", []int{0}}, {"action", "predefined"}, {"rcode", "REFUSED"}},
+		}})
 	}
 	if h.BlockPrivate {
 		rules = append(rules, configObject{{"ip_is_private", true}, {"action", "reject"}})
@@ -154,7 +173,7 @@ func buildServerConfig(h host, users []boundUser, devices []credential) configOb
 	outbounds = append(outbounds, configObject{{"type", "block"}, {"tag", "deny"}})
 	return configObject{
 		{"log", configObject{{"level", "info"}, {"timestamp", true}}},
-		{"dns", configObject{{"servers", []configObject{{{"type", "local"}, {"tag", "local"}}}}, {"strategy", "ipv4_only"}}},
+		{"dns", dns},
 		{"inbounds", inbounds}, {"outbounds", outbounds},
 		{"route", configObject{{"rules", rules}, {"final", "deny"},
 			{"default_domain_resolver", configObject{{"server", "local"}, {"strategy", "ipv4_only"}}}}},

@@ -1,0 +1,51 @@
+.route-choice { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:13px 0 9px; }
+#route-retry { margin-inline-start:auto; min-height:28px; padding:3px 8px; color:var(--accent); font-size:12px; }
+.route-choice label { color:var(--muted); font-size:12px; }
+.route-choice select { min-width:85px; max-width:70%; min-height:31px; padding:3px 6px; border-radius:6px; border:1px solid var(--line); background:var(--panel); color:var(--ink); font:inherit; font-size:12px; }
+.topology { --water:#eff6f7; --grid:#ccdcdf; --start:#2072a9; --end:#087b67; --land-opacity:.31;
+  border:1px solid var(--line); border-radius:12px; overflow:hidden; background:var(--panel); }
+:root[data-theme="dark"] .topology { --water:#101c25; --grid:#283b46; --start:#6ab8f0; --end:#63e0bf; --land-opacity:.27; }
+.topology-header, .route-readings { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:9px 12px; }
+.topology-header { border-bottom:1px solid var(--line); }
+.topology-header h2, #route-test { display:inline-flex; align-items:center; gap:5px; }
+.topology-header h2 { margin-inline-end:auto; font-size:13px; }
+.topology-header h2 svg { flex:none; color:var(--end); }
+#route-test { white-space:nowrap; font-size:11px; min-height:27px; padding:3px 7px; color:var(--ink); border-radius:6px; }
+#route-test:not(:disabled):hover { border-color:var(--accent); color:var(--accent); }
+.route-mode { white-space:nowrap; padding:2px 6px; border:1px solid var(--line); border-radius:12px; color:var(--muted); font-size:10px; font-weight:650; }
+.route-mode[data-active="true"] { color:var(--end); border-color:color-mix(in srgb,var(--end) 52%,transparent); }
+.route-map-frame { position:relative; background-color:var(--water); background-image:radial-gradient(var(--grid) 1px,transparent 1.1px); background-size:14px 14px; border-bottom:1px solid var(--line); }
+.route-map { width:100%; height:auto; display:block; }
+.route-map-note { position:absolute; inset:5px auto auto 9px; color:var(--muted); font-size:10px; line-height:1.3; pointer-events:none; }
+.route-land { opacity:var(--land-opacity); }
+.map-edge { fill:none; stroke:var(--start); stroke-width:2.4; stroke-linecap:round; }
+.map-edge.edge-1 { stroke:var(--end); }
+[data-active="false"] .map-edge { stroke:var(--muted); stroke-dasharray:4 5; }
+.map-pin { color:var(--end); }
+.map-pin.pin-local { color:var(--start); }
+.pin-halo { fill:currentColor; opacity:.2; }
+.pin-core { fill:currentColor; stroke:var(--panel); stroke-width:1.6px; }
+.pin-shared { fill:var(--end); }
+.area-label { fill:var(--ink); font-size:13px; font-weight:650; paint-order:stroke; stroke:var(--water); stroke-width:3.3px; stroke-linejoin:round; }
+.area-roles { fill:var(--muted); font-size:10px; font-weight:550; }
+.map-time { fill:var(--ink); font:11px var(--mono); }
+.map-time-bg { fill:var(--panel); stroke:var(--line); stroke-width:.8; }
+.route-stops { list-style:none; margin:0; padding:4px 12px; }
+.route-node { position:relative; display:grid; grid-template-columns:8px minmax(0,1fr) auto; gap:9px; align-items:center; min-height:36px; padding:5px 0; line-height:1.3; }
+.route-node::before { content:""; width:7px; height:7px; border-radius:50%; background:var(--end); z-index:1; }
+.local-node::before { background:var(--start); }
+.route-node:not(.exit-node)::after { content:""; position:absolute; left:3px; top:calc(50% + 5px); bottom:calc(-50% + 5px); width:1px; background:var(--line); }
+.node-copy { display:grid; gap:1px; }
+.node-role { color:var(--muted); font-size:10px; }
+.node-name { overflow-wrap:anywhere; color:var(--ink); font-size:12px; font-weight:625; }
+.edge-time, .exit-node output { max-width:117px; overflow-wrap:anywhere; color:var(--muted); font:11px/1.35 var(--mono); }
+.edge-time[data-state="ok"], .exit-node output[data-verified="true"] { color:var(--end); }
+[data-path="direct"] .middle-node { display:none; }
+.route-readings { border-top:1px solid var(--line); font-size:11px; color:var(--muted); flex-wrap:wrap; }
+#route-total { font:600 12px/1.3 var(--mono); color:var(--ink); }
+#route-tested { font-variant-numeric:tabular-nums; }
+@media (max-width:359px) {
+  .topology-header { flex-wrap:wrap; gap:4px; padding-inline:8px; }
+  .topology-header h2 { font-size:12px; gap:3px; }
+  .route-node { gap:7px; }
+}

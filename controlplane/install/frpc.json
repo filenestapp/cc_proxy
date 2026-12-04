@@ -1,5 +1,5 @@
 {
-  "_comment": "Official frp release whose frpc the exit-node installer downloads for hosts on the XTCP transport. Digests are the SHA-256 values GitHub publishes for each release asset, checked against the release's frp_sha256_checksums.txt.",
+  "_comment": "Official frp release whose frpc the exit-node installer downloads for direct XTCP and relayed STCP mappings. Digests are the SHA-256 values GitHub publishes for each release asset, checked against the release's frp_sha256_checksums.txt.",
   "version": "0.72.0",
   "url": "https://github.com/fatedier/frp/releases/download/v{version}/{asset}",
   "assets": {

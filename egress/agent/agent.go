@@ -57,6 +57,11 @@ type Options struct {
 	// XTCP sync (xtcp.go): off unless FrpcConfig is set. All of these come from the local installation.
 	FrpcBin, FrpcConfig, FrpcCA, FrpcLog, FrpcAdmin, FrpcRestartCmd string
 	FrpcConfirmTimeout                                              float64
+	// Relay sync uses a separate frpc process so an enabled relay never replaces an
+	// XTCP service. These paths and commands are supplied by the local installer.
+	RelayFrpcBin, RelayFrpcConfig, RelayFrpcCA, RelayFrpcLog string
+	RelayFrpcAdmin, RelayFrpcRestartCmd, RelayFrpcStopCmd    string
+	RelayFrpcConfirmTimeout                                  float64
 	// Managed updates (update.go).
 	Update                              string
 	UpdateInterval, UpdateHealthTimeout float64
@@ -111,7 +116,8 @@ type Agent struct {
 	usage     *usageCollector // nil with --once or when usage collection could not be set up
 	stopUsage context.CancelFunc
 
-	xtcp *xtcpSync // nil unless --frpc-config is set
+	xtcp  *xtcpSync  // nil unless --frpc-config is set
+	relay *relaySync // nil unless --relay-frpc-config is set
 
 	update   *updater     // nil in tests that do not set one up
 	download *http.Client // control-plane downloads (agent updates): like cp, with a longer timeout
@@ -179,6 +185,11 @@ func NewAgent(opt Options, token string, logf func(string, ...any), output io.Wr
 	a.download = &http.Client{Timeout: 10 * time.Minute, Transport: a.cp.Transport, CheckRedirect: a.cp.CheckRedirect}
 	if opt.FrpcConfig != "" {
 		if a.xtcp, err = newXTCPSync(a); err != nil {
+			return nil, err
+		}
+	}
+	if opt.RelayFrpcConfig != "" {
+		if a.relay, err = newRelaySync(a); err != nil {
 			return nil, err
 		}
 	}
@@ -446,6 +457,11 @@ func (a *Agent) report() error {
 	if a.xtcp != nil {
 		if x := a.xtcp.report(); x != nil {
 			report["xtcp"] = x
+		}
+	}
+	if a.relay != nil {
+		if r := a.relay.report(); r != nil {
+			report["relay"] = r
 		}
 	}
 	if a.ips != nil && strings.TrimSpace(*a.ips) == "" {
@@ -1018,6 +1034,11 @@ func (a *Agent) Cycle() error {
 			a.logf("xtcp sync failed: %v", err)
 		}
 	}
+	if a.relay != nil {
+		if err := a.relay.Sync(); err != nil {
+			a.logf("relay sync failed: %v", err)
+		}
+	}
 	err := a.report()
 	if err != nil {
 		a.logf("report failed: %v", err)
@@ -1059,6 +1080,11 @@ func (a *Agent) Loop() error {
 			return fmt.Errorf("xtcp state: %w", err)
 		}
 	}
+	if a.relay != nil {
+		if err := a.relay.load(); err != nil {
+			return fmt.Errorf("relay state: %w", err)
+		}
+	}
 	a.adoptConfirmed()
 	a.startUsage()
 	for {
@@ -1092,6 +1118,9 @@ func (a *Agent) startUsage() {
 
 // Close stops a --run child (tests; the service keeps it until the agent exits).
 func (a *Agent) Close() {
+	if a.relay != nil && a.relay.probe != nil {
+		a.relay.probe.Close()
+	}
 	if a.stopUsage != nil {
 		a.stopUsage()
 		a.usage.Wait() // the final usage report and state write finish before the caller moves on

@@ -1,0 +1,144 @@
+package main
+
+import (
+	"errors"
+	"math"
+	"strconv"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const relayLatencyTableSQL = `CREATE TABLE IF NOT EXISTS relay_latency (
+	line_id bigint PRIMARY KEY REFERENCES host_relay(line_id) ON DELETE CASCADE,
+	revision bigint NOT NULL,
+	state text NOT NULL,
+	rtt_ms double precision,
+	measured_at double precision NOT NULL
+)`
+
+func (a *api) relayLatencyRoutes() {
+	a.bind("POST /v1/route-latency/enable", "device", "", a.enableExitLatency)
+	a.bind("GET /admin/hosts/{name}/relay/observer", "admin", "", a.provisionRelayObserver)
+	a.bind("GET /relay-observer/{id}/config", "relay-observer", "", a.relayObserverConfig)
+	a.bind("POST /relay-observer/{id}/latency", "relay-observer", "", a.recordRelayLatency)
+	a.bind("GET /v1/relay-latency", "device", "", a.deviceRelayLatency)
+}
+
+// Legacy Agents retain their byte-identical configuration until a desktop using the
+// exit advertises support. A capability follows its device when an assignment moves.
+func (a *api) enableExitLatency(req *apiRequest) (response, error) {
+	err := a.store.write(req.Context(), func(tx pgx.Tx) error {
+		tag, err := tx.Exec(req.Context(), "UPDATE devices SET route_latency=true WHERE token_hash=$1 AND revoked_at IS NULL AND NOT route_latency", req.Device.TokenHash)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		return bumpVersion(req.Context(), tx)
+	})
+	return noContent, err
+}
+
+func observerToken(r relaySettings) string {
+	return userSecretKey(r.MappingSecret, "relay-observer-report", strconv.FormatInt(r.LineID, 10))
+}
+
+func (a *api) authorizeRelayObserver(req *apiRequest) error {
+	id, err := strconv.ParseInt(req.PathValue("id"), 10, 64)
+	if err != nil || id < 1 || req.Token == "" {
+		return failure(401, "unauthorized")
+	}
+	var r relaySettings
+	err = a.store.pool.QueryRow(req.Context(), "SELECT host,line_id,mapping_secret FROM host_relay WHERE line_id=$1", id).
+		Scan(&r.Host, &r.LineID, &r.MappingSecret)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !equalSecret(req.Token, observerToken(r))) {
+		return failure(401, "unauthorized")
+	}
+	req.Agent = r.Host
+	return err
+}
+
+func (a *api) provisionRelayObserver(req *apiRequest) (response, error) {
+	r, found, err := getRelay(req.Context(), a.store.pool, req.PathValue("name"))
+	if err != nil {
+		return response{}, err
+	}
+	if !found {
+		return response{}, failure(404, "relay line not found")
+	}
+	return ok(object{"line_id": r.LineID, "observer_token": observerToken(r)}, nil)
+}
+
+func (a *api) relayObserverConfig(req *apiRequest) (response, error) {
+	r, found, err := getRelay(req.Context(), a.store.pool, req.Agent)
+	if err != nil || !found || !r.Enabled || strconv.FormatInt(r.LineID, 10) != req.PathValue("id") {
+		return noContent, err
+	}
+	proxy := r.ProxyName + "-probe"
+	return ok(object{"line_id": r.LineID, "revision": r.Revision,
+		"server_addr": r.ServerAddr, "server_port": r.ServerPort, "tls_server_name": r.TLSServerName,
+		"ca_pem": r.CAPEM, "auth_token": r.AuthToken, "probe_proxy_name": proxy,
+		"probe_secret_key": userSecretKey(r.MappingSecret, proxy, "relay-probe")}, nil)
+}
+
+type linkReading struct {
+	Revision   int64    `json:"revision"`
+	State      string   `json:"state"`
+	RTT        *float64 `json:"rtt_ms"`
+	MeasuredAt float64  `json:"measured_at"`
+}
+
+func (a *api) recordRelayLatency(req *apiRequest) (response, error) {
+	var sample linkReading
+	if err := req.decode(&sample, "revision", "state", "measured_at"); err != nil {
+		return response{}, err
+	}
+	now := a.store.now()
+	if sample.Revision < 1 || sample.MeasuredAt < now-60 || sample.MeasuredAt > now+5 {
+		return response{}, failure(400, "invalid measurement revision or time")
+	}
+	switch sample.State {
+	case "ok":
+		if sample.RTT == nil || math.IsNaN(*sample.RTT) || *sample.RTT <= 0 || *sample.RTT > 5000 {
+			return response{}, failure(400, "invalid round-trip time")
+		}
+	case "timeout", "unavailable":
+		if sample.RTT != nil {
+			return response{}, failure(400, "missing measurements must have a null round-trip time")
+		}
+	default:
+		return response{}, failure(400, "unknown measurement state")
+	}
+	tag, err := a.store.pool.Exec(req.Context(), `INSERT INTO relay_latency(line_id,revision,state,rtt_ms,measured_at)
+		SELECT line_id,revision,$3,$4,$5 FROM host_relay WHERE host=$1 AND revision=$2 AND enabled AND line_id::text=$6
+		ON CONFLICT(line_id) DO UPDATE SET revision=excluded.revision,state=excluded.state,rtt_ms=excluded.rtt_ms,measured_at=excluded.measured_at
+		WHERE relay_latency.revision < excluded.revision OR (relay_latency.revision=excluded.revision AND relay_latency.measured_at <= excluded.measured_at)`,
+		req.Agent, sample.Revision, sample.State, sample.RTT, sample.MeasuredAt, req.PathValue("id"))
+	if err != nil {
+		return response{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return response{}, failure(409, "line revision or measurement was superseded")
+	}
+	return noContent, nil
+}
+
+func (a *api) deviceRelayLatency(req *apiRequest) (response, error) {
+	var line int64
+	var sample linkReading
+	err := a.store.pool.QueryRow(req.Context(), `SELECT r.line_id,r.revision,l.state,l.rtt_ms,l.measured_at
+		FROM devices d JOIN users u ON u.name=d.user_name JOIN host_relay r ON r.host=u.host
+		JOIN relay_latency l ON l.line_id=r.line_id AND l.revision=r.revision
+		WHERE d.token_hash=$1 AND d.revoked_at IS NULL AND r.enabled`, req.Device.TokenHash).
+		Scan(&line, &sample.Revision, &sample.State, &sample.RTT, &sample.MeasuredAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return noContent, nil
+	}
+	if err != nil {
+		return response{}, err
+	}
+	age := math.Max(0, a.store.now()-sample.MeasuredAt)
+	if age >= 60 {
+		sample.State, sample.RTT = "stale", nil
+	}
+	return ok(object{"line_id": line, "revision": sample.Revision, "state": sample.State,
+		"rtt_ms": sample.RTT, "measured_at": sample.MeasuredAt, "age_ms": int64(age * 1000)}, nil)
+}

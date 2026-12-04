@@ -154,6 +154,27 @@ func TestDesktopBuildReadsTheSharedSidecarPins(t *testing.T) {
 	}
 }
 
+func TestUnixInstallerPreparesRelayServiceForEveryExit(t *testing.T) {
+	script, err := os.ReadFile(filepath.Join("install", "exit.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"MAC_RELAY_FRPC=com.ccproxy.exit.relay-frpc",
+		"RELAY_FRPC_CONF=$ETC/relay-frpc.toml",
+		"--relay-frpc-config \"$RELAY_FRPC_CONF\"",
+		"--relay-frpc-stop-cmd \"$RELAY_FRPC_CTL stop\"",
+		"ccproxy-exit-relay-frpc.service",
+		"ConditionPathExists=$RELAY_FRPC_CONF",
+		"write_relay_frpc_ctl()",
+		"relay-frpc.log",
+	} {
+		if !bytes.Contains(script, []byte(want)) {
+			t.Errorf("unix installer lacks %q", want)
+		}
+	}
+}
+
 func get(t *testing.T, h http.Handler, path, token string) (int, []byte) {
 	return getHTTP(t, h, path, token, "")
 }

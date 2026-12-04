@@ -1,0 +1,461 @@
+package main
+
+// Relay transport for an exit host. The exit Agent registers STCP proxies with
+// the configured relay ingress. A device receives only its own visitor mapping.
+// The normal client configuration stays unchanged; capable clients repoint it to
+// their local visitor after the user selects this route.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const relayBindAddr = "127.0.0.1"
+const relayReportFreshFor = 90.0
+
+var relaySQL = []string{
+	`ALTER TABLE devices ADD COLUMN IF NOT EXISTS route_latency boolean NOT NULL DEFAULT false`,
+	`CREATE SEQUENCE IF NOT EXISTS relay_line_id_seq`,
+	`CREATE TABLE IF NOT EXISTS host_relay (
+		host text COLLATE "C" PRIMARY KEY REFERENCES hosts(name) ON DELETE CASCADE,
+		line_id bigint NOT NULL UNIQUE DEFAULT nextval('relay_line_id_seq'),
+		revision bigint NOT NULL DEFAULT 1,
+		name text NOT NULL,
+		region text NOT NULL DEFAULT '',
+		server_addr text NOT NULL,
+		server_port integer NOT NULL CHECK (server_port BETWEEN 1 AND 65535),
+		tls_server_name text NOT NULL,
+		ca_pem text NOT NULL,
+		auth_token text NOT NULL,
+		proxy_name text NOT NULL UNIQUE,
+		mapping_secret text NOT NULL,
+		enabled boolean NOT NULL DEFAULT true,
+		updated_at double precision NOT NULL
+	)`,
+	relayLatencyTableSQL,
+	`CREATE TABLE IF NOT EXISTS host_relay_agent (
+		host text COLLATE "C" PRIMARY KEY REFERENCES host_relay(host) ON DELETE CASCADE,
+		line_id bigint NOT NULL,
+		revision bigint NOT NULL,
+		reported_at double precision NOT NULL,
+		state text NOT NULL DEFAULT '',
+		detail text NOT NULL DEFAULT '',
+		registered jsonb NOT NULL DEFAULT '[]'
+	)`,
+	// A prior registration must not authorize a reused user port after reassignment.
+	`CREATE OR REPLACE FUNCTION refresh_relay_assignment() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF TG_OP = 'INSERT' THEN UPDATE host_relay SET revision=revision+1 WHERE host=NEW.host;
+			ELSIF TG_OP = 'DELETE' THEN UPDATE host_relay SET revision=revision+1 WHERE host=OLD.host;
+			ELSIF (OLD.name,OLD.host,OLD.port,OLD.egress_ip) IS DISTINCT FROM (NEW.name,NEW.host,NEW.port,NEW.egress_ip) THEN
+				UPDATE host_relay SET revision=revision+1 WHERE host IN (OLD.host,NEW.host);
+			END IF;
+			RETURN NULL;
+		END $$`,
+	`CREATE OR REPLACE TRIGGER relay_assignment_changed AFTER INSERT OR DELETE OR UPDATE OF name,host,port,egress_ip ON users
+		FOR EACH ROW EXECUTE FUNCTION refresh_relay_assignment()`,
+}
+
+func ensureRelayTables(ctx context.Context, tx pgx.Tx) error {
+	for _, query := range relaySQL {
+		if _, err := tx.Exec(ctx, query); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type relaySettings struct {
+	Host          string  `db:"host"`
+	LineID        int64   `db:"line_id"`
+	Revision      int64   `db:"revision"`
+	Name          string  `db:"name"`
+	Region        string  `db:"region"`
+	ServerAddr    string  `db:"server_addr"`
+	ServerPort    int     `db:"server_port"`
+	TLSServerName string  `db:"tls_server_name"`
+	CAPEM         string  `db:"ca_pem"`
+	AuthToken     string  `db:"auth_token"`
+	ProxyName     string  `db:"proxy_name"`
+	MappingSecret string  `db:"mapping_secret"`
+	Enabled       bool    `db:"enabled"`
+	UpdatedAt     float64 `db:"updated_at"`
+}
+
+func getRelay(ctx context.Context, db database, host string) (relaySettings, bool, error) {
+	r, err := rowOf[relaySettings](ctx, db, `SELECT host, line_id, revision, name, region, server_addr, server_port,
+		tls_server_name, ca_pem, auth_token, proxy_name, mapping_secret, enabled, updated_at
+		FROM host_relay WHERE host = $1`, host)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return r, false, nil
+	}
+	return r, err == nil, err
+}
+
+type relayRequest struct {
+	Name          *string  `json:"name"`
+	Region        *string  `json:"region"`
+	ServerAddr    *string  `json:"server_addr"`
+	ServerPort    *integer `json:"server_port"`
+	TLSServerName *string  `json:"tls_server_name"`
+	CAPEM         *string  `json:"ca_pem"`
+	AuthToken     *string  `json:"auth_token"`
+	ProxyName     *string  `json:"proxy_name"`
+	Enabled       *bool    `json:"enabled"`
+}
+
+func (s *store) putRelay(ctx context.Context, hostName string, req relayRequest) error {
+	return s.mutate(ctx, func(tx pgx.Tx) error {
+		_, err := getHost(ctx, tx, hostName)
+		if err != nil {
+			return err
+		}
+		r, exists, err := getRelay(ctx, tx, hostName)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			r = relaySettings{Host: hostName, ServerPort: defaultFrpsPort, Name: hostName + " relay", ProxyName: "ccproxy-" + hostName + "-relay", Enabled: true, MappingSecret: newXTCPSecret()}
+		}
+		set := func(dst *string, src *string) {
+			if src != nil {
+				*dst = strings.TrimSpace(*src)
+			}
+		}
+		set(&r.Name, req.Name)
+		set(&r.Region, req.Region)
+		set(&r.ServerAddr, req.ServerAddr)
+		set(&r.TLSServerName, req.TLSServerName)
+		set(&r.AuthToken, req.AuthToken)
+		set(&r.ProxyName, req.ProxyName)
+		if req.ServerPort != nil {
+			r.ServerPort = int(*req.ServerPort)
+		}
+		if req.Enabled != nil {
+			r.Enabled = *req.Enabled
+		}
+		if req.CAPEM != nil {
+			r.CAPEM, _, err = normalizeCA(*req.CAPEM)
+			if err != nil {
+				return err
+			}
+		}
+		if r.TLSServerName == "" {
+			r.TLSServerName = r.ServerAddr
+		}
+		switch {
+		case strings.TrimSpace(r.Name) == "" || len(r.Name) > 100:
+			return failure(400, "name must be 1-100 characters")
+		case len(r.Region) > 100:
+			return failure(400, "region must be at most 100 characters")
+		case !xtcpHostPattern.MatchString(r.ServerAddr):
+			return failure(400, "server_addr must be the relay host name or IPv4 address")
+		case r.ServerPort < 1 || r.ServerPort > 65535:
+			return failure(400, "server_port must be 1-65535")
+		case !xtcpHostPattern.MatchString(r.TLSServerName):
+			return failure(400, "tls_server_name must be the name in the relay certificate")
+		case r.CAPEM == "":
+			return failure(400, "ca_pem is required: relay certificates are always verified")
+		case !xtcpSecretPattern.MatchString(r.AuthToken):
+			return failure(400, "auth_token is required: 16-256 characters of A-Z a-z 0-9 _ . ~ + / = -")
+		case !xtcpNamePattern.MatchString(r.ProxyName) || len(r.ProxyName) > 58:
+			return failure(400, "proxy_name must be 1-58 characters of A-Z a-z 0-9 _ . -")
+		}
+		var conflict bool
+		err = tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM host_relay WHERE host<>$1 AND proxy_name=$2)", hostName, r.ProxyName).Scan(&conflict)
+		if err != nil {
+			return err
+		}
+		if conflict {
+			return failure(409, "proxy_name is already in use by another exit")
+		}
+
+		if exists {
+			_, err = tx.Exec(ctx, `UPDATE host_relay SET revision = revision + 1, name=$2, region=$3, server_addr=$4, server_port=$5,
+				tls_server_name=$6, ca_pem=$7, auth_token=$8, proxy_name=$9, enabled=$10, updated_at=$11 WHERE host=$1`,
+				hostName, r.Name, r.Region, r.ServerAddr, r.ServerPort, r.TLSServerName, r.CAPEM, r.AuthToken, r.ProxyName, r.Enabled, s.now())
+		} else {
+			_, err = tx.Exec(ctx, `INSERT INTO host_relay(host,name,region,server_addr,server_port,tls_server_name,ca_pem,auth_token,proxy_name,mapping_secret,enabled,updated_at)
+				VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, hostName, r.Name, r.Region, r.ServerAddr, r.ServerPort, r.TLSServerName, r.CAPEM, r.AuthToken, r.ProxyName, r.MappingSecret, r.Enabled, s.now())
+		}
+		return err
+	})
+}
+
+func (s *store) disableRelay(ctx context.Context, hostName string) error {
+	return s.mutate(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, "UPDATE host_relay SET enabled=false, revision=revision+1, updated_at=$2 WHERE host=$1", hostName, s.now())
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return missing(pgx.ErrNoRows, "relay for host "+hostName)
+		}
+		return nil
+	})
+}
+
+type relayMapping struct {
+	User      string `json:"user"`
+	Port      int    `json:"local_port"`
+	ProxyName string `json:"proxy_name"`
+	SecretKey string `json:"secret_key"`
+}
+
+func relayMappings(ctx context.Context, db database, r relaySettings) ([]relayMapping, error) {
+	users, err := rowsOf[struct {
+		Name string
+		Port int
+	}](ctx, db, "SELECT name, port FROM users WHERE host=$1 ORDER BY port", r.Host)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]relayMapping, 0, len(users))
+	for _, user := range users {
+		name := userProxyName(r.ProxyName, user.Port)
+		out = append(out, relayMapping{User: user.Name, Port: user.Port, ProxyName: name, SecretKey: userSecretKey(r.MappingSecret, name, user.Name)})
+	}
+	return out, nil
+}
+
+func relayFingerprint(r relaySettings, mappings []relayMapping) string {
+	b, _ := json.Marshal(struct {
+		R relaySettings
+		M []relayMapping
+	}{r, mappings})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func relayView(r relaySettings) object {
+	return object{"transport": "relay", "line_id": r.LineID, "revision": r.Revision, "name": r.Name, "region": r.Region, "server_addr": r.ServerAddr, "server_port": r.ServerPort, "tls_server_name": r.TLSServerName, "proxy_name": r.ProxyName, "enabled": r.Enabled, "has_auth_token": r.AuthToken != ""}
+}
+
+func (a *api) relayRoutes() {
+	a.bind("GET /admin/hosts/{name}/relay", "admin", "", a.relayGet)
+	a.bind("PUT /admin/hosts/{name}/relay", "admin", "relay_update", a.relayPut)
+	a.bind("DELETE /admin/hosts/{name}/relay", "admin", "relay_disable", a.relayDelete)
+	a.bind("GET /agent/relay", "agent", "", a.agentRelay)
+	a.bind("POST /agent/relay/report", "agent", "", a.agentRelayReport)
+	a.bind("GET /v1/relay-route", "device", "", a.deviceRelayRoute)
+	a.relayLatencyRoutes()
+}
+
+func (a *api) relayGet(req *apiRequest) (response, error) {
+	name := req.PathValue("name")
+	if _, err := getHost(req.Context(), a.store.pool, name); err != nil {
+		return response{}, err
+	}
+	r, found, err := getRelay(req.Context(), a.store.pool, name)
+	if err != nil {
+		return response{}, err
+	}
+	if !found {
+		return ok(object{"transport": "none"}, nil)
+	}
+	view := relayView(r)
+	var reportedLine, reportedRevision int64
+	var state string
+	var reportedAt float64
+	err = a.store.pool.QueryRow(req.Context(), "SELECT line_id,revision,state,reported_at FROM host_relay_agent WHERE host=$1", name).Scan(&reportedLine, &reportedRevision, &state, &reportedAt)
+	if err == nil && r.Enabled && reportedLine == r.LineID && reportedRevision == r.Revision && reportedAt >= a.store.now()-relayReportFreshFor {
+		view["state"] = state
+	} else if errors.Is(err, pgx.ErrNoRows) || err == nil {
+		view["state"] = "pending"
+	} else {
+		return response{}, err
+	}
+	return ok(view, nil)
+}
+func (a *api) relayPut(req *apiRequest) (response, error) {
+	var body relayRequest
+	if err := req.decode(&body); err != nil {
+		return response{}, err
+	}
+	name := req.PathValue("name")
+	if err := a.store.putRelay(req.Context(), name, body); err != nil {
+		return response{}, err
+	}
+	r, _, err := getRelay(req.Context(), a.store.pool, name)
+	return ok(relayView(r), err)
+}
+func (a *api) relayDelete(req *apiRequest) (response, error) {
+	name := req.PathValue("name")
+	return ok(object{"host": name, "transport": "relay", "enabled": false}, a.store.disableRelay(req.Context(), name))
+}
+
+type relayDesired struct {
+	LineID         int64          `json:"line_id"`
+	Revision       int64          `json:"revision"`
+	ServerAddr     string         `json:"server_addr"`
+	ServerPort     int            `json:"server_port"`
+	TLSServerName  string         `json:"tls_server_name"`
+	CAPEM          string         `json:"ca_pem"`
+	AuthToken      string         `json:"auth_token"`
+	ProbeProxyName string         `json:"probe_proxy_name"`
+	ProbeSecretKey string         `json:"probe_secret_key"`
+	Mappings       []relayMapping `json:"mappings"`
+}
+
+func (a *api) agentRelay(req *apiRequest) (response, error) {
+	r, found, err := getRelay(req.Context(), a.store.pool, req.Agent)
+	if err != nil || !found || !r.Enabled {
+		return noContent, err
+	}
+	m, err := relayMappings(req.Context(), a.store.pool, r)
+	if err != nil {
+		return response{}, err
+	}
+	probeProxyName := r.ProxyName + "-probe"
+	probeSecretKey := userSecretKey(r.MappingSecret, probeProxyName, "relay-probe")
+	body, err := json.Marshal(relayDesired{r.LineID, r.Revision, r.ServerAddr, r.ServerPort, r.TLSServerName, r.CAPEM, r.AuthToken, probeProxyName, probeSecretKey, m})
+	if err != nil {
+		return response{}, err
+	}
+	return configResponse(req, renderedConfig{Body: body, ETag: "relay-" + strconv.FormatInt(r.LineID, 10) + "-" + strconv.FormatInt(r.Revision, 10) + "-" + relayFingerprint(r, m)[:16]}), nil
+}
+
+type relayReport struct {
+	LineID     int64    `json:"line_id"`
+	Revision   int64    `json:"revision"`
+	State      string   `json:"state"`
+	Detail     string   `json:"detail"`
+	Registered []string `json:"registered"`
+}
+
+func recordRelayReport(ctx context.Context, tx pgx.Tx, host string, now float64, rep relayReport) error {
+	if rep.State != "" && rep.State != "ready" && rep.State != "pending" && rep.State != "failed" {
+		return failure(400, "relay.state must be ready, pending or failed")
+	}
+	if len(rep.Registered) > 4096 {
+		return failure(400, "relay.registered has too many proxies")
+	}
+	var line, revision int64
+	err := tx.QueryRow(ctx, "SELECT line_id,revision FROM host_relay WHERE host=$1", host).Scan(&line, &revision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if rep.LineID != line || rep.Revision != revision {
+		return failure(409, "relay report does not match the current relay line")
+	}
+	if rep.State == "ready" {
+		r, found, err := getRelay(ctx, tx, host)
+		if err != nil || !found {
+			return err
+		}
+		mappings, err := relayMappings(ctx, tx, r)
+		if err != nil {
+			return err
+		}
+		registered := make(map[string]bool, len(rep.Registered))
+		for _, name := range rep.Registered {
+			registered[name] = true
+		}
+		for _, mapping := range mappings {
+			if !registered[mapping.ProxyName] {
+				return failure(409, "relay report is missing registered proxy %s", mapping.ProxyName)
+			}
+		}
+	}
+	registered, _ := json.Marshal(rep.Registered)
+	_, err = tx.Exec(ctx, `INSERT INTO host_relay_agent(host,line_id,revision,reported_at,state,detail,registered) VALUES($1,$2,$3,$4,$5,$6,$7)
+	ON CONFLICT(host) DO UPDATE SET line_id=excluded.line_id,revision=excluded.revision,reported_at=excluded.reported_at,state=excluded.state,detail=excluded.detail,registered=excluded.registered`, host, rep.LineID, rep.Revision, now, rep.State, truncate(redactXTCPError(rep.Detail), 500), registered)
+	return err
+}
+func (a *api) agentRelayReport(req *apiRequest) (response, error) {
+	var report relayReport
+	if err := req.decode(&report); err != nil {
+		return response{}, err
+	}
+	err := a.store.write(req.Context(), func(tx pgx.Tx) error { return recordRelayReport(req.Context(), tx, req.Agent, a.store.now(), report) })
+	return ok(object{"recorded": err == nil}, err)
+}
+
+type deviceRelay struct {
+	LineID        int64  `json:"id"`
+	Revision      int64  `json:"revision"`
+	Name          string `json:"name"`
+	Region        string `json:"region,omitempty"`
+	ServerAddr    string `json:"server_addr"`
+	ServerPort    int    `json:"server_port"`
+	TLSServerName string `json:"tls_server_name"`
+	CAPEM         string `json:"ca_pem"`
+	AuthToken     string `json:"auth_token"`
+	ProxyName     string `json:"proxy_name"`
+	SecretKey     string `json:"secret_key"`
+	BindAddr      string `json:"bind_addr"`
+	BindPort      int    `json:"bind_port"`
+	ExitState     string `json:"exit_state"`
+}
+
+func (a *api) deviceRelayRoute(req *apiRequest) (response, error) {
+	summary := req.URL.Query().Get("view") == "summary"
+	var out *deviceRelay
+	err := a.store.snapshot(req.Context(), func(tx pgx.Tx) error {
+		var host *string
+		var port *int
+		err := tx.QueryRow(req.Context(), "SELECT u.host,u.port FROM devices d JOIN users u ON u.name=d.user_name WHERE d.token_hash=$1 AND d.revoked_at IS NULL", req.Device.TokenHash).Scan(&host, &port)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return failure(401, "unauthorized")
+		}
+		if err != nil {
+			return err
+		}
+		if host == nil || port == nil {
+			return failure(409, "no exit IP is assigned to %s yet; ask the admin", req.Device.User)
+		}
+		r, found, err := getRelay(req.Context(), tx, *host)
+		if err != nil {
+			return err
+		}
+		if !found || !r.Enabled {
+			return nil
+		}
+		mappings, err := relayMappings(req.Context(), tx, r)
+		if err != nil {
+			return err
+		}
+		state := "pending"
+		var reported relayReport
+		var reportedAt float64
+		err = tx.QueryRow(req.Context(), "SELECT line_id,revision,state,detail,registered,reported_at FROM host_relay_agent WHERE host=$1", *host).Scan(&reported.LineID, &reported.Revision, &reported.State, &reported.Detail, &reported.Registered, &reportedAt)
+		if err == nil && reported.LineID == r.LineID && reported.Revision == r.Revision && reportedAt >= a.store.now()-relayReportFreshFor {
+			state = reported.State
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if !summary && state != "ready" {
+			return failure(409, "relay route is %s; wait for the exit Agent to confirm it", state)
+		}
+		for _, m := range mappings {
+			if m.User == req.Device.User {
+				out = &deviceRelay{LineID: r.LineID, Revision: r.Revision, Name: r.Name, Region: r.Region, ServerAddr: r.ServerAddr, ServerPort: r.ServerPort, TLSServerName: r.TLSServerName, CAPEM: r.CAPEM, AuthToken: r.AuthToken, ProxyName: m.ProxyName, SecretKey: m.SecretKey, BindAddr: relayBindAddr, BindPort: *port, ExitState: state}
+				return nil
+			}
+		}
+		return failure(409, "your exit IP has no relay mapping yet; ask the admin")
+	})
+	if err != nil || out == nil {
+		return noContent, err
+	}
+	if summary {
+		return ok(object{"id": out.LineID, "revision": out.Revision, "name": out.Name, "region": out.Region, "exit_state": out.ExitState}, nil)
+	}
+	body, err := json.Marshal(out)
+	if err != nil {
+		return response{}, err
+	}
+	sum := sha256.Sum256(body)
+	return configResponse(req, renderedConfig{Body: body, ETag: "relay-visitor-" + hex.EncodeToString(sum[:16])}), nil
+}

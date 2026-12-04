@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>aifree</title>
 <link rel="stylesheet" href="./environment.css">
+<link rel="stylesheet" href="./topology.css">
 <script>
   const appearance = (() => {
     const key = "aifree.appearance";
@@ -276,9 +277,32 @@
       <summary data-i18n="technical_details">Technical details</summary>
       <p id="home-details-text"></p>
     </details>
-    <section class="exit-ip" aria-labelledby="exit-ip-heading">
-      <h2 id="exit-ip-heading" data-i18n="public_exit_ip">Public exit IP</h2>
-      <output id="v-public-exit">—</output>
+    <div class="route-choice">
+      <label for="route-choice" data-i18n="route_choice">Connection path</label>
+      <button type="button" id="route-retry" data-i18n="route_retry" hidden>Retry</button>
+      <select id="route-choice">
+        <option value="direct" data-i18n="route_direct">Direct</option>
+        <option value="relay" id="route-relay-option" disabled>Relay</option>
+      </select>
+    </div>
+    <section id="topology" class="topology" aria-labelledby="topology-title">
+      <header class="topology-header">
+        <h2 id="topology-title"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10" cy="10" r="2" fill="currentColor" stroke="none"/><path d="M6.4 5.8a5.5 5.5 0 0 0 0 8.4m7.2-8.4a5.5 5.5 0 0 1 0 8.4M4 3.2a9 9 0 0 0 0 13.6m12-13.6a9 9 0 0 1 0 13.6"/></svg><span data-i18n="route_topology">Live link topology</span></h2>
+        <span class="route-mode" id="route-mode" role="status"></span>
+        <button type="button" id="route-test"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.1 7a5.2 5.2 0 1 0-.9 4.2M13 3.2v3.9H9.1"/></svg><span data-i18n="route_test">Test latency</span></button>
+      </header>
+      <div class="route-plot" id="route-plot" data-path="direct" data-active="false">
+        <div class="route-map-frame" id="route-map-frame" hidden>
+          <svg class="route-map" id="route-map" viewBox="0 0 360 164" aria-hidden="true"></svg>
+          <span class="route-map-note" data-i18n="route_geo_note">Approximate network regions</span>
+        </div>
+        <ol class="route-stops" data-i18n-label="route_topology">
+          <li class="route-node local-node"><div class="node-copy"><span class="node-role"><span data-i18n="route_local">This device</span> · <span id="route-local-area"></span></span><strong class="node-name" id="route-local-name"></strong></div><output class="edge-time" id="route-first" hidden></output></li>
+          <li class="route-node middle-node"><div class="node-copy"><span class="node-role"><span data-i18n="route_relay">Relay</span> · <span id="route-relay-area"></span></span><strong class="node-name" id="route-middle-name"></strong></div><output class="edge-time" id="route-second"></output></li>
+          <li class="route-node exit-node"><div class="node-copy"><span class="node-role"><span data-i18n="route_exit">Assigned exit</span> · <span id="route-exit-area"></span></span><strong class="node-name" id="route-exit-name"></strong></div><output id="v-public-exit" data-i18n-label="public_exit_ip"></output></li>
+        </ol>
+      </div>
+      <footer class="route-readings"><span><span id="route-total-label" data-i18n="route_total_exit">Exit round trip</span> <output id="route-total"></output></span><span id="route-tested"></span></footer>
     </section>
     <dl class="account">
       <dt data-i18n="account">Account</dt><dd id="v-user">—</dd>
@@ -304,6 +328,7 @@
 import { createEnvironmentPage } from "./environment.mjs";
 import { messages, resolveLanguage } from "./locale.mjs";
 import { createPreferenceMenu } from "./preferences.mjs";
+import { renderTopology } from "./topology.mjs";
 
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -456,6 +481,7 @@ import { createPreferenceMenu } from "./preferences.mjs";
 
     text("v-user", v.login_username || "—");
     text("v-device", v.device || "—");
+    renderTopology(v, pending, stopping, t, activeLanguage);
     const exit = disconnecting || pending === "logout" ? null : v.public_exit;
     $("v-public-exit").dataset.verified = String(exit?.state === "verified");
     const exitText = {
@@ -601,6 +627,13 @@ import { createPreferenceMenu } from "./preferences.mjs";
   });
   $("toggle").addEventListener("click", () => run(view.want_connected || view.tunnel === "running" ? "disconnect" : "connect"));
   $("logout").addEventListener("click", () => run("logout"));
+  $("route-choice").addEventListener("change", (event) => run("set_route_preference", { preference: event.target.value }));
+  $("route-retry").addEventListener("click", () => run("set_route_preference", { preference: "relay" }));
+  $("route-test").addEventListener("click", async () => {
+    $("route-test").disabled = true;
+    try { await invoke("test_route_latency"); await refresh(false); }
+    catch (error) { operationError = error; render(); }
+  });
   $("update-install").addEventListener("click", () => availableUpdate ? installUpdate() : checkForUpdate());
   $("update-later").addEventListener("click", deferUpdate);
 

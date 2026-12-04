@@ -38,8 +38,16 @@ pub struct Session {
 
 /// Serializes session changes across the CLI and desktop app. The open file releases the lock on drop.
 pub fn lock(paths: &Paths) -> Result<File> {
-    let path = paths.dir.join("session.lock");
-    let file = open_lock(&path)?;
+    named_lock(&paths.dir.join("session.lock"))
+}
+
+// Network syncs and preference changes serialize separately from sign-out and the heartbeat.
+pub(crate) fn route_lock(paths: &Paths) -> Result<File> {
+    named_lock(&paths.dir.join("route.lock"))
+}
+
+fn named_lock(path: &Path) -> Result<File> {
+    let file = open_lock(path)?;
     file.lock().with_context(|| format!("locking {}", path.display()))?;
     Ok(file)
 }
@@ -121,6 +129,11 @@ impl Paths {
     pub fn visitor_status(&self) -> PathBuf { self.dir.join("visitor-status.json") }
     pub fn visitor_log(&self) -> PathBuf { self.dir.join("frpc.log") }
     pub fn visitor_pid(&self) -> PathBuf { self.dir.join("frpc.pid") }
+    pub fn route_preference(&self, session: &Session) -> PathBuf {
+        use sha2::{Digest, Sha256};
+        let key = serde_json::to_vec(&(&session.server, &session.user, &session.device)).expect("strings serialize");
+        self.dir.join(format!("route-{:x}.json", Sha256::digest(key)))
+    }
 }
 
 /// Write via a temp file + rename, so readers never see half a file. `private` sets 0600 on Unix.
