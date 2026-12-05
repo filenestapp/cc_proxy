@@ -1,0 +1,30 @@
+name: Verified relay timing on Windows
+on:
+  push:
+    branches: [codex/qa-verified-relay-rtt]
+permissions:
+  contents: read
+jobs:
+  timing:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check a delayed relay response
+        shell: pwsh
+        run: |
+          cargo build --manifest-path .qa/probe/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python .qa/probe/check.py .qa/probe/target/debug/relay-rtt-qa.exe 'C:\Program Files\Git\usr\bin\openssl.exe'
+      - name: Check slow exit preheating using the published Windows sidecar
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'aifree-0.2.5.exe'
+          Invoke-WebRequest -Uri 'https://downloads.aifree.sg/desktop/0.2.5/windows-x86_64/aifree_0.2.5_x64-setup.exe' -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLower() -ne 'fbf6dc07d4fa3cc758dc3f41aceafe1b6c3037f555b103c13d6b173a7cd74057') { throw 'Unexpected installer checksum' }
+          $dir = Join-Path $env:RUNNER_TEMP 'published-aifree'
+          & 7z x -y $installer "-o$dir" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Installer extraction failed' }
+          $binary = Get-ChildItem -Path $dir -Recurse -File -Filter sing-box.exe | Select-Object -First 1
+          if (!$binary) { throw 'Published sing-box sidecar not found' }
+          & .qa/probe/target/debug/relay-rtt-qa.exe warmup $binary.FullName
