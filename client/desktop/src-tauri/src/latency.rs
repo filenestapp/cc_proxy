@@ -104,6 +104,7 @@ pub(super) struct Display {
     total: Reading,
     total_method: Option<TotalMethod>,
     ingress: Reading,
+    middle: Reading,
     backhaul: Reading,
 }
 
@@ -114,7 +115,7 @@ impl Display {
 
     fn snapshot(&self, now: u64) -> Self {
         let mut view = self.clone();
-        for reading in [&mut view.total, &mut view.ingress, &mut view.backhaul] {
+        for reading in [&mut view.total, &mut view.ingress, &mut view.middle, &mut view.backhaul] {
             reading.expire(now);
             if view.measuring && reading.state != State::Ok {
                 *reading = Reading::empty(State::Pending);
@@ -135,6 +136,7 @@ impl Default for Display {
             total: Reading::empty(State::Pending),
             total_method: None,
             ingress: Reading::empty(State::Pending),
+            middle: Reading::empty(State::Pending),
             backhaul: Reading::empty(State::Pending),
         }
     }
@@ -208,6 +210,8 @@ pub(super) fn monitor(app: Arc<App>) {
                 || exit_rtt(&app.paths.config(), target.exit.fingerprint(), &sidecar("sing-box")),
                 || https_rtt(&app.paths.config(), target.exit.fingerprint(), &sidecar("sing-box")),
             );
+            let (middle, backhaul) = backhaul.map(|handle| handle.join().unwrap())
+                .unwrap_or_else(missing_relay_readings);
             Display {
                 measuring: false,
                 path_confirmed: matches!(total_method, TotalMethod::Exit) && total.state == State::Ok,
@@ -217,7 +221,8 @@ pub(super) fn monitor(app: Arc<App>) {
                     || Reading::empty(State::Unavailable),
                     |handle| Reading::from_result(handle.join().unwrap()),
                 ),
-                backhaul: backhaul.map_or_else(|| Reading::empty(State::Unavailable), |handle| handle.join().unwrap()),
+                middle,
+                backhaul,
             }
         });
         if Target::active(&app).as_ref() == Some(&target) {
@@ -521,14 +526,25 @@ fn ingress_rtt(line: &visitor::RelayTarget, ca: &Path) -> io::Result<Duration> {
 struct Report {
     line_id: u64,
     revision: u64,
+    #[serde(flatten)]
+    backhaul: LinkReport,
+    middle: Option<LinkReport>,
+}
+
+#[derive(Deserialize)]
+struct LinkReport {
     state: State,
     rtt_ms: Option<f64>,
     age_ms: u64,
 }
 
-fn reported_rtt(app: &App, line: &visitor::RelayTarget) -> Reading {
+fn missing_relay_readings() -> (Reading, Reading) {
+    (Reading::empty(State::Unavailable), Reading::empty(State::Unavailable))
+}
+
+fn reported_rtt(app: &App, line: &visitor::RelayTarget) -> (Reading, Reading) {
     let Some(session) = Session::load(&app.paths) else {
-        return Reading::empty(State::Unavailable);
+        return missing_relay_readings();
     };
     static RESOLVING: AtomicBool = AtomicBool::new(false);
     let end = Instant::now() + DEADLINE;
@@ -538,32 +554,38 @@ fn reported_rtt(app: &App, line: &visitor::RelayTarget) -> Reading {
         .resolver(move |host: &str| resolve(host, end, &RESOLVING))
         .build();
     let url = format!("{}/v1/relay-latency", session.server.trim_end_matches('/'));
-    let response = match http
-        .get(&url)
-        .set("Authorization", &format!("Bearer {}", session.token))
-        .call()
-    {
+    let mut request = http.get(&url).set("Authorization", &format!("Bearer {}", session.token));
+    if line.hops.len() == 2 {
+        request = request.query("route", "chain");
+    }
+    let response = match request.call() {
         Ok(r) if r.status() == 200 => r,
-        _ => return Reading::empty(State::Unavailable),
+        _ => return missing_relay_readings(),
     };
     let Ok(r) = serde_json::from_reader::<_, Report>(response.into_reader().take(4096)) else {
-        return Reading::empty(State::Unavailable);
+        return missing_relay_readings();
     };
     if r.line_id != line.route_id || r.revision != line.revision {
-        return Reading::empty(State::Unavailable);
+        return missing_relay_readings();
     }
-    let valid = r.rtt_ms.is_some_and(|ms| ms.is_finite() && ms > 0.0 && ms <= 5000.);
-    let state = if r.age_ms >= 60000 {
-        State::Stale
-    } else if r.state == State::Ok && !valid {
-        State::Unavailable
-    } else {
-        r.state
-    };
-    Reading {
-        state,
-        ms: r.rtt_ms.filter(|_| state == State::Ok),
-        at_ms: Some(now_ms().saturating_sub(r.age_ms)),
+    (r.middle.map_or_else(|| Reading::empty(State::Unavailable), LinkReport::reading), r.backhaul.reading())
+}
+
+impl LinkReport {
+    fn reading(self) -> Reading {
+        let valid = self.rtt_ms.is_some_and(|ms| ms.is_finite() && ms > 0.0 && ms <= 5000.);
+        let state = if self.age_ms >= 60000 {
+            State::Stale
+        } else if self.state == State::Ok && !valid {
+            State::Unavailable
+        } else {
+            self.state
+        };
+        Reading {
+            state,
+            ms: self.rtt_ms.filter(|_| state == State::Ok),
+            at_ms: Some(now_ms().saturating_sub(self.age_ms)),
+        }
     }
 }
 

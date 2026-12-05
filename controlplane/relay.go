@@ -41,6 +41,8 @@ var relaySQL = []string{
 	)`,
 	relayLatencyTableSQL,
 	relayInstallSQL,
+	`ALTER TABLE relay_installations ADD COLUMN IF NOT EXISTS chain_capable boolean NOT NULL DEFAULT false`,
+	relayChainSQL,
 	`CREATE TABLE IF NOT EXISTS host_relay_agent (
 		host text COLLATE "C" PRIMARY KEY REFERENCES host_relay(host) ON DELETE CASCADE,
 		line_id bigint NOT NULL,
@@ -268,6 +270,7 @@ func (a *api) relayRoutes() {
 	a.bind("GET /v1/relay-route", "device", "", a.deviceRelayRoute)
 	a.relayLatencyRoutes()
 	a.relayInstallationRoutes()
+	a.relayChainRoutes()
 }
 
 func (a *api) relayGet(req *apiRequest) (response, error) {
@@ -427,24 +430,26 @@ func (a *api) agentRelayReport(req *apiRequest) (response, error) {
 }
 
 type deviceRelay struct {
-	LineID        int64  `json:"id"`
-	Revision      int64  `json:"revision"`
-	Name          string `json:"name"`
-	Region        string `json:"region,omitempty"`
-	ServerAddr    string `json:"server_addr"`
-	ServerPort    int    `json:"server_port"`
-	TLSServerName string `json:"tls_server_name"`
-	CAPEM         string `json:"ca_pem"`
-	AuthToken     string `json:"auth_token"`
-	ProxyName     string `json:"proxy_name"`
-	SecretKey     string `json:"secret_key"`
-	BindAddr      string `json:"bind_addr"`
-	BindPort      int    `json:"bind_port"`
-	ExitState     string `json:"exit_state"`
+	LineID        int64      `json:"id"`
+	Revision      int64      `json:"revision"`
+	Name          string     `json:"name"`
+	Region        string     `json:"region,omitempty"`
+	ServerAddr    string     `json:"server_addr"`
+	ServerPort    int        `json:"server_port"`
+	TLSServerName string     `json:"tls_server_name"`
+	CAPEM         string     `json:"ca_pem"`
+	AuthToken     string     `json:"auth_token"`
+	ProxyName     string     `json:"proxy_name"`
+	SecretKey     string     `json:"secret_key"`
+	BindAddr      string     `json:"bind_addr"`
+	BindPort      int        `json:"bind_port"`
+	ExitState     string     `json:"exit_state"`
+	Hops          []relayHop `json:"hops,omitempty"`
 }
 
 func (a *api) deviceRelayRoute(req *apiRequest) (response, error) {
 	summary := req.URL.Query().Get("view") == "summary"
+	chained := req.URL.Query().Get("route") == "chain"
 	var out *deviceRelay
 	err := a.store.snapshot(req.Context(), func(tx pgx.Tx) error {
 		var host *string
@@ -474,12 +479,28 @@ func (a *api) deviceRelayRoute(req *apiRequest) (response, error) {
 		if err != nil {
 			return err
 		}
+		id, name, region, addr, serverPort := r.LineID, r.Name, r.Region, r.ServerAddr, r.ServerPort
+		var hops []relayHop
+		if chained {
+			chain, err := getRelayChain(req.Context(), tx, r.LineID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			state = chain.ready(r, state, a.store.now())
+			hops = chain.hops(r)
+			id, name, region, addr, serverPort = chain.ID, chain.Name+" → "+r.Name, chain.Region, chain.Address, chain.Port
+		}
 		if !summary && state != "ready" {
 			return failure(409, "relay route is %s; wait for the exit Agent to confirm it", state)
 		}
 		for _, m := range mappings {
 			if m.User == req.Device.User {
-				out = &deviceRelay{LineID: r.LineID, Revision: r.Revision, Name: r.Name, Region: r.Region, ServerAddr: r.ServerAddr, ServerPort: r.ServerPort, TLSServerName: r.TLSServerName, CAPEM: r.CAPEM, AuthToken: r.AuthToken, ProxyName: m.ProxyName, SecretKey: m.SecretKey, BindAddr: relayBindAddr, BindPort: *port, ExitState: state}
+				out = &deviceRelay{LineID: id, Revision: r.Revision, Name: name, Region: region, ServerAddr: addr, ServerPort: serverPort,
+					TLSServerName: r.TLSServerName, CAPEM: r.CAPEM, AuthToken: r.AuthToken, ProxyName: m.ProxyName,
+					SecretKey: m.SecretKey, BindAddr: relayBindAddr, BindPort: *port, ExitState: state, Hops: hops}
 				return nil
 			}
 		}
@@ -489,7 +510,11 @@ func (a *api) deviceRelayRoute(req *apiRequest) (response, error) {
 		return noContent, err
 	}
 	if summary {
-		return ok(object{"id": out.LineID, "revision": out.Revision, "name": out.Name, "region": out.Region, "exit_state": out.ExitState}, nil)
+		view := object{"id": out.LineID, "revision": out.Revision, "name": out.Name, "region": out.Region, "exit_state": out.ExitState}
+		if len(out.Hops) != 0 {
+			view["hops"] = out.Hops
+		}
+		return ok(view, nil)
 	}
 	body, err := json.Marshal(out)
 	if err != nil {

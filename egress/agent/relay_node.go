@@ -45,6 +45,7 @@ type relayNodeConfig struct {
 	Port     int                 `json:"port"`
 	Token    string              `json:"auth_token"`
 	Observer *relayNodeProbeSpec `json:"observer"`
+	Forward  *relayForwardSpec   `json:"forward"`
 }
 
 type relayNode struct {
@@ -53,6 +54,7 @@ type relayNode struct {
 	http                                 *http.Client
 	ingress                              *relayNodeProcess
 	probe                                relayNodeProbe
+	forward                              *relayForward
 }
 
 func relayNodeCommand(args []string) error {
@@ -195,17 +197,58 @@ func (n *relayNode) cycle(ctx context.Context, base string, id relayNodeIdentity
 		!relaySecretPattern.MatchString(cfg.Token) {
 		return errors.New("invalid relay ingress configuration")
 	}
+	if cfg.Forward != nil {
+		return n.forwardCycle(ctx, base, id, cfg)
+	}
+	n.forward.stop()
+	n.forward = nil
 	ca, err := n.ensureIngress(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	if err := n.request(ctx, "POST", base+"/ready", id.Key, map[string]string{"ca_pem": ca}, &cfg); err != nil {
+	var confirmed relayNodeConfig
+	if err := n.request(ctx, "POST", base+"/ready", id.Key, map[string]any{"ca_pem": ca, "chain_capable": true}, &confirmed); err != nil {
 		return err
 	}
-	if err := n.syncObserver(ctx, cfg.Observer); err != nil {
+	if err := n.syncObserver(ctx, confirmed.Observer); err != nil {
 		log.Printf("Relay backhaul measurement: %v", err)
 	}
 	return nil
+}
+
+func (n *relayNode) forwardCycle(ctx context.Context, base string, id relayNodeIdentity, cfg relayNodeConfig) error {
+	n.ingress.stop()
+	n.ingress = nil
+	n.probe.process.stop()
+	n.probe = relayNodeProbe{}
+	spec := *cfg.Forward
+	ca, _, err := relayNodeTLS(n.dir, cfg.Address, time.Now())
+	if err != nil {
+		return err
+	}
+	ms, probeErr := n.syncForward(ctx, cfg.Port, spec)
+	var confirmed relayNodeConfig
+	if err := n.request(ctx, "POST", base+"/ready", id.Key, map[string]any{"ca_pem": string(ca), "chain_capable": true}, &confirmed); err != nil {
+		return err
+	}
+	if confirmed.Forward == nil || *confirmed.Forward != spec {
+		n.forward.stop()
+		n.forward = nil
+		return nil
+	}
+	report := map[string]any{"chain_id": spec.ID, "revision": spec.Revision, "measured_at": float64(time.Now().UnixMilli()) / 1000}
+	switch {
+	case probeErr == nil:
+		report["state"], report["rtt_ms"] = "ok", ms
+	case errors.Is(probeErr, context.DeadlineExceeded) || os.IsTimeout(probeErr):
+		report["state"] = "timeout"
+	default:
+		report["state"] = "unavailable"
+	}
+	if err := n.request(ctx, "POST", base+"/chain-latency", id.Key, report, nil); err != nil {
+		return err
+	}
+	return probeErr
 }
 
 func (n *relayNode) loop(ctx context.Context) error {
@@ -223,6 +266,7 @@ func (n *relayNode) loop(ctx context.Context) error {
 	defer func() {
 		n.probe.process.stop()
 		n.ingress.stop()
+		n.forward.stop()
 	}()
 	for ctx.Err() == nil {
 		if err := n.cycle(ctx, base, id); err != nil && ctx.Err() == nil {

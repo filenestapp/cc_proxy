@@ -52,9 +52,10 @@ type relayInstallation struct {
 	VerifiedRevision int64
 	AutoAttach       bool
 	Revoked          bool
+	ChainCapable     bool `db:"chain_capable"`
 }
 
-const relayInstallColumns = "id,host,name,region,address,port,ticket_hash,expires_at,node_hash,frps_token,ca_pem,last_seen,line_id,verified_revision,auto_attach,revoked"
+const relayInstallColumns = "id,host,name,region,address,port,ticket_hash,expires_at,node_hash,frps_token,ca_pem,last_seen,line_id,verified_revision,auto_attach,revoked,chain_capable"
 
 func findRelayInstallation(ctx context.Context, db database, id int64) (relayInstallation, error) {
 	return rowOf[relayInstallation](ctx, db, "SELECT "+relayInstallColumns+" FROM relay_installations WHERE id=$1", id)
@@ -81,7 +82,7 @@ func (i relayInstallation) state(now float64) string {
 
 func (i relayInstallation) view(now float64) object {
 	return object{"id": i.ID, "name": i.Name, "region": i.Region, "address": i.Address, "port": i.Port,
-		"expires_at": i.ExpiresAt, "line_id": i.LineID, "state": i.state(now)}
+		"expires_at": i.ExpiresAt, "line_id": i.LineID, "state": i.state(now), "chain_capable": i.ChainCapable}
 }
 
 func relayInstallID(r *apiRequest) (int64, error) {
@@ -228,6 +229,11 @@ func relayNodeConfiguration(ctx context.Context, db database, i relayInstallatio
 			data["observer"] = probe
 		}
 	}
+	if i.ChainCapable && i.LineID == nil {
+		if err := addRelayForwardConfiguration(ctx, db, data, i); err != nil {
+			return response{}, err
+		}
+	}
 	return ok(data, nil)
 }
 
@@ -262,7 +268,8 @@ func (a *api) relayInstallationReady(r *apiRequest) (response, error) {
 		return response{}, err
 	}
 	var body struct {
-		CA string `json:"ca_pem"`
+		CA           string `json:"ca_pem"`
+		ChainCapable bool   `json:"chain_capable"`
 	}
 	if err := r.decode(&body, "ca_pem"); err != nil {
 		return response{}, err
@@ -281,8 +288,9 @@ func (a *api) relayInstallationReady(r *apiRequest) (response, error) {
 		if i.CAPEM != "" && i.CAPEM != ca {
 			return failure(409, "the relay installation is pinned to a different CA")
 		}
-		i.CAPEM, i.LastSeen = ca, &now
-		if _, err = tx.Exec(ctx, "UPDATE relay_installations SET ca_pem=$2,last_seen=$3 WHERE id=$1", id, ca, now); err != nil {
+		i.CAPEM, i.LastSeen, i.ChainCapable = ca, &now, body.ChainCapable
+		if _, err = tx.Exec(ctx, "UPDATE relay_installations SET ca_pem=$2,last_seen=$3,chain_capable=$4 WHERE id=$1",
+			id, ca, now, body.ChainCapable); err != nil {
 			return err
 		}
 		if i.AutoAttach && i.LineID == nil {

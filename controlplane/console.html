@@ -1404,6 +1404,34 @@
     });
   }
 
+  function bindRelayChain(name, relay, chain, nodes) {
+    const url = "/admin/hosts/" + enc(name) + "/relay-chain";
+    const online = nodes.filter((node) => node.state === "online");
+    const forwarding = online.filter((node) => node.chain_capable);
+    if ($("#chain-edit")) $("#chain-edit").onclick = async () => {
+      const active = online.find((node) => node.line_id && node.line_id === relay.line_id);
+      const first = chain.first_id || forwarding.find((node) => node.id !== active?.id)?.id || forwarding[0].id;
+      const second = chain.second_id || (active?.id !== first && active?.id) || online.find((node) => node.id !== first)?.id;
+      const choices = (list) => list.map((node) => [node.id, node.name + " · " + endpoint(node.address, node.port)]);
+      const saved = await form(tr("Configure two-hop relay"), [
+        {name: "first", label: tr("First relay"), type: "select", value: first, options: choices(forwarding)},
+        {name: "second", label: tr("Second relay"), type: "select", value: second, options: choices(online)},
+      ], async (v) => {
+        const firstID = Number(v.first), secondID = Number(v.second);
+        if (firstID === secondID) throw new Error(tr("Select two distinct relays in order."));
+        if (relay.enabled && active?.id !== secondID && !(await confirmBox(tr("Replace the active relay"),
+          trHTML("This switches the relay for this exit. Clients using relay may need to select it again."), tr("Save")))) return false;
+        return api("PUT", url, {first_id: firstID, second_id: secondID, current_line_id: relay.line_id || 0,
+          current_revision: relay.revision || 0, current_chain_id: chain.id || 0});
+      });
+      if (saved) route();
+    };
+    if ($("#chain-remove")) $("#chain-remove").onclick = async () => {
+      if (!(await confirmBox(tr("Remove two-hop relay"), trHTML("Clients using this two-hop route will need to choose another route."), tr("Remove")))) return;
+      if (await act(() => api("DELETE", url + "/" + enc(chain.id)))) route();
+    };
+  }
+
 
   // Per-port readiness from the agent's XTCP sync: ready only when frpc registered the proxy and sing-box listens.
   const XTCP_STATUS = {
@@ -1456,10 +1484,11 @@
   }
   async function hostDetail(name, token) {
     setTitle(name);
-    const [hosts, ips, topo, users, xtcp, relay, relayInstallations] = await Promise.all([api("GET", "/admin/hosts"), api("GET", "/admin/ips?host=" + enc(name)), api("GET", "/admin/topology"), api("GET", "/admin/users"),
+    const [hosts, ips, topo, users, xtcp, relay, relayInstallations, chain] = await Promise.all([api("GET", "/admin/hosts"), api("GET", "/admin/ips?host=" + enc(name)), api("GET", "/admin/topology"), api("GET", "/admin/users"),
       api("GET", "/admin/hosts/" + enc(name) + "/xtcp").catch(() => ({ transport: "public" })),
       api("GET", "/admin/hosts/" + enc(name) + "/relay").catch(() => ({ transport: "none" })),
-      api("GET", "/admin/hosts/" + enc(name) + "/relay-installations")]);
+      api("GET", "/admin/hosts/" + enc(name) + "/relay-installations"),
+      api("GET", "/admin/hosts/" + enc(name) + "/relay-chain")]);
     if (!current(token)) return;
     const h = hosts.find((x) => x.name === name);
     if (!h) { $("#view").innerHTML = `<div class="empty">${trHTML("Host not found.")} <a href="#/hosts">${trHTML("Back to list")}</a></div>`; return; }
@@ -1469,6 +1498,8 @@
       ? node.relay.latency : undefined;
     const probes = new Map(topo.ips.map((ip) => [ip.ip, ip.probes]));
     const onHost = users.filter((u) => u.host === name);
+    const onlineRelays = relayInstallations.filter((node) => node.state === "online");
+    const canConfigureChain = onlineRelays.length >= 2 && onlineRelays.some((node) => node.chain_capable);
     updateAlertCount(topo.alerts || []);
     $("#view").innerHTML = `
       <div class="toolbar"><a href="#/hosts">${trHTML("All hosts")}</a>
@@ -1528,6 +1559,13 @@
         </dl><p class="small muted">${trHTML("Relay traffic uses a separately authenticated STCP path to this exit. The Agent confirms registration before desktop clients can show it as ready.")}</p>`
           : `<p class="muted">${trHTML("No relay route is configured for this exit.")}</p>`}</div>
         ${managedRelayRows(relayInstallations, relay)}</section>
+      <section class="section" id="relay-chain"><h2>${trHTML("Two-hop relay")}<span class="spacer"></span>
+        ${canConfigureChain ? `<button id="chain-edit" type="button">${trHTML("Configure two-hop relay")}</button>` : ""}
+        ${chain.id ? `<button class="danger" id="chain-remove" type="button">${trHTML("Remove")}</button>` : ""}</h2>
+        <div class="card">${chain.id ? `<b>${chain.hops.map((hop) => esc(hop.name)).join(" → ")} → ${esc(name)}</b>
+          ${statusBadge(relayState({enabled: true, state: chain.state}))}` :
+          trHTML(canConfigureChain ? "Choose the two relays in forwarding order." : "Bring two relays online, including a first relay that supports forwarding.")}</div>
+      </section>
       <section class="section"><h2>${trHTML(node?.p2p ? "Direct latency" : "Entry probes")}</h2><div class="card">${hostEntry(node, topo.now)}</div></section>
       <section class="section"><h2>${trHTML("Egress IPs ({count})", { count: ips.length })}<span class="spacer"></span><button class="primary" id="add-ips" type="button">${trHTML("Add IPs")}</button></h2>
         ${ipTable(ips, probes, topo.now, false)}</section>
@@ -1548,6 +1586,7 @@
     $("#xtcp-edit").onclick = () => editXtcp(name, h, xtcp);
     if ($("#relay-edit")) $("#relay-edit").onclick = () => editRelay(name, relay);
     bindManagedRelays(name, relay);
+    bindRelayChain(name, relay, chain, relayInstallations);
     if ($("#relay-on")) $("#relay-on").onclick = async () => {
       if (await act(() => api("PUT", "/admin/hosts/" + enc(name) + "/relay", {enabled: true}), tr("Saved. The exit agent applies it on its next sync."))) route();
     };

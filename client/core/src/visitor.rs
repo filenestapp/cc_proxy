@@ -21,7 +21,7 @@
 //! Start order: the supervisor brings the TUN up first, then frpc starts. With auto_route, frpc's own packets pass
 //! through sing-box's direct outbound; a path punched before the TUN existed would change its source port and break.
 
-use crate::api::{Api, RelayFetch, VisitorFetch};
+use crate::api::{Api, RelayFetch, RelayHop, VisitorFetch};
 use crate::session::{self, write_atomic, Paths, Session};
 use crate::supervisor::{process_exists, Status};
 use anyhow::{anyhow, bail, Context, Result};
@@ -65,6 +65,8 @@ pub struct VisitorSpec {
     pub route_name: String,
     #[serde(default, rename = "region")]
     pub route_region: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hops: Vec<RelayHop>,
 }
 
 fn xtcp_transport() -> String { "xtcp".into() }
@@ -85,6 +87,8 @@ pub struct VisitorInfo {
     pub route_name: String,
     #[serde(default)]
     pub route_region: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hops: Vec<RelayHop>,
 }
 
 fn host_ok(h: &str) -> bool {
@@ -146,13 +150,17 @@ impl VisitorSpec {
         if self.transport == "relay" && (self.route_id == 0 || self.route_name.is_empty() || self.route_revision == 0) {
             bail!("visitor: relay route identity is incomplete");
         }
+        if !self.hops.is_empty() && (self.transport != "relay" || self.hops.len() != 2 ||
+            self.hops.iter().any(|hop| hop.name.trim().is_empty())) {
+            bail!("visitor: invalid two-hop relay information");
+        }
         Ok(())
     }
 
     pub fn info(&self) -> VisitorInfo {
         VisitorInfo { proxy_name: self.proxy_name.clone(), bind_port: self.bind_port, exit_state: self.exit_state.clone(),
             transport: self.transport.clone(), route_id: self.route_id, route_revision: self.route_revision,
-            route_name: self.route_name.clone(), route_region: self.route_region.clone() }
+            route_name: self.route_name.clone(), route_region: self.route_region.clone(), hops: self.hops.clone() }
     }
 }
 
@@ -279,6 +287,7 @@ pub struct RelayTarget {
     pub server_addr: String,
     pub server_port: u16,
     pub tls_server_name: String,
+    pub hops: Vec<RelayHop>,
 }
 
 pub fn relay_target(paths: &Paths) -> Option<RelayTarget> {
@@ -303,6 +312,7 @@ pub fn relay_target(paths: &Paths) -> Option<RelayTarget> {
         server_addr,
         server_port,
         tls_server_name,
+        hops: info.hops,
     })
 }
 
@@ -380,19 +390,27 @@ pub fn sync_visitor(paths: &Paths, session: &Session) -> Result<VisitorSync> {
 }
 
 pub fn sync_relay(paths: &Paths, session: &Session) -> Result<VisitorSync> {
+    let chained = crate::sync::route_preference(paths, session) == crate::sync::RoutePreference::RelayChain;
+    let hop_count = if chained { 2 } else { 0 };
     let api = Api::new(&session.server)?;
     let etag = if paths.visitor_toml().exists() {
         session::read_file_trimmed(&paths.visitor_etag())
     } else {
         None
     };
-    let reply = api.relay_route(&session.token, etag.as_deref())?;
+    let reply = api.relay_route(&session.token, etag.as_deref(), chained)?;
     let _g = session::lock(paths)?;
     if !Session::is_current(paths, &session.id) {
         return Ok(VisitorSync::Superseded);
     }
     match reply {
-        RelayFetch::NotModified => Ok(VisitorSync::Unchanged),
+        RelayFetch::NotModified => {
+            if read_info(paths).is_some_and(|info| info.transport == "relay" && info.hops.len() == hop_count) {
+                return Ok(VisitorSync::Unchanged);
+            }
+            remove_config_files(paths);
+            Ok(VisitorSync::Unavailable("The selected relay route needs fresh configuration.".into()))
+        }
         RelayFetch::NotAvailable => {
             remove_config_files(paths);
             Ok(VisitorSync::Unavailable(
@@ -417,8 +435,12 @@ pub fn sync_relay(paths: &Paths, session: &Session) -> Result<VisitorSync> {
             let mut spec: VisitorSpec =
                 serde_json::from_slice(&body).context("relay settings are not valid JSON")?;
             spec.transport = "relay".into();
+            if spec.hops.len() != hop_count {
+                remove_config_files(paths);
+                return Ok(VisitorSync::Unavailable("This control plane did not provide the selected relay route.".into()));
+            }
             spec.validate()?;
-            if !crate::sync::pin_relay_identity_locked(paths, session, spec.route_id)? {
+            if !crate::sync::pin_relay_identity_locked(paths, session, spec.route_id, chained)? {
                 remove_config_files(paths);
                 return Ok(VisitorSync::Unavailable(
                     "The selected relay was reassigned. Select its current line to reconnect.".into(),

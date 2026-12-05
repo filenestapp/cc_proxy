@@ -24,23 +24,32 @@ function setReading(id, reading, description, translate, language) {
 
 export function renderTopology(view, pending, stopping, translate, language) {
   const route = view.route || {};
-  const line = route.relay;
   const switching = pending === "set_route_preference" || view.tunnel === "connecting" || view.tunnel === "starting";
   const changing = Boolean(stopping || switching || pending === "disconnect" || pending === "logout");
   const active = changing ? null : route.effective;
-  const requested = route.requested === "relay" ? "relay" : "direct";
-  const relayed = active ? active === "relay" : requested === "relay";
+  const requested = ["relay", "relay_chain"].includes(route.requested) ? route.requested : "direct";
+  const path = active || requested;
+  const chained = path === "relay_chain";
+  const relayed = path === "relay" || chained;
+  const line = chained ? route.chain : route.relay;
+  const [firstHop, nextHop] = line?.hops || [];
   const plot = byId("route-plot");
-  plot.dataset.path = relayed ? "relay" : "direct";
+  plot.dataset.path = chained ? "chain" : relayed ? "relay" : "direct";
   plot.dataset.active = String(Boolean(active));
 
   const select = byId("route-choice");
   const relayOption = byId("route-relay-option");
-  relayOption.textContent = line?.name || translate("route_relay_unavailable");
-  relayOption.disabled = !line || line.exit_state !== "ready";
+  relayOption.textContent = route.relay?.name || translate("route_relay_unavailable");
+  relayOption.disabled = route.relay?.exit_state !== "ready";
+  const chainOption = byId("route-chain-option");
+  if (chainOption) {
+    chainOption.textContent = route.chain?.name || translate("route_relay_chain");
+    chainOption.hidden = !route.chain && requested !== "relay_chain";
+    chainOption.disabled = route.chain?.exit_state !== "ready";
+  }
   select.value = requested;
   select.disabled = Boolean(pending || stopping || !view.has_assignment);
-  const labels = { direct: "route_public", p2p_direct: "route_p2p", relay: "route_relay" };
+  const labels = { direct: "route_public", p2p_direct: "route_p2p", relay: "route_relay", relay_chain: "route_relay_chain" };
   const state = labels[active] || (switching ? "route_switching" : view.tunnel === "failed" ? "route_unavailable" :
     view.want_connected ? "route_verifying" : "disconnected");
   const badge = byId("route-mode");
@@ -48,11 +57,14 @@ export function renderTopology(view, pending, stopping, translate, language) {
   badge.dataset.active = String(Boolean(active));
 
   byId("route-local-name").textContent = view.device || translate("this_computer");
-  byId("route-middle-name").textContent = line?.name || "—";
+  byId("route-middle-name").textContent = firstHop?.name || line?.name || "—";
+  if (byId("route-middle-role")) byId("route-middle-role").textContent = translate(chained ? "route_relay_first" : "route_relay");
+  if (byId("route-next-name")) byId("route-next-name").textContent = nextHop?.name || "—";
   byId("route-exit-name").textContent = view.exit_name || "—";
   for (const id of ["route-local-name", "route-middle-name", "route-exit-name"]) byId(id).title = byId(id).textContent;
   const stops = [{ role: "local", code: knownCode(view.topology_geo?.local) }];
-  if (relayed) stops.push({ role: "relay", code: relayCode(line?.region, language) });
+  if (relayed) stops.push({ role: "relay", code: relayCode(firstHop?.region || line?.region, language) });
+  if (chained) stops.push({ role: "relay_next", code: relayCode(nextHop?.region, language) });
   stops.push({ role: "exit", code: changing ? null : knownCode(view.topology_geo?.exit) });
   for (const stop of stops) {
     byId("route-" + stop.role + "-area").textContent = stop.code ? countryName(stop.code, language) : translate("route_unknown_area");
@@ -64,17 +76,20 @@ export function renderTopology(view, pending, stopping, translate, language) {
   const totalHelp = translate(https ? "route_https_help" : "route_total_exit_help");
   const ingress = relayed ? sample?.ingress : https ? null : sample?.total;
   const firstText = setReading("route-first", ingress, translate(relayed ? "route_first_link" : "route_total_exit_help"), translate, language);
-  const secondText = setReading("route-second", sample?.backhaul, translate("route_second_link"), translate, language);
+  const second = chained ? sample?.middle : sample?.backhaul;
+  const secondText = setReading("route-second", second, translate(chained ? "route_middle_link" : "route_second_link"), translate, language);
+  const lastText = chained ? setReading("route-third", sample?.backhaul, translate("route_last_link"), translate, language) : "";
   // A compatibility HTTPS sample includes the service beyond the exit. It
   // belongs in the footer, never on a physical device-to-exit segment.
   byId("route-first").hidden = !relayed;
   setReading("route-total", sample?.total, totalHelp, translate, language);
   byId("route-total-label").textContent = totalLabel;
   byId("route-total-label").title = totalHelp;
-  const edgeLabels = [ingress?.state === "ok" ? firstText : "", sample?.backhaul?.state === "ok" ? secondText : ""];
+  const edgeLabels = [ingress?.state === "ok" ? firstText : "", second?.state === "ok" ? secondText : "",
+    chained && sample?.backhaul?.state === "ok" ? lastText : ""];
   drawRouteMap(stops, edgeLabels, translate, language);
 
-  byId("route-retry").hidden = !(requested === "relay" && view.want_connected && view.tunnel === "failed");
+  byId("route-retry").hidden = !(requested !== "direct" && view.want_connected && view.tunnel === "failed");
   byId("route-retry").disabled = Boolean(pending || stopping);
   const button = byId("route-test");
   button.disabled = !sample || Boolean(sample.measuring) || changing;

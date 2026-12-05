@@ -47,6 +47,7 @@ struct App {
     expected_exit: Mutex<Option<(String, std::net::Ipv4Addr)>>,
     latency_device: Mutex<Option<latency::Capability>>,
     relay: Mutex<Option<(String, RelayView)>>,
+    relay_chain: Mutex<Option<(String, RelayView)>>,
     exit_observation: Mutex<Option<Observation>>,
     geography: Mutex<Option<geography::Observation>>,
     latency: Mutex<latency::Cache>,
@@ -129,6 +130,7 @@ struct RouteView {
     effective: Option<String>,
     generation: Option<String>,
     relay: Option<RelayView>,
+    chain: Option<RelayView>,
 }
 #[derive(Serialize)]
 struct View {
@@ -188,7 +190,7 @@ impl App {
             tunnel_message: String::new(),
             want_connected: false,
             route: RouteView { requested: session.as_ref().map(|session| route_preference(&self.paths, session)).unwrap_or_default(),
-                effective: None, generation: None, relay: None },
+                effective: None, generation: None, relay: None, chain: None },
             topology_geo: geography::display(self, session.as_ref()),
             message: self.message.lock().unwrap().clone(),
         };
@@ -199,7 +201,8 @@ impl App {
         if online {
             if let Ok(api) = Api::new(&session.server) {
                 let reply = api.me(&session.token);
-                let relay = api.relay_summary(&session.token);
+                let relay = api.relay_summary(&session.token, false);
+                let chain = api.relay_summary(&session.token, true);
                 let enroll = self.latency_device.lock().unwrap().as_ref().is_none_or(|c| c.needs_refresh(&session.id));
                 let capability = if enroll && matches!(&reply, Ok(Some(_))) {
                     api.enable_exit_latency(&session.token).ok()
@@ -226,6 +229,10 @@ impl App {
                                 *self.relay.lock().unwrap() = summary.clone().map(|line| (session.id.clone(), line));
                                 v.route.relay = summary;
                             }
+                            if let Ok(summary) = chain {
+                                *self.relay_chain.lock().unwrap() = summary.clone().map(|line| (session.id.clone(), line));
+                                v.route.chain = summary;
+                            }
                             if let Some(username) = me.login_username.filter(|_| session.login_username.is_none()) {
                                 if let Err(error) = session.save_login_username_locked(&self.paths, username.clone()) {
                                     eprintln!("Could not save the login username: {error}");
@@ -250,6 +257,10 @@ impl App {
         if v.route.relay.is_none() {
             v.route.relay = self.relay.lock().unwrap().as_ref().filter(|(id, _)| id == &session.id).map(|(_, relay)| relay.clone());
         }
+        if v.route.chain.is_none() {
+            v.route.chain = self.relay_chain.lock().unwrap().as_ref()
+                .filter(|(id, _)| id == &session.id).map(|(_, route)| route.clone());
+        }
         let status = self.current_status();
         v.want_connected = commands::connection_requested(&self.paths, status.as_ref());
         if let Some(status) = status {
@@ -272,20 +283,29 @@ impl App {
                 let verified = !mismatch && (matches!(v.public_exit, PublicExit::Verified(_)) ||
                     v.latency.as_ref().is_some_and(latency::Display::verified));
                 let info = visitor::read_info(&self.paths);
-                let relay = info.as_ref().is_some_and(|i| i.transport == "relay");
+                let active = match info.as_ref() {
+                    Some(i) if i.transport == "relay" && i.hops.len() == 2 => RoutePreference::RelayChain,
+                    Some(i) if i.transport == "relay" => RoutePreference::Relay,
+                    _ => RoutePreference::Direct,
+                };
                 if mismatch {
                     v.tunnel = "failed".into();
                     v.tunnel_message = "The observed public exit differs from the assigned address.".into();
-                } else if (v.route.requested == RoutePreference::Relay) != relay {
+                } else if v.route.requested != active {
                     v.tunnel = if matches!(v.message, Some(AppMessage::RelayUnavailable(_))) { "failed" } else { "connecting" }.into();
-                } else if relay && !verified {
+                } else if active.uses_relay() && !verified {
                     v.tunnel = "connecting".into();
                 } else if verified {
-                    v.route.effective = Some(if relay { "relay" } else if info.is_some() { "p2p_direct" } else { "direct" }.into());
+                    v.route.effective = Some(match active {
+                        RoutePreference::RelayChain => "relay_chain",
+                        RoutePreference::Relay => "relay",
+                        RoutePreference::Direct if info.is_some() => "p2p_direct",
+                        RoutePreference::Direct => "direct",
+                    }.into());
                 }
             }
         }
-        if v.route.requested == RoutePreference::Relay && matches!(v.message, Some(AppMessage::RelayUnavailable(_))) {
+        if v.route.requested.uses_relay() && matches!(v.message, Some(AppMessage::RelayUnavailable(_))) {
             v.tunnel = "failed".into();
             v.route.effective = None;
         }
@@ -495,6 +515,7 @@ fn main() {
         expected_exit: Mutex::new(None),
         latency_device: Mutex::new(None),
         relay: Mutex::new(None),
+        relay_chain: Mutex::new(None),
         exit_observation: Mutex::new(None),
         geography: Mutex::new(None),
         latency: Mutex::new(latency::Cache::default()),

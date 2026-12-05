@@ -92,6 +92,7 @@ fn measure_native_lab_path() {
         server_addr: "127.0.0.1".into(),
         server_port: ingress_port,
         tls_server_name: "frps".into(),
+        hops: Vec::new(),
     };
     let exit = exit_rtt(&config, &fingerprint, &singbox).expect("measure active exit path");
     let ingress = ingress_rtt(&relay, &ca).expect("measure authenticated relay ingress");

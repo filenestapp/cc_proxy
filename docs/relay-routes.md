@@ -59,6 +59,21 @@ The console can revoke one installation. Revocation disables its active line
 and invalidates that node's credential. This release assigns one active relay
 per exit. A prepared line can come online alongside a configured line.
 
+## Configure a two-hop route
+
+Enroll two relays for the same exit and bring both online. The first relay
+needs a forwarding-capable Agent. In the exit host detail, open **Configure
+two-hop relay** and select the first and second relays in traffic order. The
+second relay provides the existing STCP connection to the assigned exit.
+Selecting a different second relay activates it for that exit.
+
+The first relay forwards TCP from its assigned ingress port to the
+certificate-verified address of the second relay. The client authenticates
+the second relay over that stream. The desktop offers the two-hop route once
+the first relay has reported a recent successful check and the second relay
+is ready. Its separate route identity lets clients select it independently
+of the single-hop route.
+
 ## Set up one relay ingress
 
 Run frps on a host with a stable DNS name or IPv4 address. Configure a TLS

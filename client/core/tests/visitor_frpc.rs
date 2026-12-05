@@ -40,6 +40,7 @@ fn real_frpc_accepts_the_rendered_visitor() {
         route_revision: 0,
         route_name: String::new(),
         route_region: None,
+        hops: Vec::new(),
     };
     let conf = state.join("frpc-visitor.toml");
     fs::write(&conf, render_toml(&spec, &ca).unwrap()).unwrap();

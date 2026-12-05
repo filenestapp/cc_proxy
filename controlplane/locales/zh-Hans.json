@@ -1,6 +1,16 @@
 {
   "name": "简体中文",
   "messages": {
+    "Two-hop relay": "两跳中继",
+    "Configure two-hop relay": "配置两跳线路",
+    "First relay": "第一跳中继",
+    "Second relay": "第二跳中继",
+    "Select two distinct relays in order.": "请按顺序选择两台不同的中继。",
+    "Remove two-hop relay": "移除两跳线路",
+    "Remove": "移除",
+    "Clients using this two-hop route will need to choose another route.": "使用这条两跳线路的客户端需要重新选择线路。",
+    "Choose the two relays in forwarding order.": "按转发顺序选择两台中继。",
+    "Bring two relays online, including a first relay that supports forwarding.": "请先让两台中继上线，第一跳需要支持转发。",
     "Egress topology": "出口线路拓扑",
     "Agent management": "控制端管理连线",
     "P2P direct (XTCP)": "P2P 直连（XTCP）",
