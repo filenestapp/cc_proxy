@@ -16,7 +16,9 @@ const INSTALL_GRACE: Duration = Duration::from_secs(30);
 const RETRY_MIN: Duration = Duration::from_secs(60);
 const RETRY_MAX: Duration = Duration::from_secs(60 * 60);
 
-pub(crate) const CONFIGURED: bool = option_env!("AIFREE_UPDATER_PUBLIC_KEY").is_some();
+pub(crate) fn configured(config: &tauri::Config) -> bool {
+    config.plugins.0.contains_key("updater")
+}
 
 #[derive(Default)]
 struct Gate {
@@ -260,7 +262,7 @@ impl PendingUpdate {
 }
 
 async fn check(app: &AppHandle, pending: &PendingUpdate) -> Result<CheckResult, String> {
-    if !CONFIGURED || pending.deferred() {
+    if !configured(app.config()) || pending.deferred() {
         return Ok(CheckResult::Offer(None));
     }
     if let Some(update) = pending.cached() {
@@ -296,7 +298,7 @@ async fn install(
     pending: &PendingUpdate,
     require_presentation: bool,
 ) -> Result<(), InstallResult> {
-    if !CONFIGURED {
+    if !configured(app_handle.config()) {
         return Err(InstallResult::Failed);
     }
     if app.tunnel.owns_connection() || app.current_status().is_some_and(|status| status.is_active()) {
@@ -341,7 +343,7 @@ fn next_backoff(current: Duration) -> Duration {
 /// disconnected. Terminal failures clear the cached release and use a bounded retry delay so a
 /// repaired feed is fetched again rather than repeatedly installing stale bytes.
 pub(crate) fn start_automatic_updates(app_handle: AppHandle) {
-    if !CONFIGURED {
+    if !configured(app_handle.config()) {
         return;
     }
     tauri::async_runtime::spawn(async move {
@@ -419,10 +421,24 @@ pub(crate) fn defer_update(pending: State<'_, PendingUpdate>) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::{
-        next_backoff, Gate, InstallResult, PendingUpdate, CHECK_EVERY, INSTALL_GRACE,
+        configured, next_backoff, Gate, InstallResult, PendingUpdate, CHECK_EVERY, INSTALL_GRACE,
         PRESENTATION_RETRY, RETRY_MAX, RETRY_MIN,
     };
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn updater_activation_uses_the_embedded_configuration() {
+        let mut config = tauri::Config::default();
+        assert!(!configured(&config));
+        config.plugins.0.insert(
+            "updater".into(),
+            serde_json::json!({
+                "pubkey": "fixture key",
+                "endpoints": ["https://downloads.example.invalid/stable.json"]
+            }),
+        );
+        assert!(configured(&config));
+    }
 
     #[test]
     fn gate_serializes_check_and_install() {

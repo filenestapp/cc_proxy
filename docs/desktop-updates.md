@@ -2,7 +2,8 @@
 
 The desktop app uses Tauri's signed updater. A release-only configuration points the app at
 `https://downloads.aifree.sg/desktop/stable.json`. The app keeps the public verification key in
-the signed executable and verifies every downloaded update before it installs anything.
+the signed executable and verifies every downloaded update before it installs anything. The
+embedded release configuration enables the updater on every platform.
 
 ## Release prerequisites
 
@@ -30,8 +31,8 @@ The following are external release inputs and are intentionally absent from the 
    verifies the Windows Authenticode signatures before signing the installer for updates. Linux
    packages rely on the updater signature.
 
-The existing 0.1.0 application did not contain an updater. Customers need a one-time manual
-installation of an updater-capable release before later releases can update themselves.
+The 0.1.0 application and the Windows and macOS packages of 0.2.5 require a one-time manual
+installation of the current package before the app can receive later updates.
 
 ## Publishing
 
