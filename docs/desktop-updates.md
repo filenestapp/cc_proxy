@@ -58,6 +58,10 @@ macOS application-bundle archive. The release artifact also includes the univers
 first-install packages. Windows uses Tauri's passive installer mode and may show installer progress
 while it applies the update.
 
+For a Windows packaging correction before the version is published, the `windows_only` input
+rebuilds both signed NSIS installers. Reuse the other platforms' artifacts only if their
+source and build configuration match, and regenerate the manifest with the verified replacement files.
+
 The same workflow produces separate `aifree-cli-<version>-linux-x86_64` and `aifree-cli-<version>-linux-arm64`
 artifacts. Publish their archives and checksum files together at versioned HTTPS URLs under `/cli/`. Link those
 URLs from the server CLI download entry. The [client instructions](../client/README.md) describe the SSH install
