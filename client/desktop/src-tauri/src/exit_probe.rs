@@ -1,4 +1,4 @@
-use crate::{geography, sidecar, App};
+use crate::{geography, latency::EXIT_SETUP_BUDGET, sidecar, App};
 use ccproxy_core::{runtime, session::Session, supervisor::Status, visitor};
 use serde::Serialize;
 use std::io::Read;
@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const IP_CHECK_URLS: [&str; 2] = ["https://v4.ident.me/", "https://api.ipify.org"];
-const LOOKUP_TIMEOUT: Duration = Duration::from_secs(6);
 
 #[derive(Serialize)]
 #[serde(tag = "state", content = "ip", rename_all = "snake_case")]
@@ -154,7 +153,8 @@ fn lookup(binary: &Path, config_path: &Path, fingerprint: &str) -> Option<(Ipv4A
     let config = runtime::read_client_config(config_path).ok()?;
     let outbound = runtime::render_exit_probe(&config, fingerprint).ok()?;
     if let Some(trace) =
-        fetch_text(binary, &outbound, "egress", geography::TRACE_URL).and_then(|body| geography::parse_trace(&body))
+        fetch_text(binary, &outbound, "egress", geography::TRACE_URL, EXIT_SETUP_BUDGET)
+            .and_then(|body| geography::parse_trace(&body))
     {
         if let std::net::IpAddr::V4(ip) = trace.address {
             return Some((ip, trace.country));
@@ -163,10 +163,10 @@ fn lookup(binary: &Path, config_path: &Path, fingerprint: &str) -> Option<(Ipv4A
     // The original IP-only services can still verify an IPv4 when region data is unavailable.
     IP_CHECK_URLS
         .iter()
-        .find_map(|url| public_ipv4(&fetch_text(binary, &outbound, "egress", url)?).map(|ip| (ip, None)))
+        .find_map(|url| public_ipv4(&fetch_text(binary, &outbound, "egress", url, EXIT_SETUP_BUDGET)?).map(|ip| (ip, None)))
 }
 
-pub(super) fn fetch_text(binary: &Path, probe: &serde_json::Value, outbound: &str, url: &str) -> Option<String> {
+pub(super) fn fetch_text(binary: &Path, probe: &serde_json::Value, outbound: &str, url: &str, timeout: Duration) -> Option<String> {
     let mut command = Command::new(binary);
     command
         .args(["-c", "stdin", "tools", "fetch", "--outbound", outbound, url])
@@ -189,7 +189,7 @@ pub(super) fn fetch_text(binary: &Path, probe: &serde_json::Value, outbound: &st
                     return (body.len() <= 2048).then_some(body);
                 }
                 Ok(Some(_)) => return None,
-                Ok(None) if start.elapsed() < LOOKUP_TIMEOUT => std::thread::sleep(Duration::from_millis(50)),
+                Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(50)),
                 _ => break,
             }
         }

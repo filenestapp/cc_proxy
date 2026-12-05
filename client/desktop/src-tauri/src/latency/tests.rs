@@ -1,9 +1,67 @@
-use super::{choose_total, exit_rtt, https_rtt, ingress_rtt, State, TotalMethod, DEADLINE};
+use super::{choose_total, exit_rtt, https_rtt, ingress_rtt, Display, Reading, State, TotalMethod, DEADLINE};
 use ccproxy_core::visitor::RelayTarget;
 use std::env;
 use std::fs;
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
+
+#[test]
+fn a_relay_reading_requires_an_acknowledgment_of_the_same_ping() {
+    struct Peer {
+        request: Vec<u8>,
+        stale_nonce: bool,
+    }
+    impl Write for Peer {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.request.extend(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Read for Peer {
+        fn read(&mut self, response: &mut [u8]) -> io::Result<usize> {
+            assert_eq!(&self.request[..8], &[0, 2, 0, 1, 0, 0, 0, 0]);
+            response.copy_from_slice(&self.request);
+            response[3] = 2;
+            if self.stale_nonce {
+                response[8] ^= 1;
+            }
+            Ok(response.len())
+        }
+    }
+    assert!(super::relay_ping(&mut Peer { request: Vec::new(), stale_nonce: false }).is_ok());
+    let error = super::relay_ping(&mut Peer { request: Vec::new(), stale_nonce: true }).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn refreshing_hides_failed_and_expired_readings_and_retains_a_fresh_sample() {
+    let now = 100_000;
+    let mut last = Display {
+        path_confirmed: true,
+        measuring: true,
+        total: Reading { state: State::Timeout, ms: None, at_ms: Some(now - 100) },
+        total_method: Some(TotalMethod::Https),
+        ingress: Reading { state: State::Ok, ms: Some(44.), at_ms: Some(now - 100) },
+        backhaul: Reading { state: State::Ok, ms: Some(47.), at_ms: Some(1) },
+    };
+
+    let view = last.snapshot(now);
+    assert!(view.verified());
+    assert_eq!(view.total.state, State::Pending);
+    assert!(view.total_method.is_none());
+    assert_eq!(view.ingress.ms, Some(44.));
+    assert_eq!(view.backhaul.state, State::Pending);
+
+    last.measuring = false;
+    let view = last.snapshot(now);
+    assert_eq!(view.total.state, State::Timeout);
+    assert!(matches!(view.total_method, Some(TotalMethod::Https)));
+    assert_eq!(view.backhaul.state, State::Stale);
+}
 
 fn required_path(name: &str) -> PathBuf {
     PathBuf::from(env::var(name).unwrap_or_else(|_| panic!("{name} is required")))

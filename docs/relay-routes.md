@@ -139,12 +139,15 @@ relay visitor and restores the direct route.
 
 | Desktop reading | Measurement |
 | --- | --- |
-| Device to relay | Time to establish a TCP connection to the configured ingress. The client accepts the measurement after validating the relay certificate on the same connection. |
+| Device to relay | A Yamux ping and matching acknowledgment from the configured relay over an established TLS connection. The timed exchange follows certificate verification and a warm-up ping. |
 | Relay to exit | An authenticated challenge from the relay observer over the existing STCP backhaul to the exit Agent. |
 | Exit round trip | A warmed DNS exchange answered by the assigned exit over the selected transport. This requires a control plane and exit configuration that support the responder. |
 | HTTPS via exit | A warmed HTTP/1.1 request to `https://aifree.sg/robots.txt` sent through the active, fingerprint-verified egress. This includes the network beyond the exit. |
 
 The segment readings and the exit round trip come from independent probes.
+For the exit round trip and HTTPS readings, the helper can spend up to twelve
+seconds starting and warming the connection. The timed request has a separate
+five-second deadline.
 On Windows the endpoint probes use a temporary loopback listener that forwards
 only to the measurement destination over the active, fingerprint-verified egress.
 

@@ -80,6 +80,11 @@ export function renderTopology(view, pending, stopping, translate, language) {
   button.disabled = !sample || Boolean(sample.measuring) || changing;
   button.setAttribute("aria-busy", String(Boolean(sample?.measuring)));
   const time = sample?.total?.at_ms;
-  byId("route-tested").textContent = sample?.measuring ? translate("route_measuring") :
-    time ? translate("route_tested") + " " + new Date(time).toLocaleTimeString(language, {hour:"2-digit",minute:"2-digit",second:"2-digit"}) : "";
+  const tested = byId("route-tested");
+  if (sample?.measuring) {
+    tested.textContent = sample.total?.state === "ok" ? translate("route_measuring") : "";
+  } else {
+    tested.textContent = time ? translate("route_tested") + " " +
+      new Date(time).toLocaleTimeString(language, {hour:"2-digit",minute:"2-digit",second:"2-digit"}) : "";
+  }
 }
