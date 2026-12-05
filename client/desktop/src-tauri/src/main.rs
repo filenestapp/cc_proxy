@@ -503,7 +503,8 @@ fn main() {
     });
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| tray::show_window(app)));
-    if updates::CONFIGURED {
+    let context = tauri::generate_context!();
+    if updates::configured(context.config()) {
         builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     }
     builder
@@ -535,7 +536,7 @@ fn main() {
             latency::test_route_latency, netcheck::run_environment_check, updates::check_for_update, updates::install_update,
             updates::defer_update, updates::update_state,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("building the app")
         .run(|handle, event| match event {
             tauri::RunEvent::Exit => {
