@@ -13,6 +13,8 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEADLINE: Duration = Duration::from_secs(5);
+// Starting the helper and warming the exit connection have their own budget.
+pub(super) const EXIT_SETUP_BUDGET: Duration = Duration::from_secs(12);
 const REFRESH: Duration = Duration::from_secs(30);
 const FRESH: Duration = Duration::from_secs(60);
 const QUESTION: &[u8] = b"\x03rtt\x06aifree\x07invalid\x00\x00\x01\x00\x01";
@@ -109,6 +111,20 @@ impl Display {
     pub(super) fn verified(&self) -> bool {
         self.path_confirmed
     }
+
+    fn snapshot(&self, now: u64) -> Self {
+        let mut view = self.clone();
+        for reading in [&mut view.total, &mut view.ingress, &mut view.backhaul] {
+            reading.expire(now);
+            if view.measuring && reading.state != State::Ok {
+                *reading = Reading::empty(State::Pending);
+            }
+        }
+        if view.total.state == State::Pending {
+            view.total_method = None;
+        }
+        view
+    }
 }
 
 impl Default for Display {
@@ -138,12 +154,7 @@ pub(super) fn display(app: &App) -> Option<Display> {
     if cache.target.as_ref() != Some(&current) {
         return Some(Display::default());
     }
-    let mut view = cache.result.clone();
-    let now = now_ms();
-    for reading in [&mut view.total, &mut view.ingress, &mut view.backhaul] {
-        reading.expire(now);
-    }
-    Some(view)
+    Some(cache.result.snapshot(now_ms()))
 }
 
 #[tauri::command]
@@ -379,7 +390,7 @@ fn https_rtt(client_config: &Path, fingerprint: &str, binary: &Path) -> io::Resu
         fingerprint,
         binary,
         "aifree.sg:443",
-        Duration::from_secs(8),
+        EXIT_SETUP_BUDGET,
         |transport, send| {
             let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
             let mut config =
@@ -437,8 +448,28 @@ fn resolve(host: &str, end: Instant, busy: &'static AtomicBool) -> io::Result<Ve
         .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
 }
 
-// Time TCP connection establishment, then verify TLS on that socket before
-// accepting the sample. DNS and TLS negotiation have separate setup costs.
+// frps serves Yamux on a verified TLS connection. Its ping header carries a
+// nonce in the length field and has no payload or stream.
+fn relay_ping(stream: &mut (impl Read + Write)) -> io::Result<Duration> {
+    let mut frame = [0u8; 12];
+    frame[1] = 2; // Ping
+    frame[3] = 1; // SYN
+    getrandom::fill(&mut frame[8..]).map_err(|_| invalid())?;
+    let start = Instant::now();
+    stream.write_all(&frame)?;
+    stream.flush()?;
+    let mut response = [0; 12];
+    stream.read_exact(&mut response)?;
+    let elapsed = start.elapsed();
+    frame[3] = 2; // ACK
+    if response != frame {
+        return Err(invalid());
+    }
+    Ok(elapsed)
+}
+
+// A TCP handshake may be completed by a local proxy. Time a response sent by
+// the relay itself after TLS authentication and a warm-up ping.
 fn ingress_rtt(line: &visitor::RelayTarget, ca: &Path) -> io::Result<Duration> {
     let end = Instant::now() + DEADLINE;
     let mut roots = rustls::RootCertStore::empty();
@@ -455,7 +486,6 @@ fn ingress_rtt(line: &visitor::RelayTarget, ca: &Path) -> io::Result<Duration> {
     static RESOLVING: AtomicBool = AtomicBool::new(false);
     for addr in resolve(&format!("{}:{}", line.server_addr, line.server_port), end, &RESOLVING)? {
         let budget = remaining(end)?;
-        let start = Instant::now();
         let mut socket = match TcpStream::connect_timeout(&addr, budget) {
             Ok(s) => s,
             Err(e) => {
@@ -463,7 +493,6 @@ fn ingress_rtt(line: &visitor::RelayTarget, ca: &Path) -> io::Result<Duration> {
                 continue;
             }
         };
-        let connected_in = start.elapsed();
         socket.set_write_timeout(Some(remaining(end)?))?;
         // frps accepts its explicit TLS discriminator before a normal TLS handshake.
         let mut tls = rustls::ClientConnection::new(config.into(), server).map_err(|_| invalid())?;
@@ -475,8 +504,15 @@ fn ingress_rtt(line: &visitor::RelayTarget, ca: &Path) -> io::Result<Duration> {
             socket.set_write_timeout(Some(remaining(end)?))?;
             tls.complete_io(&mut socket)?;
         }
+        let mut stream = rustls::StreamOwned::new(tls, socket);
+        let mut sample = Duration::ZERO;
+        for _ in 0..2 {
+            stream.sock.set_read_timeout(Some(remaining(end)?))?;
+            stream.sock.set_write_timeout(Some(remaining(end)?))?;
+            sample = relay_ping(&mut stream)?;
+        }
         remaining(end)?;
-        return Ok(connected_in);
+        return Ok(sample);
     }
     Err(error)
 }
@@ -585,7 +621,7 @@ fn exit_rtt(client_config: &Path, fingerprint: &str, binary: &Path) -> io::Resul
         fingerprint,
         binary,
         "192.0.2.254:53053",
-        DEADLINE,
+        EXIT_SETUP_BUDGET,
         |mut transport, send| {
             exchange(&mut transport)?;
             send.send(ProbeEvent::Warm).map_err(|_| invalid())?;

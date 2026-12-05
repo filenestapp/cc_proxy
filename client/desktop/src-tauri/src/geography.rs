@@ -123,7 +123,7 @@ pub(super) fn monitor(app: Arc<App>) {
             }
             *cache = None;
         }
-        let country = exit_probe::fetch_text(&binary, &direct, "direct", TRACE_URL)
+        let country = exit_probe::fetch_text(&binary, &direct, "direct", TRACE_URL, Duration::from_secs(6))
             .and_then(|body| parse_trace(&body))
             .and_then(|trace| trace.country);
         if Session::is_current(&app.paths, &session.id) && network_key() == network {

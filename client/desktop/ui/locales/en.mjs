@@ -17,7 +17,7 @@ export default {
   route_total_exit: "Exit round trip",
   route_total_https: "HTTPS via exit",
   route_total_exit_help: "Round trip measured independently over the active path to the exit.",
-  route_first_link: "Device to relay · TCP connection time",
+  route_first_link: "Device to relay · verified round trip",
   route_second_link: "Relay to exit · last reported round trip",
   route_tested: "Tested",
   route_measuring: "Measuring…",
