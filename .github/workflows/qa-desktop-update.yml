@@ -17,7 +17,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: aifree-update-x86_64-pc-windows-msvc
-          run-id: 47479287942
+          run-id: 47487755977
           github-token: ${{ github.token }}
           path: candidate
       - name: Verify the installed signed x64 release checks the update feed
