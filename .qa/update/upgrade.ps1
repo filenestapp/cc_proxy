@@ -9,8 +9,10 @@ $old = Join-Path $root 'old.exe'
 $hostsFile = Join-Path $env:WINDIR 'System32/drivers/etc/hosts'
 $hostsBefore = [System.IO.File]::ReadAllBytes($hostsFile)
 $log = Join-Path $root 'https.log'
+$desktopLog = Join-Path $root 'desktop.log'
 $server = $null
-$runnerCertificate = $null
+$oldApp = $null
+$runnerCertificates = @()
 
 function Assert-Signed([string] $file) {
     $signature = Get-AuthenticodeSignature -LiteralPath $file
@@ -63,7 +65,10 @@ try {
         & $openssl x509 -req -days 1 -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -extfile certificate.ext -out server.crt 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'Fixture HTTPS certificate signing failed' }
         Remove-Item -LiteralPath ca.key, server.csr
-        $runnerCertificate = Import-Certificate -FilePath (Join-Path $root 'ca.crt') -CertStoreLocation Cert:\LocalMachine\Root
+        foreach ($store in @('Cert:\LocalMachine\Root', 'Cert:\CurrentUser\Root')) {
+            $certificate = Import-Certificate -FilePath (Join-Path $root 'ca.crt') -CertStoreLocation $store
+            $runnerCertificates += "$store\$($certificate.Thumbprint)"
+        }
     } finally {
         Pop-Location
     }
@@ -82,7 +87,10 @@ try {
     } until ($ready -or $server.HasExited -or [DateTime]::UtcNow -gt $deadline)
     if (-not $ready) { throw 'Private HTTPS feed failed to start' }
 
-    $oldApp = Start-Process -FilePath $desktop -PassThru
+    $env:SSL_CERT_FILE = Join-Path $root 'ca.crt'
+    $env:NO_PROXY = $origin
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--disable-gpu'
+    $oldApp = Start-Process -FilePath $desktop -PassThru -RedirectStandardError $desktopLog
     $deadline = [DateTime]::UtcNow.AddSeconds(125)
     do {
         Start-Sleep -Seconds 2
@@ -98,14 +106,18 @@ try {
             Write-Output 'Installed signed Windows x64 0.2.5, fetched and installed signed 0.2.6, and reopened the feed after restart with the same profile.'
             exit 0
         }
+        if ($payload -eq 0 -and $oldApp.HasExited) {
+            throw "The baseline GUI exited before fetching the update ($($oldApp.ExitCode))"
+        }
     } until ([DateTime]::UtcNow -gt $deadline)
     throw 'The Windows client did not complete the updater acceptance check'
 } finally {
     if (Test-Path $log) { Get-Content -LiteralPath $log -Tail 15 }
+    if (Test-Path $desktopLog) { Get-Content -LiteralPath $desktopLog -Tail 15 }
     if ($server -and -not $server.HasExited) { Stop-Process -Id $server.Id }
     Get-Process -Name 'ccproxy-desktop' -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -eq $desktop } | Stop-Process -ErrorAction SilentlyContinue
-    if ($runnerCertificate) { Remove-Item "Cert:\LocalMachine\Root\$($runnerCertificate.Thumbprint)" }
+    $runnerCertificates | ForEach-Object { Remove-Item -LiteralPath $_ }
     [System.IO.File]::WriteAllBytes($hostsFile, $hostsBefore)
     Clear-DnsClientCache
     $fixtureKey = Join-Path $root 'server.key'
