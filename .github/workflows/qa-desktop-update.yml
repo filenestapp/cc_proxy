@@ -1,0 +1,25 @@
+name: Windows signed updater acceptance
+on:
+  push:
+    branches: [codex/qa-026-desktop-update]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  upgrade:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: aifree-update-x86_64-pc-windows-msvc
+          run-id: 47477542859
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Update the published x64 client through its signed updater
+        shell: pwsh
+        run: ./.qa/update/upgrade.ps1
