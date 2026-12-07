@@ -34,11 +34,12 @@ type topologyRelay struct {
 }
 
 type topologyRelayNode struct {
-	Name    string `json:"name"`
-	Region  string `json:"region"`
-	Address string `json:"address"`
-	Port    int    `json:"port"`
-	State   string `json:"state"`
+	InstallationID int64  `json:"installation_id"`
+	Name           string `json:"name"`
+	Region         string `json:"region"`
+	Address        string `json:"address"`
+	Port           int    `json:"port"`
+	State          string `json:"state"`
 }
 
 func topologyTransportRoutes(ctx context.Context, db database, now float64) (map[string]*topologyRoutes, error) {
@@ -112,7 +113,7 @@ func topologyTransportRoutes(ctx context.Context, db database, now float64) (map
 			continue
 		}
 		routes.Prepared = append(routes.Prepared, topologyRelayNode{
-			Name: i.Name, Region: i.Region, Address: i.Address, Port: i.Port, State: i.state(now),
+			InstallationID: i.ID, Name: i.Name, Region: i.Region, Address: i.Address, Port: i.Port, State: i.state(now),
 		})
 	}
 	return out, nil

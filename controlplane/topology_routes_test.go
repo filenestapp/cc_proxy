@@ -83,7 +83,7 @@ func TestTopologySeparatesPublicEntriesAndRelayRoutes(t *testing.T) {
 		t.Fatalf("private exit relay: %+v", r)
 	}
 	if !slices.Equal(routes.Prepared, []topologyRelayNode{
-		{Name: "Hong Kong Relay", Region: "HK", Address: "staging.example.com", Port: 7003, State: "waiting"},
+		{InstallationID: issued.ID, Name: "Hong Kong Relay", Region: "HK", Address: "staging.example.com", Port: 7003, State: "waiting"},
 	}) {
 		t.Fatalf("prepared relays: %+v", routes.Prepared)
 	}
