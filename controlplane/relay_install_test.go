@@ -183,10 +183,21 @@ func TestManagedRelayRequiresAClaimedIngressAndVerifiedBackhaul(t *testing.T) {
 	installRequest(t, h, "PUT", host+"/relay", testAdminToken, object{"enabled": true}, 409)
 }
 
-func TestManagedRelayStagesWithoutReplacingCurrentRelay(t *testing.T) {
+func TestManagedRelayActivationKeepsIndependentRoutesOnTheSameExit(t *testing.T) {
 	s := testStore(t)
-	testHost(t, s, "exit", "192.0.2", 20440)
+	exitToken := testHost(t, s, "exit", "192.0.2", 20440)
 	testHost(t, s, "other", "198.51.100", 20444)
+	for _, user := range []string{"alice", "outside"} {
+		require(t, s.addUser(t.Context(), user, testPassword, "shared", 5))
+	}
+	_, err := s.assign(t.Context(), "alice", assignment{IP: ptr("192.0.2.3"), Port: ptr(integer(20440))}, false)
+	require(t, err)
+	_, err = s.assign(t.Context(), "outside", assignment{IP: ptr("198.51.100.3"), Port: ptr(integer(20444))}, false)
+	require(t, err)
+	device, _, err := s.loginUser(t.Context(), "alice", testPassword, "alice-desktop", "macos")
+	require(t, err)
+	outside, _, err := s.loginUser(t.Context(), "outside", testPassword, "outside-desktop", "macos")
+	require(t, err)
 	h := newAPI(s, testAdminToken, "", nil)
 	host := "/admin/hosts/exit"
 	ca := testCertPEM(t, true)
@@ -214,12 +225,89 @@ func TestManagedRelayStagesWithoutReplacingCurrentRelay(t *testing.T) {
 	installRequest(t, h, "POST", activation, testAdminToken,
 		object{"current_line_id": old.LineID, "current_revision": old.Revision + 1}, 409)
 	installRequest(t, h, "POST", activation, testAdminToken, expect, 200)
-	active, _, err := getRelay(t.Context(), s.pool, "exit")
+	installation, err := findRelayInstallation(t.Context(), s.pool, issued.ID)
 	require(t, err)
-	if active.LineID == old.LineID || active.Region != "HK" || active.AuthToken == old.AuthToken || active.MappingSecret == old.MappingSecret {
-		t.Fatal("replacement must have a fresh relay and credential identity")
+	if installation.LineID == nil {
+		t.Fatal("the second relay did not get a line")
 	}
-	installRequest(t, h, "GET", "/relay-observer/"+itoa(old.LineID)+"/config", observerToken(old), nil, 401)
+	active, found, err := getRelayLine(t.Context(), s.pool, "exit", *installation.LineID)
+	require(t, err)
+	if !found || active.LineID == old.LineID || active.Region != "HK" || active.AuthToken == old.AuthToken || active.MappingSecret == old.MappingSecret {
+		t.Fatal("the additional line must have its own relay and credential identity")
+	}
+	primary, _, err := getRelay(t.Context(), s.pool, "exit")
+	require(t, err)
+	if primary != old {
+		t.Fatal("activation changed the existing line")
+	}
+
+	installRequest(t, h, "GET", "/relay-observer/"+itoa(old.LineID)+"/config", observerToken(old), nil, 200)
 	installRequest(t, h, "GET", "/relay-observer/"+itoa(active.LineID)+"/config", observerToken(old), nil, 401)
-	installRequest(t, h, "PUT", host+"/relay", testAdminToken, object{"server_addr": "other.example.net"}, 409)
+	installRequest(t, h, "GET", "/relay-observer/"+itoa(active.LineID)+"/config", observerToken(active), nil, 200)
+	config := installRequest(t, h, "GET", install+"/config", key, nil, 200)
+	if !strings.Contains(config.Body.String(), observerToken(active)) || strings.Contains(config.Body.String(), observerToken(old)) {
+		t.Fatal("the additional Agent received the wrong observer credentials")
+	}
+	installRequest(t, h, "PUT", host+"/relay?line_id="+itoa(active.LineID), testAdminToken, object{"server_addr": "other.example.net"}, 409)
+
+	extra := installRequest(t, h, "GET", "/agent/relay-extra", exitToken, nil, 200)
+	var desired []relayDesired
+	require(t, json.Unmarshal(extra.Body.Bytes(), &desired))
+	if len(desired) != 1 || desired[0].LineID != active.LineID || len(desired[0].Mappings) != 1 {
+		t.Fatal("the exit did not receive the separate line")
+	}
+	for _, line := range []relaySettings{old, active} {
+		mappings, err := relayMappings(t.Context(), s.pool, line)
+		require(t, err)
+		installRequest(t, h, "POST", "/agent/relay/report", exitToken, object{
+			"line_id": line.LineID, "revision": line.Revision, "state": "ready", "registered": []string{mappings[0].ProxyName},
+		}, 200)
+		installRequest(t, h, "POST", "/relay-observer/"+itoa(line.LineID)+"/latency", observerToken(line), object{
+			"revision": line.Revision, "state": "ok", "rtt_ms": 10 + line.LineID, "measured_at": s.now(),
+		}, 204)
+	}
+	catalog := installRequest(t, h, "GET", "/v1/relay-paths", device, nil, 200)
+	var paths []relayPath
+	require(t, json.Unmarshal(catalog.Body.Bytes(), &paths))
+	if len(paths) != 2 || paths[0].ID != old.LineID || paths[1].ID != active.LineID ||
+		paths[0].ExitState != "ready" || paths[1].ExitState != "ready" || !paths[0].LegacyDefault {
+		t.Fatalf("expected two independently ready routes: %+v", paths)
+	}
+	for _, secret := range []string{old.AuthToken, old.MappingSecret, active.AuthToken, active.MappingSecret, "proxy_name", "ca_pem"} {
+		if strings.Contains(catalog.Body.String(), secret) {
+			t.Fatal("route catalog exposed credentials")
+		}
+	}
+	explicitPath := "/v1/relay-route?route_id=" + itoa(active.LineID)
+	read := func(path string) deviceRelay {
+		t.Helper()
+		rec := installRequest(t, h, "GET", path, device, nil, 200)
+		var route deviceRelay
+		require(t, json.Unmarshal(rec.Body.Bytes(), &route))
+		return route
+	}
+	defaultRoute, extraRoute := read("/v1/relay-route"), read(explicitPath)
+	if defaultRoute.LineID != old.LineID || extraRoute.LineID != active.LineID || defaultRoute.BindPort != extraRoute.BindPort ||
+		defaultRoute.SecretKey == extraRoute.SecretKey || defaultRoute.ServerAddr == extraRoute.ServerAddr {
+		t.Fatal("the visitors did not resolve to different relays on the same exit port")
+	}
+	installRequest(t, h, "GET", explicitPath, outside, nil, 204)
+	latency := installRequest(t, h, "GET", "/v1/relay-latency?route_id="+itoa(active.LineID), device, nil, 200)
+	if !jsonContains(latency.Body.Bytes(), "\"rtt_ms\":"+itoa(10+active.LineID)) {
+		t.Fatal("the extra route did not receive its own latency")
+	}
+	topology, err := topologyTransportRoutes(t.Context(), s.pool, s.now())
+	require(t, err)
+	if len(topology["exit"].Lines) != 2 || topology["exit"].Lines[1].Relay.InstallationID != issued.ID {
+		t.Fatal("the topology did not associate the additional node with its own line")
+	}
+	installRequest(t, h, "POST", "/agent/relay/report", exitToken, object{
+		"line_id": active.LineID, "revision": active.Revision, "state": "failed",
+	}, 200)
+	installRequest(t, h, "GET", explicitPath, device, nil, 409)
+	installRequest(t, h, "GET", "/v1/relay-route", device, nil, 200)
+	installRequest(t, h, "DELETE", host+"/relay?current_line_id="+itoa(active.LineID)+"&current_revision="+itoa(active.Revision), testAdminToken, nil, 200)
+	installRequest(t, h, "GET", explicitPath, device, nil, 204)
+	installRequest(t, h, "GET", "/v1/relay-route", device, nil, 200)
+	installRequest(t, h, "GET", "/v1/relay-latency?route_id="+itoa(old.LineID), device, nil, 200)
 }

@@ -160,20 +160,37 @@ func addRelayForwardConfiguration(ctx context.Context, db database, out object, 
 	return nil
 }
 
+func conflictingRelayForward(ctx context.Context, db database, node, editingChain int64) error {
+	var assigned bool
+	err := db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM relay_chain_hops
+		WHERE installation_id=$1 AND chain_id<>$2)`, node, editingChain).Scan(&assigned)
+	if err == nil && assigned {
+		err = failure(409, "the relay already forwards another route on this port")
+	}
+	return err
+}
+
+func requireRelayNotForwarding(ctx context.Context, db database, node int64) error {
+	return conflictingRelayForward(ctx, db, node, 0)
+}
+
 func (a *api) deviceChainLatency(req *apiRequest) (response, error) {
+	id, err := relayQueryID(req, "route_id")
+	if err != nil {
+		return response{}, err
+	}
 	ctx, now := req.Context(), a.store.now()
 	var out object
-	err := a.store.snapshot(ctx, func(tx pgx.Tx) error {
-		var line, revision int64
-		err := tx.QueryRow(ctx, `SELECT r.line_id,r.revision FROM devices d JOIN users u ON u.name=d.user_name
-			JOIN host_relay r ON r.host=u.host WHERE d.token_hash=$1 AND d.revoked_at IS NULL AND r.enabled`,
-			req.Device.TokenHash).Scan(&line, &revision)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+	err = a.store.snapshot(ctx, func(tx pgx.Tx) error {
+		assignment, err := deviceRelayAssignment(req, tx)
+		if err != nil || assignment.Host == nil || assignment.Port == nil {
 			return err
 		}
+		tail, found, err := findDeviceRelay(ctx, tx, *assignment.Host, true, id)
+		if err != nil || !found || !tail.Enabled {
+			return err
+		}
+		line, revision := tail.LineID, tail.Revision
 		chain, err := getRelayChain(ctx, tx, line)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -221,10 +238,17 @@ func (a *api) relayChainRoutes() {
 }
 
 func (a *api) relayChainGet(req *apiRequest) (response, error) {
-	ctx := req.Context()
+	id, err := relayQueryID(req, "line_id")
+	if err != nil {
+		return response{}, err
+	}
+	return a.relayChainView(req.Context(), req.PathValue("name"), id)
+}
+
+func (a *api) relayChainView(ctx context.Context, host string, lineID int64) (response, error) {
 	out := object{"transport": "none"}
 	err := a.store.snapshot(ctx, func(tx pgx.Tx) error {
-		tail, found, err := getRelay(ctx, tx, req.PathValue("name"))
+		tail, found, err := findDeviceRelay(ctx, tx, host, false, lineID)
 		if err != nil || !found {
 			return err
 		}
@@ -268,10 +292,14 @@ func (a *api) relayChainPut(req *apiRequest) (response, error) {
 	}
 
 	ctx, now, host := req.Context(), a.store.now(), req.PathValue("name")
+	var updatedLine int64
 	err := a.store.write(ctx, func(tx pgx.Tx) error {
-		tail, _, err := getRelay(ctx, tx, host)
+		tail, found, err := findDeviceRelay(ctx, tx, host, false, body.CurrentLineID)
 		if err != nil {
 			return err
+		}
+		if !found && body.CurrentLineID != 0 {
+			return failure(409, "the relay configuration changed; refresh and try again")
 		}
 		current, err := getRelayChain(ctx, tx, tail.LineID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -302,6 +330,18 @@ func (a *api) relayChainPut(req *apiRequest) (response, error) {
 			if position < len(ids)-1 && (!node.ChainCapable || !pilotRequest && !node.ChainProbe) {
 				return failure(409, "a relay before the final hop requires an Agent that supports forwarding and link probes")
 			}
+			if err := conflictingRelayForward(ctx, tx, node.ID, current.ID); err != nil {
+				return err
+			}
+			if node.LineID != nil && *node.LineID != tail.LineID {
+				existing, _, err := getRelayLine(ctx, tx, host, *node.LineID)
+				if err != nil {
+					return err
+				}
+				if position == len(ids)-1 || existing.Enabled {
+					return failure(409, "the relay already serves a separate route on this port")
+				}
+			}
 			endpoint := node.Address + ":" + strconv.Itoa(node.Port)
 			if endpoints[endpoint] {
 				return failure(400, "the relay endpoints must be different")
@@ -310,24 +350,26 @@ func (a *api) relayChainPut(req *apiRequest) (response, error) {
 			terminal = node
 		}
 		if tail.Enabled && slices.Equal(current.ids(), ids) {
+			updatedLine = tail.LineID
 			return nil
 		}
 
-		line := tail.LineID
-		if terminal.LineID == nil || *terminal.LineID != line || !tail.Enabled {
-			if _, err = tx.Exec(ctx, "DELETE FROM host_relay WHERE host=$1", host); err != nil {
-				return err
+		if terminal.LineID == nil || *terminal.LineID != tail.LineID {
+			if tail.LineID != 0 {
+				if _, err := tx.Exec(ctx, "DELETE FROM host_relay WHERE line_id=$1 AND host=$2", tail.LineID, host); err != nil {
+					return err
+				}
 			}
-			if err = attachRelayInstallation(ctx, tx, &terminal, now); err != nil {
-				return err
-			}
-			line = *terminal.LineID
 		}
-		if _, err = tx.Exec(ctx, "DELETE FROM relay_chains WHERE line_id=$1", line); err != nil || len(ids) == 1 {
+		if err := enableRelayInstallation(ctx, tx, &terminal, now); err != nil {
+			return err
+		}
+		updatedLine = *terminal.LineID
+		if _, err := tx.Exec(ctx, "DELETE FROM relay_chains WHERE line_id=$1", updatedLine); err != nil || len(ids) == 1 {
 			return err
 		}
 		var chainID int64
-		if err := tx.QueryRow(ctx, "INSERT INTO relay_chains(line_id,first_id) VALUES($1,$2) RETURNING id", line, ids[0]).Scan(&chainID); err != nil {
+		if err := tx.QueryRow(ctx, "INSERT INTO relay_chains(line_id,first_id) VALUES($1,$2) RETURNING id", updatedLine, ids[0]).Scan(&chainID); err != nil {
 			return err
 		}
 		for position, id := range ids[:len(ids)-1] {
@@ -341,7 +383,7 @@ func (a *api) relayChainPut(req *apiRequest) (response, error) {
 	if err != nil {
 		return response{}, err
 	}
-	return a.relayChainGet(req)
+	return a.relayChainView(ctx, host, updatedLine)
 }
 
 func (a *api) relayChainDelete(req *apiRequest) (response, error) {

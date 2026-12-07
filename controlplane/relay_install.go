@@ -323,17 +323,17 @@ func (a *api) relayInstallationClaim(r *apiRequest) (response, error) {
 func relayNodeConfiguration(ctx context.Context, db database, i relayInstallation) (response, error) {
 	data := object{"id": i.ID, "address": i.Address, "port": i.Port, "auth_token": i.FRPSToken}
 	if i.LineID != nil {
-		r, found, err := getRelay(ctx, db, i.Host)
+		r, found, err := getRelayLine(ctx, db, i.Host, *i.LineID)
 		if err != nil {
 			return response{}, err
 		}
-		if found && r.LineID == *i.LineID && r.Enabled {
+		if found && r.Enabled {
 			probe := relayProbeConfiguration(r)
 			probe["observer_token"] = observerToken(r)
 			data["observer"] = probe
 		}
 	}
-	if i.ChainCapable && i.LineID == nil {
+	if i.ChainCapable && data["observer"] == nil {
 		if err := addRelayForwardConfiguration(ctx, db, data, i); err != nil {
 			return response{}, err
 		}
@@ -430,6 +430,18 @@ func attachRelayInstallation(ctx context.Context, tx pgx.Tx, i *relayInstallatio
 	return bumpVersion(ctx, tx)
 }
 
+func enableRelayInstallation(ctx context.Context, tx pgx.Tx, node *relayInstallation, now float64) error {
+	if node.LineID == nil {
+		return attachRelayInstallation(ctx, tx, node, now)
+	}
+	tag, err := tx.Exec(ctx, `UPDATE host_relay SET enabled=true,revision=revision+1,updated_at=$2
+		WHERE line_id=$1 AND NOT enabled`, *node.LineID, now)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	return bumpVersion(ctx, tx)
+}
+
 func (a *api) relayInstallationActivate(r *apiRequest) (response, error) {
 	id, err := relayInstallID(r)
 	if err != nil {
@@ -454,22 +466,23 @@ func (a *api) relayInstallationActivate(r *apiRequest) (response, error) {
 		if !i.online(now) {
 			return failure(409, "the relay installation must be online before activation")
 		}
+		if i.LineID != nil {
+			line, _, err := getRelayLine(ctx, tx, i.Host, *i.LineID)
+			if err != nil || line.Enabled {
+				return err
+			}
+		}
 		active, _, err := getRelay(ctx, tx, i.Host)
 		if err != nil {
 			return err
 		}
-		if i.LineID != nil && *i.LineID == active.LineID {
-			return nil
-		}
 		if expected.LineID != active.LineID || expected.Revision != active.Revision {
-			return failure(409, "the current relay changed; refresh and try again")
+			return failure(409, "the default relay changed; refresh and try again")
 		}
-		if active.LineID != 0 {
-			if _, err = tx.Exec(ctx, "DELETE FROM host_relay WHERE line_id=$1", active.LineID); err != nil {
-				return err
-			}
+		if err := requireRelayNotForwarding(ctx, tx, i.ID); err != nil {
+			return err
 		}
-		return attachRelayInstallation(ctx, tx, &i, now)
+		return enableRelayInstallation(ctx, tx, &i, now)
 	}))
 }
 
