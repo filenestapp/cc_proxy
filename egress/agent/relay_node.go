@@ -291,6 +291,7 @@ type relayNodeProcess struct {
 
 func launchRelayNodeProcess(ctx context.Context, executable, config string) (*relayNodeProcess, error) {
 	cmd := exec.CommandContext(ctx, executable, "-c", config)
+	configureChild(cmd)
 	// Configuration and vendor diagnostics can include authentication material.
 	if err := cmd.Start(); err != nil {
 		return nil, err
