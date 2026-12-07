@@ -564,7 +564,8 @@ fn reported_rtt(app: &App, line: &visitor::RelayTarget) -> (Vec<Reading>, Readin
         .resolver(move |host: &str| resolve(host, end, &RESOLVING))
         .build();
     let url = format!("{}/v1/relay-latency", session.server.trim_end_matches('/'));
-    let mut request = http.get(&url).set("Authorization", &format!("Bearer {}", session.token));
+    let mut request = http.get(&url).set("Authorization", &format!("Bearer {}", session.token))
+        .query("route_id", &line.route_id.to_string());
     if !line.hops.is_empty() {
         request = request.query("route", "chain");
     }

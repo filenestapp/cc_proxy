@@ -12,11 +12,11 @@
 .topology-header h2 svg { flex:none; color:var(--end); }
 #route-test { white-space:nowrap; font-size:11px; min-height:27px; padding:3px 7px; color:var(--ink); border-radius:6px; }
 #route-test:not(:disabled):hover { border-color:var(--accent); color:var(--accent); }
-.route-mode { white-space:nowrap; padding:2px 6px; border:1px solid var(--line); border-radius:12px; color:var(--muted); font-size:10px; font-weight:650; }
+.route-mode { white-space:nowrap; padding:2px 6px; border:1px solid var(--line); border-radius:12px; color:var(--muted); font-size:11px; font-weight:650; }
 .route-mode[data-active="true"] { color:var(--end); border-color:color-mix(in srgb,var(--end) 52%,transparent); }
 .route-map-frame { position:relative; background-color:var(--water); background-image:radial-gradient(var(--grid) 1px,transparent 1.1px); background-size:14px 14px; border-bottom:1px solid var(--line); }
 .route-map { width:100%; height:auto; display:block; }
-.route-map-note { position:absolute; inset:5px auto auto 9px; color:var(--muted); font-size:10px; line-height:1.3; pointer-events:none; }
+.route-map-note { position:absolute; inset:7px auto auto 9px; color:var(--muted); font-size:11px; line-height:1.3; pointer-events:none; }
 .route-land { opacity:var(--land-opacity); }
 .map-edge { fill:none; stroke:var(--start); stroke-width:2.4; stroke-linecap:round; }
 .map-edge:not(.edge-0), .map-time-leader:not(.edge-0) { stroke:var(--end); }
@@ -37,13 +37,18 @@
 .local-node::before { background:var(--start); }
 .route-node:not(.exit-node)::after { content:""; position:absolute; left:3px; top:calc(50% + 5px); bottom:calc(-50% + 5px); width:1px; background:var(--line); }
 .node-copy { display:grid; gap:1px; }
-.node-role { color:var(--muted); font-size:10px; }
+.node-role { color:var(--muted); font-size:11px; }
 .node-name { overflow-wrap:anywhere; color:var(--ink); font-size:12px; font-weight:625; }
 .edge-time, .exit-node output { max-width:117px; overflow-wrap:anywhere; color:var(--muted); font:11px/1.35 var(--mono); }
 .edge-time[data-state="ok"], .exit-node output[data-verified="true"] { color:var(--end); }
 .route-readings { border-top:1px solid var(--line); font-size:11px; color:var(--muted); flex-wrap:wrap; }
 #route-total { font:600 12px/1.3 var(--mono); color:var(--ink); }
 #route-tested { font-variant-numeric:tabular-nums; }
+.route-segments { border-top:1px solid var(--line); font-size:11px; color:var(--muted); }
+.route-segments summary { cursor:pointer; padding:9px 12px; }
+.route-segments ol { list-style:none; margin:0; padding:0 12px 7px; }
+.route-segments li { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:7px 10px; align-items:baseline; padding:4px 0; overflow-wrap:anywhere; }
+.route-segments li > span { color:var(--ink); }
 @media (max-width:359px) {
   .topology-header { flex-wrap:wrap; gap:4px; padding-inline:8px; }
   .topology-header h2 { font-size:12px; gap:3px; }

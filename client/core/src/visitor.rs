@@ -415,14 +415,17 @@ pub fn sync_relay(paths: &Paths, session: &Session) -> Result<VisitorSync> {
     } else {
         None
     };
-    let reply = api.relay_route(&session.token, etag.as_deref(), chained)?;
+    let route_id = crate::sync::explicit_relay_id(paths, session);
+    let reply = api.relay_route(&session.token, etag.as_deref(), chained, route_id)?;
     let _g = session::lock(paths)?;
     if !Session::is_current(paths, &session.id) {
         return Ok(VisitorSync::Superseded);
     }
     match reply {
         RelayFetch::NotModified => {
-            if read_info(paths).is_some_and(|info| info.transport == "relay" && hops_match(&info.hops)) {
+            if read_info(paths).is_some_and(|info| info.transport == "relay" && hops_match(&info.hops)
+                && crate::sync::pinned_relay_id(paths, session) == Some(info.route_id))
+            {
                 return Ok(VisitorSync::Unchanged);
             }
             remove_config_files(paths);

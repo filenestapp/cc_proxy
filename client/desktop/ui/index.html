@@ -282,8 +282,6 @@
       <button type="button" id="route-retry" data-i18n="route_retry" hidden>Retry</button>
       <select id="route-choice">
         <option value="direct" data-i18n="route_direct">Direct</option>
-        <option value="relay" id="route-relay-option" disabled>Relay</option>
-        <option value="relay_chain" id="route-chain-option" data-i18n="route_relay_chain" hidden disabled>Two-hop relay</option>
       </select>
     </div>
     <section id="topology" class="topology" aria-labelledby="topology-title">
@@ -298,12 +296,15 @@
           <span class="route-map-note" data-i18n="route_geo_note">Approximate network regions</span>
         </div>
         <ol class="route-stops" data-i18n-label="route_topology">
-          <li class="route-node local-node"><div class="node-copy"><span class="node-role"><span data-i18n="route_local">This device</span> · <span id="route-local-area"></span></span><strong class="node-name" id="route-local-name"></strong></div><output class="edge-time" id="route-first" hidden></output></li>
+          <li class="route-node local-node"><div class="node-copy"><span class="node-role"><span data-i18n="route_local">This device</span> · <span id="route-local-area"></span></span><strong class="node-name" id="route-local-name"></strong></div></li>
           <li class="route-node exit-node" id="route-exit-stop"><div class="node-copy"><span class="node-role"><span data-i18n="route_exit">Assigned exit</span> · <span id="route-exit-area"></span></span><strong class="node-name" id="route-exit-name"></strong></div><output id="v-public-exit" data-i18n-label="public_exit_ip"></output></li>
         </ol>
-        <template id="route-relay-stop"><li class="route-node relay-hop"><div class="node-copy"><span class="node-role"></span><strong class="node-name"></strong></div><output class="edge-time"></output></li></template>
       </div>
       <footer class="route-readings"><span><span id="route-total-label" data-i18n="route_total_exit">Exit round trip</span> <output id="route-total"></output></span><span id="route-tested"></span></footer>
+      <details class="route-segments" id="route-segments" hidden>
+        <summary data-i18n="route_segments">Per-link latency</summary>
+        <ol id="route-segment-list"></ol>
+      </details>
     </section>
     <dl class="account">
       <dt data-i18n="account">Account</dt><dd id="v-user">—</dd>
@@ -329,7 +330,7 @@
 import { createEnvironmentPage } from "./environment.mjs";
 import { messages, resolveLanguage } from "./locale.mjs";
 import { createPreferenceMenu } from "./preferences.mjs";
-import { renderTopology } from "./topology.mjs";
+import { renderTopology, routeSelection } from "./topology.mjs";
 
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -628,8 +629,8 @@ import { renderTopology } from "./topology.mjs";
   });
   $("toggle").addEventListener("click", () => run(view.want_connected || view.tunnel === "running" ? "disconnect" : "connect"));
   $("logout").addEventListener("click", () => run("logout"));
-  $("route-choice").addEventListener("change", (event) => run("set_route_preference", { preference: event.target.value }));
-  $("route-retry").addEventListener("click", () => run("set_route_preference", { preference: "relay" }));
+  $("route-choice").addEventListener("change", (event) => run("set_route_preference", routeSelection(event.target.value)));
+  $("route-retry").addEventListener("click", () => run("set_route_preference", routeSelection($("route-choice").value)));
   $("route-test").addEventListener("click", async () => {
     $("route-test").disabled = true;
     try { await invoke("test_route_latency"); await refresh(false); }
