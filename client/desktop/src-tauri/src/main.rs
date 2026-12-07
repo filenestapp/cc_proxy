@@ -150,6 +150,14 @@ struct View {
     message: Option<AppMessage>,
 }
 
+fn visitor_route(info: Option<&visitor::VisitorInfo>) -> RoutePreference {
+    match info {
+        Some(info) if info.transport == "relay" && info.hops.len() >= 2 => RoutePreference::RelayChain,
+        Some(info) if info.transport == "relay" => RoutePreference::Relay,
+        _ => RoutePreference::Direct,
+    }
+}
+
 fn launcher() -> Launcher {
     Launcher { cli: sidecar("aifree"), frpc: sidecar("frpc") }
 }
@@ -283,11 +291,7 @@ impl App {
                 let verified = !mismatch && (matches!(v.public_exit, PublicExit::Verified(_)) ||
                     v.latency.as_ref().is_some_and(latency::Display::verified));
                 let info = visitor::read_info(&self.paths);
-                let active = match info.as_ref() {
-                    Some(i) if i.transport == "relay" && i.hops.len() >= 2 => RoutePreference::RelayChain,
-                    Some(i) if i.transport == "relay" => RoutePreference::Relay,
-                    _ => RoutePreference::Direct,
-                };
+                let active = visitor_route(info.as_ref());
                 if mismatch {
                     v.tunnel = "failed".into();
                     v.tunnel_message = "The observed public exit differs from the assigned address.".into();

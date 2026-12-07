@@ -1,5 +1,5 @@
-use crate::{geography, latency::EXIT_SETUP_BUDGET, sidecar, App};
-use ccproxy_core::{runtime, session::Session, supervisor::Status, visitor};
+use crate::{geography, latency::EXIT_SETUP_BUDGET, sidecar, visitor_route, App};
+use ccproxy_core::{runtime, session::{Paths, Session}, supervisor::Status, sync::route_preference, visitor};
 use serde::Serialize;
 use std::io::Read;
 use std::net::Ipv4Addr;
@@ -38,16 +38,17 @@ impl Target {
         &self.fingerprint
     }
 
-    fn new(app: &App, session: &Session, status: &Status) -> Option<Self> {
+    fn new(paths: &Paths, session: &Session, status: &Status) -> Option<Self> {
         let route = status.running_route()?;
-        let relay = visitor::read_info(&app.paths).filter(|info| info.transport == "relay");
-        let requested = ccproxy_core::sync::route_preference(&app.paths, session);
-        if (requested == ccproxy_core::sync::RoutePreference::Relay) != relay.is_some() {
+        let info = visitor::read_info(paths);
+        let active = visitor_route(info.as_ref());
+        if active != route_preference(paths, session) {
             return None;
         }
-        let visitor_guard = if visitor::required(&app.paths) {
-            let guard = visitor::guard_for_route(&app.paths, status)?;
-            let (state, _) = visitor::tunnel_view(&app.paths, Some(guard))?;
+        let relay = info.filter(|_| active.uses_relay());
+        let visitor_guard = if visitor::required(paths) {
+            let guard = visitor::guard_for_route(paths, status)?;
+            let (state, _) = visitor::tunnel_view(paths, Some(guard))?;
             if state != "running" {
                 return None;
             }
@@ -70,7 +71,7 @@ impl Target {
             return None;
         }
         let session = Session::load(&app.paths)?;
-        Self::new(app, &session, &app.current_status()?)
+        Self::new(&app.paths, &session, &app.current_status()?)
     }
 
     pub(super) fn public_exit(&self, app: &App) -> PublicExit {
@@ -95,7 +96,7 @@ pub(super) struct Observation {
 }
 
 pub(super) fn display(app: &App, session: &Session, status: &Status) -> PublicExit {
-    let Some(target) = Target::new(app, session, status) else {
+    let Some(target) = Target::new(&app.paths, session, status) else {
         return PublicExit::Unavailable;
     };
     target.public_exit(app)
@@ -130,7 +131,7 @@ pub(super) fn monitor(app: Arc<App>) {
 }
 
 pub(super) fn country(app: &App, session: &Session, status: &Status) -> Option<String> {
-    let target = Target::new(app, session, status)?;
+    let target = Target::new(&app.paths, session, status)?;
     let reading = app.exit_observation.lock().unwrap();
     let observation = reading.as_ref()?;
     if observation.target != target || observation.checked_at.elapsed() >= Duration::from_secs(90) {
@@ -211,6 +212,65 @@ pub(super) fn public_ipv4(reply: &str) -> Option<Ipv4Addr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ready_multihop_visitor_can_verify_its_exit() {
+        use ccproxy_core::sync::{set_route_preference, RoutePreference};
+        use std::fs;
+
+        let directory = tempfile::tempdir().unwrap();
+        let paths = Paths::new(Some(directory.path().to_owned())).unwrap();
+        let session = Session::new("https://cp.example".into(), "test-user".into(), "test-desktop".into(), "test-token".into());
+        session.save(&paths).unwrap();
+        set_route_preference(&paths, &session, RoutePreference::RelayChain).unwrap();
+
+        let pid = std::process::id();
+        let mut status = Status {
+            state: "running".into(),
+            pid: Some(pid),
+            message: String::new(),
+            updated: 0,
+            connection_id: Some("test-route".into()),
+            supervisor_pid: Some(pid),
+            route_generation: 3,
+            egress_fingerprint: Some("test-outbound".into()),
+        };
+        for path in [paths.visitor_toml(), paths.visitor_ca(), paths.visitor_token()] {
+            fs::write(path, "test fixture").unwrap();
+        }
+        let mut visitor_info = serde_json::json!({
+            "proxy_name": "test-proxy",
+            "bind_port": 20000,
+            "exit_state": "ready",
+            "transport": "relay",
+            "route_id": 5,
+            "route_revision": 1,
+            "hops": [{"name": "First relay"}, {"name": "Second relay"}],
+        });
+        fs::write(paths.visitor_info(), visitor_info.to_string()).unwrap();
+        let visitor_status = serde_json::json!({
+            "state": "listening",
+            "message": "",
+            "updated": 0,
+            "guard": pid,
+            "route_key": format!("test-route:{pid}:3"),
+            "fingerprint": visitor::fingerprint(&paths).unwrap(),
+        });
+        fs::write(paths.visitor_status(), visitor_status.to_string()).unwrap();
+
+        let target = Target::new(&paths, &session, &status).expect("a ready relay chain must produce a probe target");
+        assert_eq!(target.relay, Some((5, 1)));
+        assert_eq!(target.visitor_guard, Some(pid));
+
+        set_route_preference(&paths, &session, RoutePreference::Relay).unwrap();
+        assert!(Target::new(&paths, &session, &status).is_none(), "a pending switch must not probe the previous route");
+        visitor_info["hops"] = serde_json::json!([]);
+        fs::write(paths.visitor_info(), visitor_info.to_string()).unwrap();
+        assert!(Target::new(&paths, &session, &status).is_some(), "a ready single hop still supports verification");
+
+        status.route_generation += 1;
+        assert!(Target::new(&paths, &session, &status).is_none(), "a stale visitor guard must not verify a newer tunnel");
+    }
 
     #[test]
     fn only_accepts_public_ipv4_from_the_probe() {
