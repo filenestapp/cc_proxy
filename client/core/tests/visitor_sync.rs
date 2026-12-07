@@ -2,7 +2,7 @@
 //! config: written privately, replaced on rotation, removed for a public-entry host, a 409, a 401 and sign-out.
 
 use ccproxy_core::session::{Paths, Session};
-use ccproxy_core::sync::{set_route_preference, sync_with_relay, sync_with_visitor, RoutePreference, SyncOutcome};
+use ccproxy_core::sync::{set_route_preference, sync_with_relay, sync_with_route, sync_with_visitor, RoutePreference, SyncOutcome};
 use ccproxy_core::visitor::{self, sync_visitor, VisitorSync};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -249,6 +249,22 @@ fn unavailable_relay_closes_a_public_entry_before_returning() {
     fs::write(paths.config(), singbox_json("203.0.113.5", 20440)).unwrap();
     srv.route("/v1/relay-route", status(204, ""));
     assert!(matches!(sync_with_relay(&paths, &session, "app").unwrap(), SyncOutcome::RelayUnavailable(_)));
+    let config: serde_json::Value = serde_json::from_slice(&fs::read(paths.config()).unwrap()).unwrap();
+    assert_eq!(config.pointer("/outbounds/0/server").and_then(|value| value.as_str()), Some("127.0.0.1"));
+    fs::remove_dir_all(&paths.dir).unwrap();
+}
+
+#[test]
+fn a_two_hop_selection_rejects_a_single_hop_reply() {
+    let paths = state("chain-on-legacy-controller");
+    let srv = server();
+    let session = signed_in(&paths, &srv.url);
+    set_route_preference(&paths, &session, RoutePreference::RelayChain).unwrap();
+    fs::write(paths.config(), singbox_json("203.0.113.5", 20440)).unwrap();
+    srv.route("/v1/relay-route", ok("r1", &relay_json(20440)));
+    let outcome = sync_with_route(&paths, &session, "app").unwrap();
+    assert!(matches!(outcome, SyncOutcome::RelayUnavailable(_)));
+    assert!(!visitor::required(&paths));
     let config: serde_json::Value = serde_json::from_slice(&fs::read(paths.config()).unwrap()).unwrap();
     assert_eq!(config.pointer("/outbounds/0/server").and_then(|value| value.as_str()), Some("127.0.0.1"));
     fs::remove_dir_all(&paths.dir).unwrap();

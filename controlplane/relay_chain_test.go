@@ -1,0 +1,129 @@
+package main
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+func TestTwoHopRelayKeepsSingleHopAndRequiresFreshForwarding(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	exitToken := testHost(t, s, "exit", "192.0.2", 20440)
+	require(t, s.addUser(ctx, "alice", testPassword, "shared", 5))
+	_, err := s.assign(ctx, "alice", assignment{IP: ptr("192.0.2.3"), Port: ptr(integer(20440))}, false)
+	require(t, err)
+	device, _, err := s.loginUser(ctx, "alice", testPassword, "desktop", "macos")
+	require(t, err)
+	api := newAPI(s, testAdminToken, "", nil)
+	ca := testCertPEM(t, true)
+	register := func(host string, capable bool) (int64, string) {
+		t.Helper()
+		ticket := createRelayInstall(t, api, "exit", host)
+		key := "rn_" + randomToken(32)
+		install := "/relay-installations/" + itoa(ticket.ID)
+		installRequest(t, api, "POST", install+"/claim", ticket.Code, object{"node_key": key}, 204)
+		installRequest(t, api, "POST", install+"/ready", key, object{"ca_pem": ca, "chain_capable": capable, "chain_probe": capable}, 200)
+		return ticket.ID, key
+	}
+	second, secondKey := register("second.example.net", false)
+	first, firstKey := register("first.example.net", true)
+	tail, found, err := getRelay(ctx, s.pool, "exit")
+	require(t, err)
+	if !found {
+		t.Fatal("second relay did not attach as the exit's terminal relay")
+	}
+	mappings, err := relayMappings(ctx, s.pool, tail)
+	require(t, err)
+	installRequest(t, api, "POST", "/agent/relay/report", exitToken, object{
+		"line_id": tail.LineID, "revision": tail.Revision, "state": "ready", "registered": []string{mappings[0].ProxyName},
+	}, 200)
+	installRequest(t, api, "POST", "/relay-observer/"+itoa(tail.LineID)+"/latency", observerToken(tail), object{
+		"revision": tail.Revision, "state": "ok", "rtt_ms": 14.5, "measured_at": s.now(),
+	}, 204)
+	admin := "/admin/hosts/exit/relay-chain"
+	path := "/v1/relay-route?route=chain"
+	save := object{
+		"first_id": first, "second_id": second, "current_line_id": tail.LineID,
+		"current_revision": tail.Revision, "current_chain_id": 0,
+	}
+	out := installRequest(t, api, "PUT", admin, testAdminToken, save, 200)
+	var chain struct {
+		ID    int64
+		State string
+	}
+	require(t, json.Unmarshal(out.Body.Bytes(), &chain))
+	if chain.ID <= tail.LineID || chain.State != "pending" {
+		t.Fatalf("expected distinct, pending chain: %+v", chain)
+	}
+	installRequest(t, api, "GET", path, device, nil, 409)
+	installRequest(t, api, "PUT", admin, testAdminToken, save, 409)
+	config := installRequest(t, api, "GET", "/relay-installations/"+itoa(first)+"/config", firstKey, nil, 200)
+	if !jsonContains(config.Body.Bytes(), "\"address\":\"second.example.net\"") || jsonContains(config.Body.Bytes(), observerToken(tail)) {
+		t.Fatal("first relay needs the second endpoint and public TLS pin only")
+	}
+	sample := object{"chain_id": chain.ID, "revision": tail.Revision, "state": "ok", "rtt_ms": 31.5, "measured_at": s.now()}
+	installRequest(t, api, "POST", "/relay-installations/"+itoa(second)+"/chain-latency", secondKey, sample, 409)
+	installRequest(t, api, "POST", "/relay-installations/"+itoa(first)+"/chain-latency", firstKey, sample, 204)
+	read := func(url string) deviceRelay {
+		t.Helper()
+		rec := installRequest(t, api, "GET", url, device, nil, 200)
+		var route deviceRelay
+		require(t, json.Unmarshal(rec.Body.Bytes(), &route))
+		return route
+	}
+	single, chained := read("/v1/relay-route"), read(path)
+	if single.ServerAddr != "second.example.net" || len(single.Hops) != 0 ||
+		chained.ServerAddr != "first.example.net" || chained.TLSServerName != single.TLSServerName ||
+		chained.AuthToken != single.AuthToken || chained.SecretKey != single.SecretKey || len(chained.Hops) != 2 {
+		t.Fatal("the chain did not reuse the existing encrypted visitor through the ordered first hop")
+	}
+	latency := installRequest(t, api, "GET", "/v1/relay-latency?route=chain", device, nil, 200)
+	if !jsonContains(latency.Body.Bytes(), "\"rtt_ms\":31.5") || !jsonContains(latency.Body.Bytes(), "\"rtt_ms\":14.5") {
+		t.Fatal("chain segments must keep independent readings")
+	}
+	middle, middleKey := register("middle.example.net", true)
+	insert := object{
+		"relay_ids": []int64{first, middle, second}, "current_line_id": tail.LineID,
+		"current_revision": tail.Revision, "current_chain_id": chain.ID,
+	}
+	out = installRequest(t, api, "PUT", admin, testAdminToken, insert, 200)
+	var extended struct {
+		ID       int64
+		State    string
+		RelayIDs []int64 `json:"relay_ids"`
+	}
+	require(t, json.Unmarshal(out.Body.Bytes(), &extended))
+	if extended.ID == chain.ID || extended.State != "pending" || len(extended.RelayIDs) != 3 || extended.RelayIDs[1] != middle {
+		t.Fatalf("expected a new route with the inserted relay: %+v", extended)
+	}
+	firstConfig := installRequest(t, api, "GET", "/relay-installations/"+itoa(first)+"/config", firstKey, nil, 200)
+	middleConfig := installRequest(t, api, "GET", "/relay-installations/"+itoa(middle)+"/config", middleKey, nil, 200)
+	if !jsonContains(firstConfig.Body.Bytes(), "\"address\":\"middle.example.net\"") ||
+		!jsonContains(firstConfig.Body.Bytes(), "\"forward_peer\":true") ||
+		!jsonContains(middleConfig.Body.Bytes(), "\"address\":\"second.example.net\"") {
+		t.Fatal("forwarding configuration must target each immediate next relay")
+	}
+	sample["chain_id"] = extended.ID
+	installRequest(t, api, "POST", "/relay-installations/"+itoa(first)+"/chain-latency", firstKey, sample, 204)
+	installRequest(t, api, "GET", path, device, nil, 409)
+	sample["rtt_ms"] = 22.5
+	installRequest(t, api, "POST", "/relay-installations/"+itoa(middle)+"/chain-latency", middleKey, sample, 204)
+	chained = read(path)
+	if len(chained.Hops) != 3 || chained.IngressProbe == nil ||
+		chained.IngressProbe.ServerName != "first.example.net" || chained.TLSServerName != "second.example.net" {
+		t.Fatalf("unexpected relay order or probe pinning: %+v", chained.Hops)
+	}
+	latency = installRequest(t, api, "GET", "/v1/relay-latency?route=chain", device, nil, 200)
+	var readings struct {
+		RelayLinks []struct {
+			RTT float64 `json:"rtt_ms"`
+		} `json:"relay_links"`
+	}
+	require(t, json.Unmarshal(latency.Body.Bytes(), &readings))
+	if len(readings.RelayLinks) != 2 || readings.RelayLinks[0].RTT != 31.5 || readings.RelayLinks[1].RTT != 22.5 {
+		t.Fatalf("adjacent readings are missing or out of order: %+v", readings)
+	}
+	installRequest(t, api, "DELETE", admin+"/"+itoa(extended.ID), testAdminToken, nil, 204)
+	installRequest(t, api, "GET", path, device, nil, 204)
+	installRequest(t, api, "GET", "/v1/relay-route", device, nil, 200)
+}

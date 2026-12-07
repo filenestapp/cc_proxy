@@ -34,14 +34,16 @@ function regionLabel(svg, pin, layout, occupied, translate, language) {
     name.textContent = pin.code;
     boxWidth = Math.max(...[...group.children].map((el) => el.getComputedTextLength())) + 8;
   }
-  const boxHeight = pin.roles.length > 1 ? 29 : 17;
-  const offsets = [[10,-boxHeight / 2],[-boxWidth-9,-boxHeight / 2],
-    [-boxWidth/2,-boxHeight-8],[-boxWidth/2,8],[-boxWidth,-boxHeight-8],[7,7]];
-  const positions = offsets.map(([dx,dy]) => ({
-    x: clamp(pin.x + dx, 3, layout.width - boxWidth - 3),
-    y: clamp(pin.y + dy, 3, layout.height - boxHeight - 3), w: boxWidth, h: boxHeight
-  }));
-  const spot = positions.find((rect) => !occupied.some((other) => intersects(rect, other)));
+  const position = (w, h) => [[10,-h/2],[-w-9,-h/2],[-w/2,-h-8],[-w/2,8],[-w,-h-8],[7,7],
+    [-w-14,9],[14,9],[14,-h-10],[-w-14,-h-10]].map(([dx,dy]) => ({
+    x: clamp(pin.x + dx, 3, layout.width - w - 3),
+    y: clamp(pin.y + dy, 3, layout.height - h - 3), w, h
+  })).find((rect) => !occupied.some((other) => intersects(rect, other)));
+  let spot = position(boxWidth, pin.roles.length > 1 ? 29 : 17);
+  if (!spot && group.children.length > 1) {
+    group.lastElementChild.remove();
+    spot = position(name.getComputedTextLength() + 8, 17);
+  }
   if (!spot) { group.remove(); return; } // The full location stays in the ordered route below.
   group.setAttribute("transform", `translate(${spot.x} ${spot.y})`);
   for (const line of group.children) line.setAttribute("x", 4);
@@ -100,6 +102,13 @@ export function drawRouteMap(stops, readings, translate, language) {
       if (leg.copies.length === 1 && readings[leg.index]) {
         curves.push({ ...arc, index: leg.index, value: readings[leg.index] });
       }
+    }
+  }
+  if (stops.length > 3) {
+    for (let index = 0; index + 1 < stops.length; index++) {
+      if (stops[index].code !== stops[index + 1].code || !readings[index]) continue;
+      const pin = layout.pins.find(({ code }) => code === stops[index].code);
+      if (pin) curves.push({ x: pin.x, y: pin.y, index, value: readings[index] });
     }
   }
   const occupied = layout.pins.map((p) => ({ x: p.x-7, y: p.y-7, w: 14, h: 14 }));

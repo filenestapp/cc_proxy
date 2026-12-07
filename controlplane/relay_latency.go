@@ -86,7 +86,7 @@ func relayProbeConfiguration(r relaySettings) object {
 type linkReading struct {
 	Revision   int64    `json:"revision"`
 	State      string   `json:"state"`
-	RTT        *float64 `json:"rtt_ms"`
+	RTT        *float64 `db:"rtt_ms" json:"rtt_ms"`
 	MeasuredAt float64  `json:"measured_at"`
 }
 
@@ -100,26 +100,32 @@ func (sample *linkReading) expire(now float64) float64 {
 	return age
 }
 
+func validateLinkReading(sample linkReading, now float64) error {
+	if sample.Revision < 1 || sample.MeasuredAt < now-relayLatencyFreshFor || sample.MeasuredAt > now+5 {
+		return failure(400, "invalid measurement revision or time")
+	}
+	switch sample.State {
+	case "ok":
+		if sample.RTT == nil || math.IsNaN(*sample.RTT) || *sample.RTT <= 0 || *sample.RTT > 5000 {
+			return failure(400, "invalid round-trip time")
+		}
+	case "timeout", "unavailable":
+		if sample.RTT != nil {
+			return failure(400, "missing measurements must have a null round-trip time")
+		}
+	default:
+		return failure(400, "unknown measurement state")
+	}
+	return nil
+}
+
 func (a *api) recordRelayLatency(req *apiRequest) (response, error) {
 	var sample linkReading
 	if err := req.decode(&sample, "revision", "state", "measured_at"); err != nil {
 		return response{}, err
 	}
-	now := a.store.now()
-	if sample.Revision < 1 || sample.MeasuredAt < now-relayLatencyFreshFor || sample.MeasuredAt > now+5 {
-		return response{}, failure(400, "invalid measurement revision or time")
-	}
-	switch sample.State {
-	case "ok":
-		if sample.RTT == nil || math.IsNaN(*sample.RTT) || *sample.RTT <= 0 || *sample.RTT > 5000 {
-			return response{}, failure(400, "invalid round-trip time")
-		}
-	case "timeout", "unavailable":
-		if sample.RTT != nil {
-			return response{}, failure(400, "missing measurements must have a null round-trip time")
-		}
-	default:
-		return response{}, failure(400, "unknown measurement state")
+	if err := validateLinkReading(sample, a.store.now()); err != nil {
+		return response{}, err
 	}
 	var stored bool
 	err := a.store.pool.QueryRow(req.Context(), `WITH sample AS (INSERT INTO relay_latency(line_id,revision,state,rtt_ms,measured_at)
@@ -141,6 +147,9 @@ func (a *api) recordRelayLatency(req *apiRequest) (response, error) {
 }
 
 func (a *api) deviceRelayLatency(req *apiRequest) (response, error) {
+	if req.URL.Query().Get("route") == "chain" {
+		return a.deviceChainLatency(req)
+	}
 	var line int64
 	var sample linkReading
 	err := a.store.pool.QueryRow(req.Context(), `SELECT r.line_id,r.revision,l.state,l.rtt_ms,l.measured_at

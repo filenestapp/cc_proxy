@@ -112,6 +112,14 @@ pub struct RelaySummary {
     pub name: String,
     pub region: Option<String>,
     pub exit_state: String,
+    #[serde(default)]
+    pub hops: Vec<RelayHop>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayHop {
+    pub name: String,
+    pub region: Option<String>,
 }
 
 impl Api {
@@ -218,19 +226,25 @@ impl Api {
         }
     }
 
-    pub fn relay_summary(&self, token: &str) -> Result<Option<RelaySummary>> {
-        let request = self.agent.get(&format!("{}/v1/relay-route", self.base)).query("view", "summary")
+    pub fn relay_summary(&self, token: &str, chained: bool) -> Result<Option<RelaySummary>> {
+        let mut request = self.agent.get(&format!("{}/v1/relay-route", self.base)).query("view", "summary")
             .set("Authorization", &format!("Bearer {token}"));
+        if chained { request = request.query("route", "chain"); }
         match request.call() {
             Ok(response) if response.status() == 204 => Ok(None),
-            Ok(response) => Ok(Some(serde_json::from_reader(std::io::Read::take(response.into_reader(), 8192))?)),
+            Ok(response) => {
+                let view: RelaySummary = serde_json::from_reader(std::io::Read::take(response.into_reader(), 1 << 20))?;
+                let matches_path = if chained { view.hops.len() >= 2 } else { view.hops.is_empty() };
+                Ok(matches_path.then_some(view))
+            }
             Err(ureq::Error::Status(401 | 404 | 409, _)) => Ok(None),
             Err(error) => Err(anyhow!(error)).context("fetching available relay"),
         }
     }
 
-    pub fn relay_route(&self, token: &str, etag: Option<&str>) -> Result<RelayFetch> {
+    pub fn relay_route(&self, token: &str, etag: Option<&str>, chained: bool) -> Result<RelayFetch> {
         let mut req = self.agent.get(&format!("{}/v1/relay-route", self.base)).set("Authorization", &format!("Bearer {token}"));
+        if chained { req = req.query("route", "chain"); }
         if let Some(tag) = etag { req = req.set("If-None-Match", tag); }
         match req.call() {
             Ok(resp) if resp.status() == 304 => Ok(RelayFetch::NotModified),

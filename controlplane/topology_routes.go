@@ -10,6 +10,7 @@ import (
 type topologyRoutes struct {
 	P2P      *topologyP2P        `json:"p2p,omitempty"`
 	Relay    *topologyRelay      `json:"relay,omitempty"`
+	Chain    object              `json:"chain,omitempty"`
 	Prepared []topologyRelayNode `json:"prepared,omitempty"`
 }
 
@@ -20,15 +21,16 @@ type topologyP2P struct {
 }
 
 type topologyRelay struct {
-	LineID     int64        `json:"line_id"`
-	Revision   int64        `json:"revision"`
-	Name       string       `json:"name"`
-	Region     string       `json:"region"`
-	ServerAddr string       `json:"server_addr"`
-	ServerPort int          `json:"server_port"`
-	Enabled    bool         `json:"enabled"`
-	State      string       `json:"state"`
-	Latency    *linkReading `json:"latency,omitempty"`
+	LineID         int64        `json:"line_id"`
+	InstallationID int64        `json:"installation_id,omitempty"`
+	Revision       int64        `json:"revision"`
+	Name           string       `json:"name"`
+	Region         string       `json:"region"`
+	ServerAddr     string       `json:"server_addr"`
+	ServerPort     int          `json:"server_port"`
+	Enabled        bool         `json:"enabled"`
+	State          string       `json:"state"`
+	Latency        *linkReading `json:"latency,omitempty"`
 }
 
 type topologyRelayNode struct {
@@ -41,6 +43,7 @@ type topologyRelayNode struct {
 
 func topologyTransportRoutes(ctx context.Context, db database, now float64) (map[string]*topologyRoutes, error) {
 	out := make(map[string]*topologyRoutes)
+	chainedNodes := make(map[int64]bool)
 	hostRoutes := func(host string) *topologyRoutes {
 		if out[host] == nil {
 			out[host] = &topologyRoutes{}
@@ -79,16 +82,35 @@ func topologyTransportRoutes(ctx context.Context, db database, now float64) (map
 				return nil, err
 			}
 		}
-		hostRoutes(r.Host).Relay = view
+		routes := hostRoutes(r.Host)
+		routes.Relay = view
+		chain, err := getRelayChain(ctx, db, r.LineID)
+		if err == nil && r.Enabled {
+			routes.Chain = chain.operatorView(r, state, now)
+			for _, id := range chain.ids() {
+				chainedNodes[id] = true
+			}
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
 	}
 
-	nodes, err := rowsOf[relayInstallation](ctx, db, `SELECT host, name, region, address, port, expires_at, node_hash, last_seen
-		FROM relay_installations WHERE line_id IS NULL AND NOT revoked AND (node_hash IS NOT NULL OR expires_at > $1) ORDER BY id DESC`, now)
+	nodes, err := rowsOf[relayInstallation](ctx, db, `SELECT id,host,name,region,address,port,expires_at,node_hash,last_seen,line_id
+		FROM relay_installations WHERE NOT revoked AND (node_hash IS NOT NULL OR expires_at > $1) ORDER BY id DESC`, now)
 	if err != nil {
 		return nil, err
 	}
 	for _, i := range nodes {
 		routes := hostRoutes(i.Host)
+		if i.LineID != nil {
+			if routes.Relay != nil && routes.Relay.LineID == *i.LineID {
+				routes.Relay.InstallationID = i.ID
+			}
+			continue
+		}
+		if chainedNodes[i.ID] {
+			continue
+		}
 		routes.Prepared = append(routes.Prepared, topologyRelayNode{
 			Name: i.Name, Region: i.Region, Address: i.Address, Port: i.Port, State: i.state(now),
 		})

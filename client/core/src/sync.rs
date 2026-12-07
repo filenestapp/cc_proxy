@@ -12,6 +12,12 @@ use std::fs;
 pub enum RoutePreference {
     Direct,
     Relay,
+    RelayChain,
+}
+impl RoutePreference {
+    pub fn uses_relay(self) -> bool {
+        matches!(self, Self::Relay | Self::RelayChain)
+    }
 }
 impl Default for RoutePreference {
     fn default() -> Self {
@@ -166,16 +172,17 @@ fn gate_relay_config(paths: &Paths) -> Result<()> {
 }
 
 // Called under the session lock, before a visitor for a different line can reach disk.
-pub(crate) fn pin_relay_identity_locked(paths: &Paths, session: &Session, route_id: u64) -> Result<bool> {
+pub(crate) fn pin_relay_identity_locked(paths: &Paths, session: &Session, route_id: u64, chained: bool) -> Result<bool> {
     let Ok(data) = fs::read(paths.route_preference(session)) else {
         return Ok(false);
     };
     let mut stored: StoredRoutePreference =
         serde_json::from_slice(&data).context("reading the route preference")?;
+    let expected = if chained { RoutePreference::RelayChain } else { RoutePreference::Relay };
     if stored.server != session.server
         || stored.user != session.user
         || stored.device != session.device
-        || stored.preference != RoutePreference::Relay
+        || stored.preference != expected
     {
         return Ok(false);
     }
@@ -260,6 +267,6 @@ pub fn sync_with_route(paths: &Paths, session: &Session, mode: &str) -> Result<S
     let _route = session::route_lock(paths)?;
     match route_preference(paths, session) {
         RoutePreference::Direct => sync_with_visitor(paths, session, mode),
-        RoutePreference::Relay => sync_with_relay(paths, session, mode),
+        RoutePreference::Relay | RoutePreference::RelayChain => sync_with_relay(paths, session, mode),
     }
 }
