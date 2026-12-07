@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -60,6 +62,7 @@ type relayPath struct {
 	ID            int64      `json:"id"`
 	Revision      int64      `json:"revision"`
 	Name          string     `json:"name"`
+	DisplayName   string     `json:"display_name,omitempty"`
 	Region        string     `json:"region"`
 	ExitState     string     `json:"exit_state"`
 	Hops          []relayHop `json:"hops,omitempty"`
@@ -67,7 +70,7 @@ type relayPath struct {
 }
 
 func singleRelayPath(r relaySettings, state string) relayPath {
-	return relayPath{ID: r.LineID, Revision: r.Revision, Name: r.Name, Region: r.Region, ExitState: state}
+	return relayPath{ID: r.LineID, Revision: r.Revision, Name: r.Name, DisplayName: r.RouteName, Region: r.Region, ExitState: state}
 }
 
 func (c relayChain) relayPath(r relaySettings, state string, now float64) relayPath {
@@ -76,7 +79,7 @@ func (c relayChain) relayPath(r relaySettings, state string, now float64) relayP
 	for i, hop := range hops {
 		names[i] = hop.Name
 	}
-	return relayPath{ID: c.ID, Revision: r.Revision, Name: strings.Join(names, " → "),
+	return relayPath{ID: c.ID, Revision: r.Revision, Name: strings.Join(names, " → "), DisplayName: c.RouteName,
 		Region: hops[0].Region, ExitState: c.ready(r, state, now), Hops: hops}
 }
 
@@ -116,4 +119,37 @@ func (a *api) deviceRelayPaths(req *apiRequest) (response, error) {
 		return nil
 	})
 	return ok(paths, err)
+}
+
+// A display name does not participate in the transport revision, proxy credentials,
+// or the fingerprints used by the exit and visitor.
+func (a *api) relayPathRename(req *apiRequest) (response, error) {
+	id, err := strconv.ParseInt(req.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		return response{}, failure(404, "relay route not found")
+	}
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := req.decode(&body, "name"); err != nil {
+		return response{}, err
+	}
+	name := strings.TrimSpace(body.Name)
+	if utf8.RuneCountInString(name) > 64 || strings.ContainsFunc(name, unicode.IsControl) {
+		return response{}, failure(400, "a route name must have at most 64 characters and no control characters")
+	}
+
+	query := "UPDATE host_relay SET route_name=$3 WHERE host=$1 AND line_id=$2"
+	if req.URL.Query().Get("route") == "chain" {
+		query = `UPDATE relay_chains c SET route_name=$3 FROM host_relay r
+			WHERE c.id=$2 AND c.line_id=r.line_id AND r.host=$1`
+	}
+	err = a.store.write(req.Context(), func(tx pgx.Tx) error {
+		tag, err := tx.Exec(req.Context(), query, req.PathValue("name"), id, name)
+		if err == nil && tag.RowsAffected() == 0 {
+			return failure(404, "relay route not found")
+		}
+		return err
+	})
+	return noContent, err
 }

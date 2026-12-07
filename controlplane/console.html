@@ -172,6 +172,8 @@
   .relay-paths { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr)); gap: 12px; }
   .relay-paths.parallel { padding-bottom: 14px; }
   .relay-path { min-width: 0; }
+  .relay-path-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; margin-bottom: 6px; }
+  .relay-path-heading b { min-width: 0; overflow-wrap: anywhere; }
   .map-wires path.relay-join { stroke: var(--relay-ink); stroke-dasharray: none; }
   .map-wires path.relay-join.pending { stroke-dasharray: 3 2; }
   .relay-line-links { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 10px; }
@@ -209,7 +211,7 @@
   a.relay-node:hover .relay-name { text-decoration: underline; }
   a.relay-node:focus-visible { outline: 2px solid var(--relay-ink); outline-offset: 2px; }
   .relay-node.detached { margin-top: 8px; border-style: dashed; border-color: var(--line); background: var(--panel); }
-  .standby-controls { display: flex; justify-content: flex-end; align-items: center; gap: 9px; font-size: 12px; }
+  .standby-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 9px; font-size: 12px; }
   tr.selected-relay-installation { background: var(--accent-soft); }
   .relay-name { flex: 1; }
   .relay-role { display: block; color: var(--muted); font-size: 11px; }
@@ -909,20 +911,22 @@
   }
 
   function routeBranch(node, selected) {
-    const { host, relay, lines, prepared } = node;
-    const stagedRole = relay ? trHTML("Standby relay") : trHTML("Relay pending activation");
+    const { host, lines, prepared } = node;
+    const enabled = lines.filter(({relay}) => relay.enabled);
+    const attach = trHTML(enabled.length ? "Add as parallel route" : "Add relay route");
     const staged = prepared.map((node) => `<div class="relay-node detached">
-      <span class="relay-role">${stagedRole}</span>
+      <span class="relay-role">${trHTML("Unassigned relay")}</span>
       <span class="node-top"><b>${esc(node.name)}</b>${statusBadge({tone: "", label: tr(relayInstallStates[node.state] || "Unknown")})}</span>
       <span class="node-address">${node.region ? esc(node.region) + " · " : ""}<span class="mono">${esc(endpoint(node.address, node.port))}</span></span>
       ${node.installation_id ? `<div class="standby-controls">
+        ${node.state === "online" ? `<button class="link" type="button" data-activate-standby="${esc(node.installation_id)}"
+          data-host="${esc(host.name)}">${attach}</button>` : ""}
         <button class="link" type="button" data-edit-standby="${esc(node.installation_id)}" data-host="${esc(host.name)}"
           aria-label="${trHTML("Edit relay {relay}", {relay: node.name})}">${trHTML("Edit")}</button>
         <a data-manage-standby="${esc(node.installation_id)}" href="#/hosts/${enc(host.name)}?section=relay&installation=${enc(node.installation_id)}"
           aria-label="${trHTML("Manage relay {relay}", {relay: node.name})}">${trHTML("Manage relay")}</a>
       </div>` : ""}
       </div>`).join("");
-    const enabled = lines.filter(({relay}) => relay.enabled);
     const disabled = lines.filter(({relay}) => !relay.enabled).map(({relay}) =>
       relayCard(host.name, relay.line_id, routeTerminal(relay), relayState(relay), tr("Relay route"), false, true)).join("");
     const routes = enabled.length ? `<div class="relay-paths${enabled.length > 1 ? " parallel" : ""}">
@@ -959,7 +963,10 @@
           <span class="relay-edge-label">${trHTML(last ? "Relay → exit" : "Relay → relay")}</span>
         </div>`;
     }).join("");
-    return `<div class="relay-path">${firstSlot}${path}</div>`;
+    const name = chain ? chain.display_name || tr("Multi-hop relay") : relay.display_name || tr("Relay route");
+    return `<div class="relay-path" role="group" aria-label="${esc(name)}"><div class="relay-path-heading"><b>${esc(name)}</b>
+      <button class="link" type="button" data-rename-route="${esc(host)}" data-line="${esc(line)}">${trHTML("Rename route")}</button>
+      </div>${firstSlot}${path}</div>`;
   }
 
   // Draw a bus across each rendered row. Recompute it when the grid reflows.
@@ -996,11 +1003,12 @@
       const targetX = center(exit);
       const targetY = Math.round(exit.top - rect.top);
       for (const edge of group.querySelectorAll("[data-relay-terminal]")) {
+        const path = edge.closest(".relay-path").getBoundingClientRect();
+        if (exit.top - path.bottom > 24) continue;
         const bounds = edge.getBoundingClientRect();
         const x = center(bounds);
         const y = Math.round(bounds.bottom - rect.top);
-        if (targetY - y > 24) continue;
-        const midY = Math.min(y + 7, targetY - 4);
+        const midY = targetY - 7;
         const tone = edge.classList.contains("pending") ? " pending" : "";
         paths.push(`<path class="relay-join${tone}" d="M ${x} ${y} V ${midY} H ${targetX} V ${targetY}"></path>`);
       }
@@ -1072,7 +1080,7 @@
     observer.observe(grid);
     stopObserving = () => observer.disconnect();
 
-    const gridItem = (field, name, position, line) => name && $$("[data-node], [data-relay-host], [data-add-relay], [data-disable-relay], [data-edit-standby], [data-manage-standby]", grid)
+    const gridItem = (field, name, position, line) => name && $$("[data-node], [data-relay-host], [data-add-relay], [data-disable-relay], [data-edit-standby], [data-manage-standby], [data-rename-route], [data-activate-standby]", grid)
       .find((item) => item.dataset[field] === name && (position === undefined || item.dataset.position === position)
         && (line === undefined || item.dataset.line === line));
     const syncSelection = () => {
@@ -1111,6 +1119,7 @@
           (state === "attention" && (health.tone === "bad" || health.tone === "warn"));
         const hops = lines.flatMap(({relay, chain}) => chain?.hops || [routeTerminal(relay)]);
         const names = [host.name, p2p?.server_addr || host.public_host, ...ips.map((ip) => ip.ip),
+          ...lines.flatMap(({relay, chain}) => [relay.display_name, chain?.display_name]),
           ...[...hops, ...prepared].flatMap((node) => [node.name, node.region, node.address])];
         return matchesState && (!query || names.some((value) => value?.toLowerCase().includes(query)));
       });
@@ -1124,7 +1133,7 @@
         grid.innerHTML = html;
         renderedNodes = html;
         if (focused) {
-          const field = ["node", "relayHost", "addRelay", "disableRelay", "editStandby", "manageStandby"].find((key) => focused[key]);
+          const field = ["node", "relayHost", "addRelay", "disableRelay", "editStandby", "manageStandby", "renameRoute", "activateStandby"].find((key) => focused[key]);
           (gridItem(field, focused[field], focused.position, focused.line) || search).focus({ preventScroll: true });
         }
       }
@@ -1193,6 +1202,23 @@
       if (await addEgressHost()) await load();
     };
     grid.addEventListener("click", async (event) => {
+      const rename = event.target.closest("[data-rename-route]");
+      if (rename) {
+        const host = rename.dataset.renameRoute;
+        const line = hosts.find((entry) => entry.host.name === host)?.lines.find(({ relay }) => relay.line_id === Number(rename.dataset.line));
+        if (line && await renameRelayPath(host, line.relay, line.chain)) await load();
+        if (current(token)) (gridItem("renameRoute", host, undefined, rename.dataset.line) || search).focus({ preventScroll: true });
+        return;
+      }
+      const activate = event.target.closest("[data-activate-standby]");
+      if (activate) {
+        const host = activate.dataset.host;
+        const node = hosts.find((entry) => entry.host.name === host);
+        if (node && await act(() => activateManagedRelay(host, activate.dataset.activateStandby, node.relay),
+          tr("Route added. Waiting for the exit Agent."))) await load();
+        if (current(token)) (gridItem("addRelay", host) || search).focus({ preventScroll: true });
+        return;
+      }
       const edit = event.target.closest("[data-edit-standby]");
       if (edit) {
         const id = Number(edit.dataset.editStandby);
@@ -1501,6 +1527,20 @@
       tr("Saved. The Agent stops the relay mapping on its next sync.")));
   }
 
+  function renameRelayPath(host, relay, chain) {
+    const id = chain?.id || relay.line_id;
+    const path = "/admin/hosts/" + enc(host) + "/relay-paths/" + enc(id) + (chain?.id ? "?route=chain" : "");
+    const name = chain?.id ? chain.display_name : relay.display_name;
+    const fallback = chain?.id ? chain.hops.map((hop) => hop.name).join(" → ") : relay.name;
+    return form(tr("Rename route"), [{
+      name: "name", label: tr("Route name"), value: name, placeholder: fallback, hint: tr("Leave blank to use the default name."),
+    }], async (values) => {
+      await api("PUT", path, {name: values.name});
+      toast(tr("Saved."));
+      return true;
+    });
+  }
+
   function activateManagedRelay(host, id, legacy) {
     return api("POST", "/admin/hosts/" + enc(host) + "/relay-installations/" + enc(id) + "/activate",
       { current_line_id: legacy?.line_id || 0, current_revision: legacy?.revision || 0 });
@@ -1683,7 +1723,7 @@
     const relaySample = currentLine?.revision === relay.revision ? currentLine?.latency : undefined;
     const lineLinks = lines.length > 1 ? `<nav class="relay-line-links" aria-label="${trHTML("Relay routes")}">
       ${lines.map(({relay: line}) => `<a href="#/hosts/${enc(name)}?section=relay&line_id=${enc(line.line_id)}"
-        aria-current="${line.line_id === relay.line_id}">${esc(line.name)} ${statusBadge(relayState(line))}</a>`).join("")}</nav>` : "";
+        aria-current="${line.line_id === relay.line_id}">${esc(line.display_name || line.name)} ${statusBadge(relayState(line))}</a>`).join("")}</nav>` : "";
     const probes = new Map(topo.ips.map((ip) => [ip.ip, ip.probes]));
     const onHost = users.filter((u) => u.host === name);
     updateAlertCount(topo.alerts || []);
@@ -1731,10 +1771,12 @@
       <section class="section" id="relay"><h2 id="relay-title" tabindex="-1">${trHTML("Relay route")}<span class="spacer"></span>
           <button class="primary" id="relay-install" type="button">${trHTML("Install relay Agent")}</button>
           <button id="relay-refresh" type="button">${trHTML("Refresh")}</button>
+          ${relay.line_id ? `<button id="relay-rename" type="button">${trHTML("Rename route")}</button>` : ""}
           ${!relay.managed ? `<button id="relay-edit" type="button">${relay.transport === "relay" ? tr("Edit relay") : tr("Configure relay")}</button>` : ""}
           ${relay.transport === "relay" && !relay.enabled ? `<button id="relay-on" type="button">${trHTML("Enable relay")}</button>` : ""}
           ${relay.transport === "relay" && relay.enabled ? `<button class="danger" id="relay-off" type="button">${trHTML("Disable relay")}</button>` : ""}</h2>
         ${lineLinks}<div class="card">${relay.transport === "relay" ? `<dl class="kv">
+          ${relay.display_name ? `<dt>${trHTML("Route name")}</dt><dd>${esc(relay.display_name)}</dd>` : ""}
           <dt>${trHTML("Name")}</dt><dd>${esc(relay.name)}</dd>
           <dt>${trHTML("Region")}</dt><dd>${esc(relay.region || "—")}</dd>
           <dt>${trHTML("Relay ingress")}</dt><dd class="mono">${esc(endpoint(relay.server_addr, relay.server_port))}</dd>
@@ -1746,8 +1788,10 @@
           : `<p class="muted">${trHTML("No relay route is configured for this exit.")}</p>`}</div>
         ${managedRelayRows(relayInstallations, lines)}</section>
       <section class="section" id="relay-chain"><h2>${trHTML("Multi-hop relay")}<span class="spacer"></span>
+        ${chain.id ? `<button id="chain-rename" type="button">${trHTML("Rename route")}</button>` : ""}
         <a href="#/overview?host=${enc(name)}">${trHTML("Manage relay order in topology")}</a></h2>
-        <div class="card">${chain.id ? `<b>${chain.hops.map((hop) => esc(hop.name)).join(" → ")} → ${esc(name)}</b>
+        <div class="card">${chain.id ? `${chain.display_name ? `<p><strong>${esc(chain.display_name)}</strong></p>` : ""}
+          <b>${chain.hops.map((hop) => esc(hop.name)).join(" → ")} → ${esc(name)}</b>
           ${statusBadge(relayState({enabled: true, state: chain.state}))}` :
           trHTML("Use the topology to insert relays in forwarding order.")}</div>
       </section>
@@ -1770,6 +1814,8 @@
     $$("[data-visitor]").forEach((b) => b.onclick = () => showVisitor(b.dataset.visitor));
     $("#xtcp-edit").onclick = () => editXtcp(name, h, xtcp);
     if ($("#relay-edit")) $("#relay-edit").onclick = () => editRelay(name, relay);
+    if ($("#relay-rename")) $("#relay-rename").onclick = async () => { if (await renameRelayPath(name, relay)) route(); };
+    if ($("#chain-rename")) $("#chain-rename").onclick = async () => { if (await renameRelayPath(name, relay, chain)) route(); };
     bindManagedRelays(name, node?.relay || relay, relayInstallations);
     if ($("#relay-on")) $("#relay-on").onclick = async () => {
       if (await act(() => api("PUT", "/admin/hosts/" + enc(name) + "/relay" + lineQuery, {enabled: true}), tr("Saved. The exit agent applies it on its next sync."))) route();
