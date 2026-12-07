@@ -76,6 +76,7 @@ type relaySync struct {
 	now         func() time.Time
 	poll        time.Duration
 	probe       *relayProbe
+	extra       *relayWorker
 }
 
 func newRelaySync(a *Agent) (*relaySync, error) {
@@ -99,12 +100,27 @@ func newRelaySync(a *Agent) (*relaySync, error) {
 	if admin == a.confirmAddress || (a.xtcp != nil && admin == a.xtcp.admin) {
 		return nil, errors.New("--relay-frpc-admin must differ from the sing-box and XTCP admin APIs")
 	}
-	return &relaySync{a: a, admin: admin, now: time.Now, poll: 250 * time.Millisecond,
-		client: &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	return &relaySync{a: a, admin: admin, now: time.Now, poll: 250 * time.Millisecond, client: relayAdminClient()}, nil
 }
 
-func (r *relaySync) path(name string) string { return filepath.Join(r.a.opt.StateDir, name) }
+func relayAdminClient() *http.Client {
+	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func (r *relaySync) files() (config, ca, log string) {
+	if r.extra != nil {
+		return r.extra.path("frpc.toml"), r.extra.path("frpc-ca.pem"), r.extra.path("frpc.log")
+	}
+	return r.a.opt.RelayFrpcConfig, r.a.opt.RelayFrpcCA, r.a.opt.RelayFrpcLog
+}
+
+func (r *relaySync) path(name string) string {
+	if r.extra != nil {
+		return r.extra.path(name)
+	}
+	return filepath.Join(r.a.opt.StateDir, name)
+}
 
 func (r *relaySync) load() error {
 	if data, err := os.ReadFile(r.path("relay-state.json")); err == nil {
@@ -187,12 +203,13 @@ func validRelayText(d relayDesired) error {
 }
 
 func (r *relaySync) render(d relayDesired) string {
+	_, ca, log := r.files()
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Relay frpc for CC Proxy line %d, managed by the exit agent.\nserverAddr = \"%s\"\nserverPort = %d\nloginFailExit = false\n\nauth.method = \"token\"\nauth.token = \"%s\"\n\ntransport.tls.enable = true\ntransport.tls.trustedCaFile = '%s'\ntransport.tls.serverName = \"%s\"\n\nlog.to = ", d.LineID, d.ServerAddr, d.ServerPort, d.AuthToken, r.a.opt.RelayFrpcCA, d.TLSServerName)
-	if r.a.opt.RelayFrpcLog == "" {
+	fmt.Fprintf(&b, "# Relay frpc for CC Proxy line %d, managed by the exit agent.\nserverAddr = \"%s\"\nserverPort = %d\nloginFailExit = false\n\nauth.method = \"token\"\nauth.token = \"%s\"\n\ntransport.tls.enable = true\ntransport.tls.trustedCaFile = '%s'\ntransport.tls.serverName = \"%s\"\n\nlog.to = ", d.LineID, d.ServerAddr, d.ServerPort, d.AuthToken, ca, d.TLSServerName)
+	if log == "" {
 		b.WriteString("\"console\"\n")
 	} else {
-		fmt.Fprintf(&b, "'%s'\nlog.maxDays = 7\n", r.a.opt.RelayFrpcLog)
+		fmt.Fprintf(&b, "'%s'\nlog.maxDays = 7\n", log)
 	}
 	b.WriteString("log.level = \"info\"\n\n")
 	for _, m := range d.Mappings {
@@ -300,7 +317,15 @@ func (r *relaySync) await(d relayDesired) error {
 		if err == nil || !r.now().Before(deadline) {
 			return err
 		}
-		time.Sleep(r.poll)
+		if r.extra == nil {
+			time.Sleep(r.poll)
+		} else {
+			select {
+			case <-r.extra.ctx.Done():
+				return r.extra.ctx.Err()
+			case <-time.After(r.poll):
+			}
+		}
 	}
 }
 
@@ -324,6 +349,15 @@ func (r *relaySync) stop() error {
 
 func (r *relaySync) apply(d relayDesired) {
 	r.status, r.err = relayPending, ""
+	config, ca, _ := r.files()
+	if r.extra != nil {
+		admin, err := relayAdminAddress()
+		if err != nil {
+			r.status, r.err, r.retryAfter = relayFailed, "allocating the relay admin address: "+err.Error(), r.now().Add(relayRetry)
+			return
+		}
+		r.admin = admin
+	}
 	probe := r.probe
 	newProbe := false
 	var err error
@@ -341,12 +375,16 @@ func (r *relaySync) apply(d relayDesired) {
 	text := spliceAdmin(r.render(d), r.adminBlock())
 	candidate := r.path("relay-frpc-candidate.toml")
 	defer os.Remove(candidate)
-	err = writeFile(r.a.opt.RelayFrpcCA, []byte(d.CAPEM))
+	err = writeFile(ca, []byte(d.CAPEM))
 	if err == nil {
 		err = writeFile(candidate, []byte(text))
 	}
 	if err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		parent := context.Background()
+		if r.extra != nil {
+			parent = r.extra.ctx
+		}
+		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 		check := exec.CommandContext(ctx, r.a.opt.RelayFrpcBin, "verify", "-c", candidate)
 		if check.Run() != nil {
 			err = errors.New("frpc rejected the relay configuration")
@@ -354,10 +392,15 @@ func (r *relaySync) apply(d relayDesired) {
 		cancel()
 	}
 	if err == nil {
-		err = writeFile(r.a.opt.RelayFrpcConfig, []byte(text))
+		err = writeFile(config, []byte(text))
 	}
 	if err == nil {
-		err = runCommandTimeout(r.a.opt.RelayFrpcRestartCmd, r.a.output, frpcRestartTimeout)
+		if r.extra != nil {
+			r.extra.child.stop()
+			r.extra.child, err = launchRelayNodeProcess(r.extra.ctx, r.a.opt.RelayFrpcBin, config)
+		} else {
+			err = runCommandTimeout(r.a.opt.RelayFrpcRestartCmd, r.a.output, frpcRestartTimeout)
+		}
 	}
 	if err == nil {
 		err = r.await(d)
@@ -372,7 +415,9 @@ func (r *relaySync) apply(d relayDesired) {
 	}
 	r.state = relayState{LineID: d.LineID, Revision: d.Revision, Digest: relayDigest(d)}
 	r.status, r.err = relayApplied, ""
-	r.save()
+	if r.extra == nil {
+		r.save()
+	}
 }
 
 func (r *relaySync) Sync() error {
@@ -390,27 +435,31 @@ func (r *relaySync) Sync() error {
 		}
 		return nil
 	}
-	d := *r.desired
+	r.a.stopRelayWorker(r.desired.LineID)
+	r.syncDesired(*r.desired)
+	return nil
+}
+
+func (r *relaySync) syncDesired(d relayDesired) {
 	if r.probe != nil && r.state.LineID == d.LineID && r.state.Revision == d.Revision && r.state.Digest == relayDigest(d) {
 		if err := r.health(d, false); err == nil {
 			r.status, r.err = relayApplied, ""
-			return nil
+			return
 		} else {
 			r.status, r.err = relayFailed, err.Error()
 		}
 	}
 	if r.now().Before(r.retryAfter) {
-		return nil
+		return
 	}
 	// A new user port is installed by sing-box in a later pass of the same Agent cycle loop. Restarting frpc now
 	// would only wait for a listener this loop cannot create meanwhile, then back off. Keep the applied relay
 	// configuration, report the desired revision as pending, and try again on the next pass.
 	if err := assignedListenersReady(d); err != nil {
 		r.status, r.err = relayPending, err.Error()
-		return nil
+		return
 	}
 	r.apply(d)
-	return nil
 }
 
 func (r *relaySync) report() map[string]any {
