@@ -84,7 +84,7 @@ func TestRelayLatencyObserverIsScopedAndReadByAssignedDevice(t *testing.T) {
 		`{"revision":`+itoa(r.Revision)+`,"state":"ok","rtt_ms":10,"measured_at":`+floatJSON(s.now())+`}`); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("agent cannot record observer latency: HTTP %d", rec.Code)
 	}
-	require(t, s.disableRelay(ctx, "exit"))
+	require(t, s.disableRelay(ctx, "exit", 0, 0))
 	if rec := relayCall(h, http.MethodGet, path+"/config", credentials.ObserverToken, ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("disabled observer config: HTTP %d %s", rec.Code, rec.Body)
 	}

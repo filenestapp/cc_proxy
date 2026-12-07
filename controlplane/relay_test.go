@@ -92,11 +92,29 @@ func TestRelayLineScopesVisitorsAndTracksAgentReadiness(t *testing.T) {
 	if code, _, _ := visitor(clientToken["alice"]); code != http.StatusConflict {
 		t.Fatalf("stale relay report: HTTP %d", code)
 	}
-	if rec := relayCall(h, http.MethodDelete, "/admin/hosts/exit/relay", testAdminToken, ""); rec.Code != 200 {
+	const relayPath = "/admin/hosts/exit/relay"
+	for _, version := range []struct{ lineID, revision int64 }{
+		{r.LineID + 1, r.Revision},
+		{r.LineID, r.Revision + 1},
+	} {
+		path := relayPath + "?current_line_id=" + itoa(version.lineID) + "&current_revision=" + itoa(version.revision)
+		rec := relayCall(h, http.MethodDelete, path, testAdminToken, "")
+		if rec.Code != http.StatusConflict {
+			t.Fatalf("disable stale relay: HTTP %d %s", rec.Code, rec.Body)
+		}
+	}
+	if rec := relayCall(h, http.MethodDelete, relayPath+"?current_line_id="+itoa(r.LineID), testAdminToken, ""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("disable relay with an incomplete revision: HTTP %d %s", rec.Code, rec.Body)
+	}
+	versionedPath := relayPath + "?current_line_id=" + itoa(r.LineID) + "&current_revision=" + itoa(r.Revision)
+	if rec := relayCall(h, http.MethodDelete, versionedPath, testAdminToken, ""); rec.Code != 200 {
 		t.Fatalf("disable relay: HTTP %d %s", rec.Code, rec.Body)
 	}
 	if code, _, _ := visitor(clientToken["alice"]); code != 204 {
 		t.Fatalf("disabled relay: HTTP %d", code)
+	}
+	if rec := relayCall(h, http.MethodDelete, relayPath, testAdminToken, ""); rec.Code != 200 {
+		t.Fatalf("disable relay without a revision: HTTP %d %s", rec.Code, rec.Body)
 	}
 }
 

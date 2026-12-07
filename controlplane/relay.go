@@ -205,13 +205,18 @@ func (s *store) putRelay(ctx context.Context, hostName string, req relayRequest)
 	})
 }
 
-func (s *store) disableRelay(ctx context.Context, hostName string) error {
+func (s *store) disableRelay(ctx context.Context, hostName string, lineID, revision int64) error {
 	return s.mutate(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "UPDATE host_relay SET enabled=false, revision=revision+1, updated_at=$2 WHERE host=$1", hostName, s.now())
+		tag, err := tx.Exec(ctx, `UPDATE host_relay SET enabled=false, revision=revision+1, updated_at=$2
+			WHERE host=$1 AND ($3::bigint=0 OR (line_id=$3 AND revision=$4))`,
+			hostName, s.now(), lineID, revision)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
+			if lineID != 0 {
+				return failure(409, "the current relay changed; refresh and try again")
+			}
 			return missing(pgx.ErrNoRows, "relay for host "+hostName)
 		}
 		return nil
@@ -316,8 +321,19 @@ func (a *api) relayPut(req *apiRequest) (response, error) {
 	return ok(relayView(r), err)
 }
 func (a *api) relayDelete(req *apiRequest) (response, error) {
+	var lineID, revision int64
+	query := req.URL.Query()
+	if query.Has("current_line_id") || query.Has("current_revision") {
+		var lineErr, revisionErr error
+		lineID, lineErr = strconv.ParseInt(query.Get("current_line_id"), 10, 64)
+		revision, revisionErr = strconv.ParseInt(query.Get("current_revision"), 10, 64)
+		if lineErr != nil || revisionErr != nil || lineID < 1 || revision < 1 {
+			return response{}, failure(400, "current relay line and revision must be positive")
+		}
+	}
 	name := req.PathValue("name")
-	return ok(object{"host": name, "transport": "relay", "enabled": false}, a.store.disableRelay(req.Context(), name))
+	return ok(object{"host": name, "transport": "relay", "enabled": false},
+		a.store.disableRelay(req.Context(), name, lineID, revision))
 }
 
 type relayDesired struct {

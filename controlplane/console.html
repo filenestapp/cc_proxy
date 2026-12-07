@@ -188,9 +188,10 @@
   .node-top .badge, .map-legend span { display: inline-flex; gap: 5px; align-items: center; }
   .node-top .badge::before, .map-legend span::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .node-footer b { color: var(--ink); font-weight: 600; }
-  .relay-edge { position: relative; min-height: 29px; color: var(--relay-ink); }
-  .relay-edge svg { position: absolute; top: 0; left: 50%; transform: translateX(-50%); }
-  .relay-edge-label { position: absolute; top: 50%; left: calc(50% + 12px); transform: translateY(-50%); font-size: 11px; font-weight: 650; }
+  .relay-edge { display: grid; grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr); align-items: center; color: var(--relay-ink); }
+  .relay-edge-actions { display: flex; justify-self: end; gap: 5px; margin-right: 8px; }
+  .relay-edge-button { width: 36px; min-height: 36px; padding: 0; font-size: 18px; font-weight: 650; line-height: 1; color: var(--accent); }
+  .relay-edge-label { margin-left: 5px; font-size: 11px; font-weight: 650; }
   .relay-node { display: block; min-width: 0; padding: 9px 12px; border: 1px solid var(--relay-line); border-radius: 11px; color: var(--ink); background: var(--relay-surface); overflow-wrap: anywhere; }
   a.relay-node:hover { border-color: var(--relay-ink); text-decoration: none; }
   a.relay-node:hover .relay-name { text-decoration: underline; }
@@ -852,8 +853,8 @@
         <span class="node-counts"><span><b>${node.ips.length}</b> ${trHTML(node.ips.length === 1 ? "IP" : "IPs")}</span>
           <span><b>${host.users}</b> ${trHTML(host.users === 1 ? "user" : "users")}</span>
           <span><b>${node.devices}</b> ${trHTML(node.devices === 1 ? "device" : "devices")}</span></span>
-        <button class="map-add-relay" type="button" data-add-relay="${esc(host.name)}"
-          aria-label="${trHTML("Add relay to {host}", { host: host.name })}">${trHTML("Add relay")}</button>
+        ${ingress ? `<button class="map-add-relay" type="button" data-add-relay="${esc(host.name)}"
+          aria-label="${trHTML("Add relay to {host}", { host: host.name })}">${trHTML("Add relay")}</button>` : ""}
       </div>
     </div>`;
   }
@@ -881,7 +882,13 @@
     const connected = relay?.enabled && relay.state === "ready";
     const relayHealth = relay && relayState(relay);
     const link = connected ? `<div class="relay-edge">
-        <svg width="16" height="29" viewBox="0 0 16 29" aria-hidden="true"><path d="M8 0v26m-4-4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+        <div class="relay-edge-actions">
+          <button class="relay-edge-button" type="button" data-add-relay="${esc(host.name)}" title="${trHTML("Add relay")}"
+            aria-label="${trHTML("Add relay to {host}", { host: host.name })}">+</button>
+          <button class="relay-edge-button danger" type="button" data-disable-relay="${esc(host.name)}" title="${trHTML("Disable relay")}"
+            aria-label="${trHTML("Disable relay {relay} for {host}", { relay: relay.name, host: host.name })}">−</button>
+        </div>
+        <svg width="16" height="44" viewBox="0 0 16 44" aria-hidden="true"><path d="M8 0v41m-4-4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
         <span class="relay-edge-label">${trHTML("Relay → exit")}</span>
       </div>` : "";
     const active = relay ? `<a class="relay-node ${connected ? "map-ingress" : "detached"}" data-tone="${relayHealth.tone}"
@@ -994,7 +1001,8 @@
     observer.observe(grid);
     stopObserving = () => observer.disconnect();
 
-    const gridItem = (field, name) => $$("[data-node], [data-relay-host], [data-add-relay]", grid).find((item) => item.dataset[field] === name);
+    const gridItem = (field, name) => name && $$("[data-node], [data-relay-host], [data-add-relay], [data-disable-relay]", grid)
+      .find((item) => item.dataset[field] === name);
     const syncSelection = () => {
       const node = hosts.find(({ host }) => host.name === selected);
       const focused = panel.contains(document.activeElement) ? document.activeElement : null;
@@ -1042,7 +1050,7 @@
         grid.innerHTML = html;
         renderedNodes = html;
         if (focused) {
-          const field = focused.node ? "node" : focused.relayHost ? "relayHost" : "addRelay";
+          const field = ["node", "relayHost", "addRelay", "disableRelay"].find((key) => focused[key]);
           (gridItem(field, focused[field]) || search).focus({ preventScroll: true });
         }
       }
@@ -1108,12 +1116,15 @@
     filter.addEventListener("change", draw);
     refresh.addEventListener("click", load);
     grid.addEventListener("click", async (event) => {
-      const add = event.target.closest("[data-add-relay]");
-      if (add) {
-        const name = add.dataset.addRelay;
+      const action = event.target.closest("[data-add-relay], [data-disable-relay]");
+      if (action) {
+        const field = action.dataset.addRelay ? "addRelay" : "disableRelay";
+        const name = action.dataset[field];
         const node = hosts.find(({ host }) => host.name === name);
-        if (node && await installManagedRelay(name, node.relay)) await load();
-        if (current(token)) (gridItem("addRelay", name) || search).focus({ preventScroll: true });
+        if (!node) return;
+        const changed = field === "addRelay" ? await installManagedRelay(name, node.relay) : await disableRelay(name, node.relay);
+        if (changed) await load();
+        if (current(token)) (gridItem(field, name) || gridItem("addRelay", name) || search).focus({ preventScroll: true });
         return;
       }
       const button = event.target.closest("[data-node]");
@@ -1349,6 +1360,14 @@
     });
   }
 
+  async function disableRelay(name, relay) {
+    if (!(await confirmBox(tr("Disable relay {relay} for {host}", { relay: relay.name, host: name }),
+      trHTML("Connected relay clients need to choose a route again."), tr("Disable relay")))) return false;
+    const version = new URLSearchParams({ current_line_id: relay.line_id, current_revision: relay.revision });
+    return Boolean(await act(() => api("DELETE", "/admin/hosts/" + enc(name) + "/relay?" + version),
+      tr("Saved. The Agent stops the relay mapping on its next sync.")));
+  }
+
   function managedRelayRows(installations, currentRelay) {
     if (!installations.length) return "";
     const rows = installations.map((node) => {
@@ -1533,8 +1552,7 @@
       if (await act(() => api("PUT", "/admin/hosts/" + enc(name) + "/relay", {enabled: true}), tr("Saved. The exit agent applies it on its next sync."))) route();
     };
     if ($("#relay-off")) $("#relay-off").onclick = async () => {
-      if (!(await confirmBox(tr("Disable relay for {host}", { host: name }), trHTML("Connected relay clients need to choose a route again."), tr("Disable relay")))) return;
-      if (await act(() => api("DELETE", "/admin/hosts/" + enc(name) + "/relay"), tr("Saved. The Agent stops the relay mapping on its next sync."))) route();
+      if (await disableRelay(name, relay)) route();
     };
     if ($("#xtcp-off")) $("#xtcp-off").onclick = async () => {
       if (!(await confirmBox(tr("Use the public entry for {host}", { host: name }), trHTML("frps credentials for this host are deleted. Run the install command again on the host: it stops and removes frpc."), tr("Use public entry")))) return;
