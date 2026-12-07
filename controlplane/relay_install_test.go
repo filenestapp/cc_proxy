@@ -256,6 +256,17 @@ func TestManagedRelayActivationKeepsIndependentRoutesOnTheSameExit(t *testing.T)
 	if len(desired) != 1 || desired[0].LineID != active.LineID || len(desired[0].Mappings) != 1 {
 		t.Fatal("the exit did not receive the separate line")
 	}
+	rename := "/relay-paths/" + itoa(active.LineID)
+	installRequest(t, h, "PUT", "/admin/hosts/other"+rename, testAdminToken, object{"name": "Other exit"}, 404)
+	installRequest(t, h, "PUT", host+rename, testAdminToken, object{"name": strings.Repeat("A", 65)}, 400)
+	legacyConfig := installRequest(t, h, "GET", "/agent/relay", exitToken, nil, 200)
+	installRequest(t, h, "PUT", host+"/relay-paths/"+itoa(old.LineID), testAdminToken, object{"name": "Singapore route"}, 204)
+	installRequest(t, h, "PUT", host+rename, testAdminToken, object{"name": "Hong Kong route"}, 204)
+	nextConfig := installRequest(t, h, "GET", "/agent/relay", exitToken, nil, 200)
+	nextExtra := installRequest(t, h, "GET", "/agent/relay-extra", exitToken, nil, 200)
+	if nextConfig.Header().Get("ETag") != legacyConfig.Header().Get("ETag") || nextExtra.Body.String() != extra.Body.String() {
+		t.Fatal("renaming a relay route changed the exit Agent configuration")
+	}
 	for _, line := range []relaySettings{old, active} {
 		mappings, err := relayMappings(t.Context(), s.pool, line)
 		require(t, err)
@@ -272,6 +283,9 @@ func TestManagedRelayActivationKeepsIndependentRoutesOnTheSameExit(t *testing.T)
 	if len(paths) != 2 || paths[0].ID != old.LineID || paths[1].ID != active.LineID ||
 		paths[0].ExitState != "ready" || paths[1].ExitState != "ready" || !paths[0].LegacyDefault {
 		t.Fatalf("expected two independently ready routes: %+v", paths)
+	}
+	if paths[0].DisplayName != "Singapore route" || paths[1].DisplayName != "Hong Kong route" || paths[1].Name != active.Name {
+		t.Fatalf("expected independent display names without changing the relay identity: %+v", paths)
 	}
 	for _, secret := range []string{old.AuthToken, old.MappingSecret, active.AuthToken, active.MappingSecret, "proxy_name", "ca_pem"} {
 		if strings.Contains(catalog.Body.String(), secret) {
@@ -300,6 +314,11 @@ func TestManagedRelayActivationKeepsIndependentRoutesOnTheSameExit(t *testing.T)
 	require(t, err)
 	if len(topology["exit"].Lines) != 2 || topology["exit"].Lines[1].Relay.InstallationID != issued.ID {
 		t.Fatal("the topology did not associate the additional node with its own line")
+	}
+	installRequest(t, h, "PUT", host+rename, testAdminToken, object{"name": ""}, 204)
+	fallback := installRequest(t, h, "GET", explicitPath+"&view=summary", device, nil, 200)
+	if jsonContains(fallback.Body.Bytes(), `"display_name"`) {
+		t.Fatal("clearing the name did not restore the relay name as the display fallback")
 	}
 	installRequest(t, h, "POST", "/agent/relay/report", exitToken, object{
 		"line_id": active.LineID, "revision": active.Revision, "state": "failed",

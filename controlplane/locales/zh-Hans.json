@@ -23,8 +23,12 @@
     "No assigned entry port": "暂无已分配入口",
     "Relay → exit": "中继 → 出口",
     "Round-trip latency": "往返延时",
-    "Relay pending activation": "中继待启用",
-    "Standby relay": "备用中继",
+    "Unassigned relay": "未加入线路",
+    "Add as parallel route": "添加为并行线路",
+    "Route added. Waiting for the exit Agent.": "线路已添加，等待出口 Agent 注册。",
+    "Rename route": "改线路名称",
+    "Route name": "线路名称",
+    "Leave blank to use the default name.": "留空使用默认名称。",
     "Timed out": "超时",
     "Install relay Agent": "一键安装中继 Agent",
     "Edit relay {relay}": "编辑中继 {relay}",
@@ -778,6 +782,8 @@
     "← All users": "← 所有用户"
   },
   "serverMessages": {
+    "a route name must have at most 64 characters and no control characters": "线路名称最多 64 个字符，且不能包含控制字符。",
+    "relay route not found": "未找到该线路。",
     "Could not reach the control plane: {detail}": "无法连接控制端：{detail}",
     "Egress IP {ip} failed to reach {target} {count} times in a row{context}. If the target confirmed a ban, run cpctl ban {address}.": "出口 IP {ip} 连续 {count} 次无法访问 {target}{context}。如果目标站点确认封禁，可运行 cpctl ban {address}。",
     "Egress host {host} has missed heartbeats for {seconds} seconds.": "出口主机 {host} 已有 {seconds} 秒未上报心跳。",

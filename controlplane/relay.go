@@ -39,11 +39,13 @@ var relaySQL = []string{
 		enabled boolean NOT NULL DEFAULT true,
 		updated_at double precision NOT NULL
 	)`,
+	`ALTER TABLE host_relay ADD COLUMN IF NOT EXISTS route_name text NOT NULL DEFAULT ''`,
 	relayLatencyTableSQL,
 	relayInstallSQL,
 	`ALTER TABLE relay_installations ADD COLUMN IF NOT EXISTS chain_capable boolean NOT NULL DEFAULT false`,
 	`ALTER TABLE relay_installations ADD COLUMN IF NOT EXISTS chain_probe boolean NOT NULL DEFAULT false`,
 	relayChainSQL,
+	`ALTER TABLE relay_chains ADD COLUMN IF NOT EXISTS route_name text NOT NULL DEFAULT ''`,
 	`CREATE TABLE IF NOT EXISTS host_relay_agent (
 		host text COLLATE "C" NOT NULL,
 		line_id bigint PRIMARY KEY REFERENCES host_relay(line_id) ON DELETE CASCADE,
@@ -92,6 +94,7 @@ type relaySettings struct {
 	LineID        int64   `db:"line_id"`
 	Revision      int64   `db:"revision"`
 	Name          string  `db:"name"`
+	RouteName     string  `db:"route_name" json:"-"`
 	Region        string  `db:"region"`
 	ServerAddr    string  `db:"server_addr"`
 	ServerPort    int     `db:"server_port"`
@@ -104,7 +107,7 @@ type relaySettings struct {
 	UpdatedAt     float64 `db:"updated_at"`
 }
 
-const relayColumns = `host, line_id, revision, name, region, server_addr, server_port,
+const relayColumns = `host, line_id, revision, name, route_name, region, server_addr, server_port,
 		tls_server_name, ca_pem, auth_token, proxy_name, mapping_secret, enabled, updated_at
 		FROM host_relay`
 
@@ -301,13 +304,14 @@ func relayFingerprint(r relaySettings, mappings []relayMapping) string {
 }
 
 func relayView(r relaySettings) object {
-	return object{"transport": "relay", "line_id": r.LineID, "revision": r.Revision, "name": r.Name, "region": r.Region, "server_addr": r.ServerAddr, "server_port": r.ServerPort, "tls_server_name": r.TLSServerName, "proxy_name": r.ProxyName, "enabled": r.Enabled, "has_auth_token": r.AuthToken != ""}
+	return object{"transport": "relay", "line_id": r.LineID, "revision": r.Revision, "name": r.Name, "display_name": r.RouteName, "region": r.Region, "server_addr": r.ServerAddr, "server_port": r.ServerPort, "tls_server_name": r.TLSServerName, "proxy_name": r.ProxyName, "enabled": r.Enabled, "has_auth_token": r.AuthToken != ""}
 }
 
 func (a *api) relayRoutes() {
 	a.bind("GET /admin/hosts/{name}/relay", "admin", "", a.relayGet)
 	a.bind("PUT /admin/hosts/{name}/relay", "admin", "relay_update", a.relayPut)
 	a.bind("DELETE /admin/hosts/{name}/relay", "admin", "relay_disable", a.relayDelete)
+	a.bind("PUT /admin/hosts/{name}/relay-paths/{id}", "admin", "relay_path_rename", a.relayPathRename)
 	a.bind("GET /agent/relay", "agent", "", a.agentRelay)
 	a.bind("GET /agent/relay-extra", "agent", "", a.agentRelayExtra)
 	a.bind("POST /agent/relay/report", "agent", "", a.agentRelayReport)

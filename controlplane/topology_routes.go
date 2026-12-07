@@ -31,6 +31,7 @@ type topologyRelay struct {
 	InstallationID int64        `json:"installation_id,omitempty"`
 	Revision       int64        `json:"revision"`
 	Name           string       `json:"name"`
+	DisplayName    string       `json:"display_name,omitempty"`
 	Region         string       `json:"region"`
 	ServerAddr     string       `json:"server_addr"`
 	ServerPort     int          `json:"server_port"`
@@ -68,7 +69,7 @@ func topologyTransportRoutes(ctx context.Context, db database, now float64) (map
 		hostRoutes(p2p.Host).P2P = &p2p
 	}
 
-	relays, err := rowsOf[relaySettings](ctx, db, `SELECT host, line_id, revision, name, region, server_addr, server_port, enabled FROM host_relay ORDER BY line_id`)
+	relays, err := rowsOf[relaySettings](ctx, db, `SELECT host, line_id, revision, name, route_name, region, server_addr, server_port, enabled FROM host_relay ORDER BY line_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +78,7 @@ func topologyTransportRoutes(ctx context.Context, db database, now float64) (map
 		if err != nil {
 			return nil, err
 		}
-		view := &topologyRelay{LineID: r.LineID, Revision: r.Revision, Name: r.Name, Region: r.Region, ServerAddr: r.ServerAddr,
+		view := &topologyRelay{LineID: r.LineID, Revision: r.Revision, Name: r.Name, DisplayName: r.RouteName, Region: r.Region, ServerAddr: r.ServerAddr,
 			ServerPort: r.ServerPort, Enabled: r.Enabled, State: state}
 		if r.Enabled && state == "ready" {
 			var sample linkReading

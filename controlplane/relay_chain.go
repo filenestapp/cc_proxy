@@ -59,13 +59,14 @@ type chainHop struct {
 }
 
 type relayChain struct {
-	ID       int64
-	TailID   int64 `db:"tail_id"`
-	Forwards []chainHop
+	ID        int64
+	TailID    int64  `db:"tail_id"`
+	RouteName string `db:"route_name"`
+	Forwards  []chainHop
 }
 
 func getRelayChain(ctx context.Context, db database, line int64) (relayChain, error) {
-	c, err := rowOf[relayChain](ctx, db, `SELECT c.id,t.id AS tail_id FROM relay_chains c
+	c, err := rowOf[relayChain](ctx, db, `SELECT c.id,t.id AS tail_id,c.route_name FROM relay_chains c
 		JOIN relay_installations t ON t.line_id=c.line_id WHERE c.line_id=$1`, line)
 	if err != nil {
 		return c, err
@@ -130,7 +131,7 @@ func (c relayChain) operatorView(tail relaySettings, tailState string, now float
 	}
 	hops = append(hops, object{"id": c.TailID, "name": tail.Name, "region": tail.Region,
 		"address": tail.ServerAddr, "port": tail.ServerPort})
-	return object{"transport": "chain", "id": c.ID, "relay_ids": c.ids(),
+	return object{"transport": "chain", "id": c.ID, "display_name": c.RouteName, "relay_ids": c.ids(),
 		"hops": hops, "state": c.ready(tail, tailState, now)}
 }
 
@@ -369,7 +370,7 @@ func (a *api) relayChainPut(req *apiRequest) (response, error) {
 			return err
 		}
 		var chainID int64
-		if err := tx.QueryRow(ctx, "INSERT INTO relay_chains(line_id,first_id) VALUES($1,$2) RETURNING id", updatedLine, ids[0]).Scan(&chainID); err != nil {
+		if err := tx.QueryRow(ctx, "INSERT INTO relay_chains(line_id,first_id,route_name) VALUES($1,$2,$3) RETURNING id", updatedLine, ids[0], current.RouteName).Scan(&chainID); err != nil {
 			return err
 		}
 		for position, id := range ids[:len(ids)-1] {

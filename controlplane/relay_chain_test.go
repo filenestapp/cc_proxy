@@ -77,6 +77,20 @@ func TestTwoHopRelayKeepsSingleHopAndRequiresFreshForwarding(t *testing.T) {
 		chained.AuthToken != single.AuthToken || chained.SecretKey != single.SecretKey || len(chained.Hops) != 2 {
 		t.Fatal("the chain did not reuse the existing encrypted visitor through the ordered first hop")
 	}
+	visitor := installRequest(t, api, "GET", path, device, nil, 200)
+	rename := "/admin/hosts/exit/relay-paths/" + itoa(chain.ID) + "?route=chain"
+	installRequest(t, api, "PUT", rename, testAdminToken, object{"name": "  Mainland to Singapore  "}, 204)
+	namedVisitor := installRequest(t, api, "GET", path, device, nil, 200)
+	if visitor.Header().Get("ETag") != namedVisitor.Header().Get("ETag") || visitor.Body.String() != namedVisitor.Body.String() {
+		t.Fatal("renaming a chain changed the visitor configuration")
+	}
+	catalog := installRequest(t, api, "GET", "/v1/relay-paths", device, nil, 200)
+	var routes []relayPath
+	require(t, json.Unmarshal(catalog.Body.Bytes(), &routes))
+	if len(routes) != 2 || routes[0].DisplayName != "" || routes[1].ID != chain.ID ||
+		routes[1].DisplayName != "Mainland to Singapore" || routes[1].Hops[0].Name != chained.Hops[0].Name {
+		t.Fatalf("expected a separate chain display name: %+v", routes)
+	}
 	latency := installRequest(t, api, "GET", "/v1/relay-latency?route=chain", device, nil, 200)
 	if !jsonContains(latency.Body.Bytes(), "\"rtt_ms\":31.5") || !jsonContains(latency.Body.Bytes(), "\"rtt_ms\":14.5") {
 		t.Fatal("chain segments must keep independent readings")
@@ -88,13 +102,17 @@ func TestTwoHopRelayKeepsSingleHopAndRequiresFreshForwarding(t *testing.T) {
 	}
 	out = installRequest(t, api, "PUT", admin, testAdminToken, insert, 200)
 	var extended struct {
-		ID       int64
-		State    string
-		RelayIDs []int64 `json:"relay_ids"`
+		ID          int64
+		State       string
+		DisplayName string  `json:"display_name"`
+		RelayIDs    []int64 `json:"relay_ids"`
 	}
 	require(t, json.Unmarshal(out.Body.Bytes(), &extended))
 	if extended.ID == chain.ID || extended.State != "pending" || len(extended.RelayIDs) != 3 || extended.RelayIDs[1] != middle {
 		t.Fatalf("expected a new route with the inserted relay: %+v", extended)
+	}
+	if extended.DisplayName != "Mainland to Singapore" {
+		t.Fatalf("the edited chain lost its display name: %+v", extended)
 	}
 	firstConfig := installRequest(t, api, "GET", "/relay-installations/"+itoa(first)+"/config", firstKey, nil, 200)
 	middleConfig := installRequest(t, api, "GET", "/relay-installations/"+itoa(middle)+"/config", middleKey, nil, 200)
