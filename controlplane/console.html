@@ -162,7 +162,7 @@
   .map-wires path.ok { stroke: var(--ok); }
   .map-wires path.warn { stroke: var(--warn); }
   .map-wires path.bad { stroke: var(--bad); }
-  .map-root { position: relative; z-index: 1; min-width: 210px; padding: 11px 15px; display: flex; gap: 10px; align-items: center; border-radius: 12px; border: 1px solid var(--node-ok); background: var(--accent-soft); }
+  .map-root { position: relative; z-index: 1; min-width: 210px; max-width: 100%; padding: 11px 15px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; border-radius: 12px; border: 1px solid var(--node-ok); background: var(--accent-soft); }
   .map-root b, .map-root small { display: block; }
   .map-root small { color: var(--muted); }
   .map-grid { position: relative; display: grid; align-items: start; width: 100%; gap: 25px 12px; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); }
@@ -189,9 +189,13 @@
   .node-top .badge::before, .map-legend span::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .node-footer b { color: var(--ink); font-weight: 600; }
   .relay-edge { display: grid; grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr); align-items: center; color: var(--relay-ink); }
+  .relay-edge.pending path { stroke-dasharray: 3 2; }
   .relay-edge-actions { display: flex; justify-self: end; gap: 5px; margin-right: 8px; }
   .relay-edge-button { width: 36px; min-height: 36px; padding: 0; font-size: 18px; font-weight: 650; line-height: 1; color: var(--accent); }
   .relay-edge-label { margin-left: 5px; font-size: 11px; font-weight: 650; }
+  .relay-first-slot { display: grid; grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr); align-items: center; padding-bottom: 6px; color: var(--muted); font-size: 12px; }
+  .relay-first-slot button { justify-self: end; margin-right: 8px; }
+  .relay-first-slot span { grid-column: 3; margin-left: 5px; }
   .relay-node { display: block; min-width: 0; padding: 9px 12px; border: 1px solid var(--relay-line); border-radius: 11px; color: var(--ink); background: var(--relay-surface); overflow-wrap: anywhere; }
   a.relay-node:hover { border-color: var(--relay-ink); text-decoration: none; }
   a.relay-node:hover .relay-name { text-decoration: underline; }
@@ -823,13 +827,13 @@
     }
     return topology.hosts.map((host) => {
       const ips = ipsByHost.get(host.name) || [];
-      const { p2p, relay, prepared = [] } = topology.routes?.[host.name] || {};
+      const { p2p, relay, chain, prepared = [] } = topology.routes?.[host.name] || {};
       const entry = entries.get(host.name);
       const agent = agents.get(host.name);
       const entryState = probeHealth(entry?.probes || [], topology.now);
       const failedIps = ips.filter((ip) => ipProbeHealth(ip.probes, topology.now).tone === "bad").length;
       return {
-        host, ips, entry, entryState, agent, p2p, relay, prepared,
+        host, ips, entry, entryState, agent, p2p, relay, chain, prepared,
         devices: ips.reduce((total, ip) => total + ip.devices, 0),
         health: hostHealth(agentHealth(agent), entryState, failedIps),
       };
@@ -877,35 +881,60 @@
   const relayInstallStates = { waiting: "Waiting for installation", expired: "Install code expired",
     starting: "Starting relay", online: "Online", offline: "Offline" };
 
+  function relayCard(host, hop, health, role, ingress, detached, reading) {
+    return `<a class="relay-node ${ingress ? "map-ingress" : ""}${detached ? " detached" : ""}" data-tone="${health.tone}"
+      data-relay-host="${esc(host)}" data-position="${esc(hop.id || 0)}" href="#/hosts/${enc(host)}?section=relay">
+      <span class="relay-role">${esc(role)}</span>
+      <span class="node-top"><b class="relay-name">${esc(hop.name)}</b>${statusBadge(health)}</span>
+      <span class="node-address">${hop.region ? esc(hop.region) + " · " : ""}<span class="mono">${esc(endpoint(hop.address, hop.port))}</span></span>
+      ${reading ? `<span class="relay-latency">${trHTML("Round-trip latency")} · ${relayReading(reading)}</span>` : ""}
+      </a>`;
+  }
+
+  function relayInsertButton(host, position) {
+    const label = position == null ? tr("Add relay to {host}", {host}) :
+      tr("Insert relay at hop {position} for {host}", {position: position + 1, host});
+    return `<button class="relay-edge-button" type="button" data-add-relay="${esc(host)}"
+      ${position == null ? "" : `data-position="${position}"`} title="${esc(label)}" aria-label="${esc(label)}">+</button>`;
+  }
+
   function routeBranch(node, selected) {
-    const { host, relay, prepared } = node;
-    const connected = relay?.enabled && relay.state === "ready";
-    const relayHealth = relay && relayState(relay);
-    const link = connected ? `<div class="relay-edge">
-        <div class="relay-edge-actions">
-          <button class="relay-edge-button" type="button" data-add-relay="${esc(host.name)}" title="${trHTML("Add relay")}"
-            aria-label="${trHTML("Add relay to {host}", { host: host.name })}">+</button>
-          <button class="relay-edge-button danger" type="button" data-disable-relay="${esc(host.name)}" title="${trHTML("Disable relay")}"
-            aria-label="${trHTML("Disable relay {relay} for {host}", { relay: relay.name, host: host.name })}">−</button>
-        </div>
-        <svg width="16" height="44" viewBox="0 0 16 44" aria-hidden="true"><path d="M8 0v41m-4-4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
-        <span class="relay-edge-label">${trHTML("Relay → exit")}</span>
-      </div>` : "";
-    const active = relay ? `<a class="relay-node ${connected ? "map-ingress" : "detached"}" data-tone="${relayHealth.tone}"
-      data-relay-host="${esc(host.name)}" href="#/hosts/${enc(host.name)}?section=relay">
-      <span class="relay-role">${trHTML("Relay route")}</span>
-      <span class="node-top"><b class="relay-name">${esc(relay.name)}</b>${statusBadge(relayHealth)}</span>
-      <span class="node-address">${relay.region ? esc(relay.region) + " · " : ""}<span class="mono">${esc(endpoint(relay.server_addr, relay.server_port))}</span></span>
-      ${connected ? `<span class="relay-latency">${trHTML("Round-trip latency")} · ${relayReading(relay.latency)}</span>` : ""}
-      </a>` : "";
+    const { host, relay, chain, prepared } = node;
     const stagedRole = relay ? trHTML("Standby relay") : trHTML("Relay pending activation");
     const staged = prepared.map((node) => `<div class="relay-node detached">
       <span class="relay-role">${stagedRole}</span>
-      <span class="node-top"><b>${esc(node.name)}</b>${statusBadge({ tone: "", label: tr(relayInstallStates[node.state] || "Unknown") })}</span>
+      <span class="node-top"><b>${esc(node.name)}</b>${statusBadge({tone: "", label: tr(relayInstallStates[node.state] || "Unknown")})}</span>
       <span class="node-address">${node.region ? esc(node.region) + " · " : ""}<span class="mono">${esc(endpoint(node.address, node.port))}</span></span>
       </div>`).join("");
-    const exit = nodeCard(node, selected, !connected);
-    return `<div class="map-branch">${connected ? active + link + exit : exit + active}${staged}</div>`;
+    const single = relay && {id: relay.installation_id, name: relay.name, region: relay.region, address: relay.server_addr, port: relay.server_port};
+    if (!relay?.enabled) {
+      const disabled = single ? relayCard(host.name, single, relayState(relay), tr("Relay route"), false, true) : "";
+      return `<div class="map-branch">${nodeCard(node, selected, true)}${disabled}${staged}</div>`;
+    }
+
+    const hops = chain?.hops || [single];
+    const ordered = Boolean(chain || single.id);
+    const health = relayState(chain ? {enabled: true, state: chain.state} : relay);
+    const firstSlot = ordered ? `<div class="relay-first-slot">${relayInsertButton(host.name, 0)}
+      <span>${trHTML("Before the first relay")}</span></div>` : "";
+    const path = hops.map((hop, index) => {
+      const last = index === hops.length - 1;
+      const reading = last ? relay.latency : hop.latency?.measured_at ? hop.latency : null;
+      const role = chain ? tr("Relay hop {position}", {position: index + 1}) : tr("Relay route");
+      const remove = chain ? tr("Remove relay {relay} from the route for {host}", {relay: hop.name, host: host.name}) :
+        tr("Disable relay {relay} for {host}", {relay: hop.name, host: host.name});
+      return relayCard(host.name, hop, health, role, index === 0, false, reading) +
+        `<div class="relay-edge${health.tone === "ok" ? "" : " pending"}">
+          <div class="relay-edge-actions">
+            ${relayInsertButton(host.name, ordered ? index + 1 : null)}
+            <button class="relay-edge-button danger" type="button" data-disable-relay="${esc(host.name)}"
+              ${chain ? `data-position="${index}"` : ""} title="${esc(remove)}" aria-label="${esc(remove)}">−</button>
+          </div>
+          <svg width="16" height="44" viewBox="0 0 16 44" aria-hidden="true"><path d="M8 0v41m-4-4l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+          <span class="relay-edge-label">${trHTML(last ? "Relay → exit" : "Relay → relay")}</span>
+        </div>`;
+    }).join("");
+    return `<div class="map-branch">${firstSlot}${path}${nodeCard(node, selected, false)}${staged}</div>`;
   }
 
   // Draw a bus across each rendered row. Recompute it when the grid reflows.
@@ -918,8 +947,9 @@
     for (const node of grid.querySelectorAll(".map-ingress")) {
       const bounds = node.getBoundingClientRect();
       const y = Math.round(bounds.top - rect.top);
-      if (!rows.has(y)) rows.set(y, []);
-      rows.get(y).push({ x: center(bounds), tone: node.dataset.tone });
+      const rowY = Math.round(node.closest(".map-branch").getBoundingClientRect().top - rect.top);
+      if (!rows.has(rowY)) rows.set(rowY, []);
+      rows.get(rowY).push({x: center(bounds), y, tone: node.dataset.tone});
     }
     if (!rows.size) { wires.replaceChildren(); return; }
     const tracks = Array.from(rows.keys());
@@ -934,7 +964,7 @@
       const busY = y - rise;
       const positions = [trunkX, ...row.map((node) => node.x)];
       paths.push(`<path d="M ${Math.min(...positions)} ${busY} H ${Math.max(...positions)}"></path>`);
-      for (const node of row) paths.push(`<path class="${node.tone}" d="M ${node.x} ${busY} V ${y}"></path>`);
+      for (const node of row) paths.push(`<path class="${node.tone}" d="M ${node.x} ${busY} V ${node.y}"></path>`);
     }
     wires.innerHTML = paths.join("");
   }
@@ -978,7 +1008,8 @@
         </div>
         <div class="map-canvas">
           <svg class="map-wires" aria-hidden="true"></svg>
-          <div class="map-root" hidden><span class="brand-mark">${icon("topology")}</span><div><b>${trHTML("Control plane")}</b><small id="host-count"></small></div></div>
+          <div class="map-root" hidden><span class="brand-mark">${icon("topology")}</span><div><b>${trHTML("Control plane")}</b><small id="host-count"></small></div>
+            <button type="button" class="map-add-relay" id="topology-add-exit">+ ${trHTML("Add egress host")}</button></div>
           <div id="node-grid" class="map-grid" role="group" aria-label="${trHTML("Egress hosts")}"></div>
           <div id="map-empty" class="map-empty empty" role="status">${trHTML("Loading topology…")}</div>
         </div>
@@ -994,6 +1025,7 @@
       <section id="other-entries" class="section extra" aria-labelledby="extra-title" hidden><h2 id="extra-title">${trHTML("Other entries")}</h2><div class="tgrid"></div></section>`;
     const canvas = $(".map-canvas"), root = $(".map-root"), grid = $("#node-grid"), wires = $(".map-wires");
     const search = $("#host-search"), filter = $("#health-filter"), refresh = $("#refresh-map");
+    search.value = new URLSearchParams(location.hash.split("?")[1]).get("host") || "";
     const panel = $("#host-inspector"), empty = $("#map-empty"), updated = $("#map-update");
     let topology, hosts = [], selected = "", renderedNodes = "", renderedInspector = "", lastUpdate = "", loading = false;
     const observer = new ResizeObserver(() => drawWires(canvas, root, grid, wires));
@@ -1001,8 +1033,8 @@
     observer.observe(grid);
     stopObserving = () => observer.disconnect();
 
-    const gridItem = (field, name) => name && $$("[data-node], [data-relay-host], [data-add-relay], [data-disable-relay]", grid)
-      .find((item) => item.dataset[field] === name);
+    const gridItem = (field, name, position) => name && $$("[data-node], [data-relay-host], [data-add-relay], [data-disable-relay]", grid)
+      .find((item) => item.dataset[field] === name && (position === undefined || item.dataset.position === position));
     const syncSelection = () => {
       const node = hosts.find(({ host }) => host.name === selected);
       const focused = panel.contains(document.activeElement) ? document.activeElement : null;
@@ -1034,11 +1066,11 @@
       if (!topology) return;
       const query = search.value.trim().toLowerCase();
       const state = filter.value;
-      const visible = hosts.filter(({ host, ips, health, p2p, relay, prepared }) => {
+      const visible = hosts.filter(({ host, ips, health, p2p, relay, chain, prepared }) => {
         const matchesState = state === "all" || state === (health.tone || "unknown") ||
           (state === "attention" && (health.tone === "bad" || health.tone === "warn"));
         const names = [host.name, p2p?.server_addr || host.public_host, relay?.name, relay?.region, relay?.server_addr,
-          ...ips.map((ip) => ip.ip), ...prepared.flatMap((node) => [node.name, node.region, node.address])];
+          ...ips.map((ip) => ip.ip), ...[...(chain?.hops || []), ...prepared].flatMap((node) => [node.name, node.region, node.address])];
         return matchesState && (!query || names.some((value) => value?.toLowerCase().includes(query)));
       });
       if (!visible.some(({ host }) => host.name === selected)) selected = "";
@@ -1051,7 +1083,7 @@
         renderedNodes = html;
         if (focused) {
           const field = ["node", "relayHost", "addRelay", "disableRelay"].find((key) => focused[key]);
-          (gridItem(field, focused[field]) || search).focus({ preventScroll: true });
+          (gridItem(field, focused[field], focused.position) || search).focus({ preventScroll: true });
         }
       }
       root.hidden = false;
@@ -1115,6 +1147,9 @@
     search.addEventListener("input", draw);
     filter.addEventListener("change", draw);
     refresh.addEventListener("click", load);
+    $("#topology-add-exit").onclick = async () => {
+      if (await addEgressHost()) await load();
+    };
     grid.addEventListener("click", async (event) => {
       const action = event.target.closest("[data-add-relay], [data-disable-relay]");
       if (action) {
@@ -1122,9 +1157,15 @@
         const name = action.dataset[field];
         const node = hosts.find(({ host }) => host.name === name);
         if (!node) return;
-        const changed = field === "addRelay" ? await installManagedRelay(name, node.relay) : await disableRelay(name, node.relay);
+        const slot = action.dataset.position;
+        let changed;
+        if (field === "addRelay") {
+          changed = slot == null ? await installManagedRelay(name, node.relay) : await insertRelayHop(node, Number(slot));
+        } else {
+          changed = slot == null ? await disableRelay(name, node.relay) : await removeRelayHop(node, Number(slot));
+        }
         if (changed) await load();
-        if (current(token)) (gridItem(field, name) || gridItem("addRelay", name) || search).focus({ preventScroll: true });
+        if (current(token)) (gridItem(field, name, slot) || gridItem("addRelay", name) || search).focus({ preventScroll: true });
         return;
       }
       const button = event.target.closest("[data-node]");
@@ -1235,6 +1276,9 @@
     const ov = reveal(tr("Host {host} Agent token", { host }), tr("Paste this token when the installer asks for it."), token,
       `<h4 style="margin:16px 0 0">${trHTML("Install on the exit host")}</h4><div id="install-panel"></div>`);
     installPanel($("#install-panel", ov), transport);
+    const title = $("h3", ov);
+    title.tabIndex = -1;
+    title.focus();
   }
   function showInstall(host, transport) {
     const { ov, close } = overlay(`<h3>${trHTML("Install or update the Agent on {host}", { host })}</h3><p class="small muted">${trHTML("The installer asks for the host's agent token. Lost it? Rotate the token; the old one stops working at once.")}</p><div id="install-panel"></div><div class="buttons"><button type="button" class="primary" data-ok>${trHTML("Done")}</button></div>`);
@@ -1257,6 +1301,14 @@
       port_min: Number(v.port_min), port_max: Number(v.port_max) };
   }
 
+  async function addEgressHost() {
+    const result = await form(tr("Add egress host"), [{name: "name", label: tr("Host name"), required: true, placeholder: "sg-exit-01"}, ...hostFields()],
+      (values) => api("POST", "/admin/hosts", {name: values.name, ...hostBody(values)}), tr("Add"));
+    if (!result) return false;
+    showAgentToken(result.host, result.agent_token);
+    return true;
+  }
+
   PAGES.hosts = async (args, token) => {
     if (args[0]) return hostDetail(args[0], token);
     setTitle(tr("Egress hosts"));
@@ -1273,9 +1325,7 @@
         <td class="mono small">${esc(h.server_name)}</td></tr>`).join("") ||
         `<tr><td colspan="8" class="empty">${trHTML("No egress hosts yet.")}</td></tr>`) + "</tbody></table></div>";
     $("#add-host").onclick = async () => {
-      const r = await form(tr("Add egress host"), [{ name: "name", label: tr("Host name"), required: true, placeholder: "hk-1" }, ...hostFields()],
-        (v) => api("POST", "/admin/hosts", Object.assign({ name: v.name }, hostBody(v))), tr("Add"));
-      if (r) { showAgentToken(r.host, r.agent_token); route(); }
+      if (await addEgressHost()) route();
     };
   };
 
@@ -1328,9 +1378,11 @@
     route();
   }
 
-  async function installManagedRelay(name, relay) {
+  async function installManagedRelay(name, relay, position) {
     const url = "/admin/hosts/" + enc(name) + "/relay-installations";
-    const title = tr("Add relay to {host}", { host: name });
+    const title = position == null ? tr("Add relay to {host}", { host: name }) :
+      tr("Install a relay for hop {position}", {position: position + 1});
+    const placement = position == null ? "" : " " + tr("Select this relay at the same position after the Agent comes online.");
     const description = relay?.line_id
       ? tr("The new relay waits for activation after installation. Activating it switches the relay for this exit.")
       : tr("The relay is assigned automatically after installation if this exit has no configured relay.");
@@ -1344,7 +1396,7 @@
     ];
     const setup = await form(title, fields, (v) => api("POST", url, {
       name: v.name, region: v.region, address: v.address, port: Number(v.port),
-    }), tr("Generate install command"), description);
+    }), tr("Generate install command"), description + placement);
     if (!setup) return false;
     return new Promise((resolve) => {
       const panel = reveal(title, tr("One-time installation code"), setup.install_code,
@@ -1368,16 +1420,17 @@
       tr("Saved. The Agent stops the relay mapping on its next sync.")));
   }
 
-  function managedRelayRows(installations, currentRelay) {
+  function managedRelayRows(installations, currentRelay, chain) {
     if (!installations.length) return "";
     const rows = installations.map((node) => {
       const active = node.line_id !== null && node.line_id === currentRelay.line_id;
-      const actions = node.state === "online" && !active
+      const inChain = chain?.relay_ids?.includes(node.id);
+      const actions = node.state === "online" && !active && !inChain
         ? '<button type="button" data-relay-activate="' + esc(node.id) + '">' + trHTML("Activate") + "</button>"
         : "";
       return "<tr><td>" + esc(node.name) + "</td><td class=\"mono\">" + esc(endpoint(node.address, node.port)) +
         "</td><td>" + trHTML(relayInstallStates[node.state] || "Unknown") +
-        (active && currentRelay.enabled ? " · " + trHTML("Assigned relay") : "") + "</td>" +
+        (active && currentRelay.enabled ? " · " + trHTML("Assigned relay") : inChain ? " · " + trHTML("Multi-hop relay") : "") + "</td>" +
         '<td class="actions">' + actions + ' <button type="button" class="danger" data-relay-revoke="' + esc(node.id) + '">' +
         trHTML("Revoke") + "</button></td></tr>";
     });
@@ -1404,34 +1457,54 @@
     });
   }
 
-  function bindRelayChain(name, relay, chain, nodes) {
-    const url = "/admin/hosts/" + enc(name) + "/relay-chain";
-    const online = nodes.filter((node) => node.state === "online");
-    const forwarding = online.filter((node) => node.chain_capable);
-    if ($("#chain-edit")) $("#chain-edit").onclick = async () => {
-      const active = online.find((node) => node.line_id && node.line_id === relay.line_id);
-      const first = chain.first_id || forwarding.find((node) => node.id !== active?.id)?.id || forwarding[0].id;
-      const second = chain.second_id || (active?.id !== first && active?.id) || online.find((node) => node.id !== first)?.id;
-      const choices = (list) => list.map((node) => [node.id, node.name + " · " + endpoint(node.address, node.port)]);
-      const saved = await form(tr("Configure two-hop relay"), [
-        {name: "first", label: tr("First relay"), type: "select", value: first, options: choices(forwarding)},
-        {name: "second", label: tr("Second relay"), type: "select", value: second, options: choices(online)},
-      ], async (v) => {
-        const firstID = Number(v.first), secondID = Number(v.second);
-        if (firstID === secondID) throw new Error(tr("Select two distinct relays in order."));
-        if (relay.enabled && active?.id !== secondID && !(await confirmBox(tr("Replace the active relay"),
-          trHTML("This switches the relay for this exit. Clients using relay may need to select it again."), tr("Save")))) return false;
-        return api("PUT", url, {first_id: firstID, second_id: secondID, current_line_id: relay.line_id || 0,
-          current_revision: relay.revision || 0, current_chain_id: chain.id || 0});
-      });
-      if (saved) route();
-    };
-    if ($("#chain-remove")) $("#chain-remove").onclick = async () => {
-      if (!(await confirmBox(tr("Remove two-hop relay"), trHTML("Clients using this two-hop route will need to choose another route."), tr("Remove")))) return;
-      if (await act(() => api("DELETE", url + "/" + enc(chain.id)))) route();
-    };
+  function relayOrder(node) {
+    return node.chain?.relay_ids || [node.relay.installation_id];
   }
 
+  function saveRelayOrder(node, ids) {
+    return api("PUT", "/admin/hosts/" + enc(node.host.name) + "/relay-chain", {
+      relay_ids: ids, current_line_id: node.relay.line_id, current_revision: node.relay.revision,
+      current_chain_id: node.chain?.id || 0,
+    });
+  }
+
+  async function insertRelayHop(node, position) {
+    const {host, relay, chain} = node;
+    const order = relayOrder(node);
+    const installations = await act(() => api("GET", "/admin/hosts/" + enc(host.name) + "/relay-installations"));
+    if (!installations) return false;
+    const candidates = installations.filter((candidate) => candidate.state === "online" && !order.includes(candidate.id) &&
+      (position === order.length || (candidate.chain_capable && candidate.chain_probe)));
+    if (candidates.length === 0) return installManagedRelay(host.name, relay, position);
+
+    const next = (chain?.hops || [relay])[position]?.name || host.name;
+    const choice = await form(tr("Insert relay at hop {position} for {host}", {position: position + 1, host: host.name}), [{
+      name: "relay", label: tr("Relay name"), type: "select", value: candidates[0].id,
+      options: [...candidates.map((candidate) => [candidate.id, candidate.name + " · " + endpoint(candidate.address, candidate.port)]),
+        ["new", tr("Install relay Agent")]],
+    }], async ({relay: selected}) => {
+      if (selected === "new") return {install: true};
+      const ids = [...order];
+      ids.splice(position, 0, Number(selected));
+      if (position === order.length && !(await confirmBox(tr("Replace the active relay"),
+        trHTML("This switches the relay for this exit. Clients using relay may need to select it again."), tr("Add")))) return false;
+      return saveRelayOrder(node, ids);
+    }, tr("Add"), tr("Insert before {node}.", {node: next}));
+    return choice?.install ? installManagedRelay(host.name, relay, position) : Boolean(choice);
+  }
+
+  async function removeRelayHop(node, position) {
+    const ids = [...relayOrder(node)];
+    const removed = node.chain.hops[position];
+    if (!removed) return false;
+    ids.splice(position, 1);
+    const title = tr("Remove relay {relay} from the route for {host}", {relay: removed.name, host: node.host.name});
+    const detail = position === ids.length
+      ? trHTML("This switches the relay for this exit. Clients using relay may need to select it again.")
+      : trHTML("Clients on this route need to select the updated route.");
+    if (!(await confirmBox(title, detail, tr("Remove")))) return false;
+    return Boolean(await act(() => saveRelayOrder(node, ids)));
+  }
 
   // Per-port readiness from the agent's XTCP sync: ready only when frpc registered the proxy and sing-box listens.
   const XTCP_STATUS = {
@@ -1498,8 +1571,6 @@
       ? node.relay.latency : undefined;
     const probes = new Map(topo.ips.map((ip) => [ip.ip, ip.probes]));
     const onHost = users.filter((u) => u.host === name);
-    const onlineRelays = relayInstallations.filter((node) => node.state === "online");
-    const canConfigureChain = onlineRelays.length >= 2 && onlineRelays.some((node) => node.chain_capable);
     updateAlertCount(topo.alerts || []);
     $("#view").innerHTML = `
       <div class="toolbar"><a href="#/hosts">${trHTML("All hosts")}</a>
@@ -1558,13 +1629,12 @@
           <dt>${trHTML("Credentials")}</dt><dd>${relay.has_auth_token ? tr("Relay token set") : tr("No relay token")} ${trHTML("(never shown again)")}</dd>
         </dl><p class="small muted">${trHTML("Relay traffic uses a separately authenticated STCP path to this exit. The Agent confirms registration before desktop clients can show it as ready.")}</p>`
           : `<p class="muted">${trHTML("No relay route is configured for this exit.")}</p>`}</div>
-        ${managedRelayRows(relayInstallations, relay)}</section>
-      <section class="section" id="relay-chain"><h2>${trHTML("Two-hop relay")}<span class="spacer"></span>
-        ${canConfigureChain ? `<button id="chain-edit" type="button">${trHTML("Configure two-hop relay")}</button>` : ""}
-        ${chain.id ? `<button class="danger" id="chain-remove" type="button">${trHTML("Remove")}</button>` : ""}</h2>
+        ${managedRelayRows(relayInstallations, relay, chain)}</section>
+      <section class="section" id="relay-chain"><h2>${trHTML("Multi-hop relay")}<span class="spacer"></span>
+        <a href="#/overview?host=${enc(name)}">${trHTML("Manage relay order in topology")}</a></h2>
         <div class="card">${chain.id ? `<b>${chain.hops.map((hop) => esc(hop.name)).join(" → ")} → ${esc(name)}</b>
           ${statusBadge(relayState({enabled: true, state: chain.state}))}` :
-          trHTML(canConfigureChain ? "Choose the two relays in forwarding order." : "Bring two relays online, including a first relay that supports forwarding.")}</div>
+          trHTML("Use the topology to insert relays in forwarding order.")}</div>
       </section>
       <section class="section"><h2>${trHTML(node?.p2p ? "Direct latency" : "Entry probes")}</h2><div class="card">${hostEntry(node, topo.now)}</div></section>
       <section class="section"><h2>${trHTML("Egress IPs ({count})", { count: ips.length })}<span class="spacer"></span><button class="primary" id="add-ips" type="button">${trHTML("Add IPs")}</button></h2>
@@ -1586,7 +1656,6 @@
     $("#xtcp-edit").onclick = () => editXtcp(name, h, xtcp);
     if ($("#relay-edit")) $("#relay-edit").onclick = () => editRelay(name, relay);
     bindManagedRelays(name, relay);
-    bindRelayChain(name, relay, chain, relayInstallations);
     if ($("#relay-on")) $("#relay-on").onclick = async () => {
       if (await act(() => api("PUT", "/admin/hosts/" + enc(name) + "/relay", {enabled: true}), tr("Saved. The exit agent applies it on its next sync."))) route();
     };

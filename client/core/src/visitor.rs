@@ -67,9 +67,17 @@ pub struct VisitorSpec {
     pub route_region: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hops: Vec<RelayHop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingress_probe: Option<RelayIngressProbe>,
 }
 
 fn xtcp_transport() -> String { "xtcp".into() }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayIngressProbe {
+    pub tls_server_name: String,
+    pub ca_pem: String,
+}
 
 /// The part of the spec kept for display: no credentials.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89,6 +97,8 @@ pub struct VisitorInfo {
     pub route_region: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hops: Vec<RelayHop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingress_probe: Option<RelayIngressProbe>,
 }
 
 fn host_ok(h: &str) -> bool {
@@ -150,9 +160,13 @@ impl VisitorSpec {
         if self.transport == "relay" && (self.route_id == 0 || self.route_name.is_empty() || self.route_revision == 0) {
             bail!("visitor: relay route identity is incomplete");
         }
-        if !self.hops.is_empty() && (self.transport != "relay" || self.hops.len() != 2 ||
+        if !self.hops.is_empty() && (self.transport != "relay" || self.hops.len() < 2 ||
             self.hops.iter().any(|hop| hop.name.trim().is_empty())) {
-            bail!("visitor: invalid two-hop relay information");
+            bail!("visitor: invalid ordered relay information");
+        }
+        if self.ingress_probe.as_ref().is_some_and(|probe| self.hops.is_empty() ||
+            !host_ok(&probe.tls_server_name) || !ca_ok(&probe.ca_pem)) {
+            bail!("visitor: invalid relay probe certificate or host name");
         }
         Ok(())
     }
@@ -160,7 +174,8 @@ impl VisitorSpec {
     pub fn info(&self) -> VisitorInfo {
         VisitorInfo { proxy_name: self.proxy_name.clone(), bind_port: self.bind_port, exit_state: self.exit_state.clone(),
             transport: self.transport.clone(), route_id: self.route_id, route_revision: self.route_revision,
-            route_name: self.route_name.clone(), route_region: self.route_region.clone(), hops: self.hops.clone() }
+            route_name: self.route_name.clone(), route_region: self.route_region.clone(), hops: self.hops.clone(),
+            ingress_probe: self.ingress_probe.clone() }
     }
 }
 
@@ -288,6 +303,7 @@ pub struct RelayTarget {
     pub server_port: u16,
     pub tls_server_name: String,
     pub hops: Vec<RelayHop>,
+    pub ingress_probe: Option<RelayIngressProbe>,
 }
 
 pub fn relay_target(paths: &Paths) -> Option<RelayTarget> {
@@ -313,6 +329,7 @@ pub fn relay_target(paths: &Paths) -> Option<RelayTarget> {
         server_port,
         tls_server_name,
         hops: info.hops,
+        ingress_probe: info.ingress_probe,
     })
 }
 
@@ -391,7 +408,7 @@ pub fn sync_visitor(paths: &Paths, session: &Session) -> Result<VisitorSync> {
 
 pub fn sync_relay(paths: &Paths, session: &Session) -> Result<VisitorSync> {
     let chained = crate::sync::route_preference(paths, session) == crate::sync::RoutePreference::RelayChain;
-    let hop_count = if chained { 2 } else { 0 };
+    let hops_match = |hops: &[RelayHop]| if chained { hops.len() >= 2 } else { hops.is_empty() };
     let api = Api::new(&session.server)?;
     let etag = if paths.visitor_toml().exists() {
         session::read_file_trimmed(&paths.visitor_etag())
@@ -405,7 +422,7 @@ pub fn sync_relay(paths: &Paths, session: &Session) -> Result<VisitorSync> {
     }
     match reply {
         RelayFetch::NotModified => {
-            if read_info(paths).is_some_and(|info| info.transport == "relay" && info.hops.len() == hop_count) {
+            if read_info(paths).is_some_and(|info| info.transport == "relay" && hops_match(&info.hops)) {
                 return Ok(VisitorSync::Unchanged);
             }
             remove_config_files(paths);
@@ -435,7 +452,7 @@ pub fn sync_relay(paths: &Paths, session: &Session) -> Result<VisitorSync> {
             let mut spec: VisitorSpec =
                 serde_json::from_slice(&body).context("relay settings are not valid JSON")?;
             spec.transport = "relay".into();
-            if spec.hops.len() != hop_count {
+            if !hops_match(&spec.hops) {
                 remove_config_files(paths);
                 return Ok(VisitorSync::Unavailable("This control plane did not provide the selected relay route.".into()));
             }

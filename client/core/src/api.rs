@@ -233,9 +233,9 @@ impl Api {
         match request.call() {
             Ok(response) if response.status() == 204 => Ok(None),
             Ok(response) => {
-                let view: RelaySummary = serde_json::from_reader(std::io::Read::take(response.into_reader(), 8192))?;
-                let hop_count = if chained { 2 } else { 0 };
-                Ok((view.hops.len() == hop_count).then_some(view))
+                let view: RelaySummary = serde_json::from_reader(std::io::Read::take(response.into_reader(), 1 << 20))?;
+                let matches_path = if chained { view.hops.len() >= 2 } else { view.hops.is_empty() };
+                Ok(matches_path.then_some(view))
             }
             Err(ureq::Error::Status(401 | 404 | 409, _)) => Ok(None),
             Err(error) => Err(anyhow!(error)).context("fetching available relay"),

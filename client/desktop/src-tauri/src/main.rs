@@ -284,7 +284,7 @@ impl App {
                     v.latency.as_ref().is_some_and(latency::Display::verified));
                 let info = visitor::read_info(&self.paths);
                 let active = match info.as_ref() {
-                    Some(i) if i.transport == "relay" && i.hops.len() == 2 => RoutePreference::RelayChain,
+                    Some(i) if i.transport == "relay" && i.hops.len() >= 2 => RoutePreference::RelayChain,
                     Some(i) if i.transport == "relay" => RoutePreference::Relay,
                     _ => RoutePreference::Direct,
                 };

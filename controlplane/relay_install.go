@@ -53,9 +53,10 @@ type relayInstallation struct {
 	AutoAttach       bool
 	Revoked          bool
 	ChainCapable     bool `db:"chain_capable"`
+	ChainProbe       bool `db:"chain_probe"`
 }
 
-const relayInstallColumns = "id,host,name,region,address,port,ticket_hash,expires_at,node_hash,frps_token,ca_pem,last_seen,line_id,verified_revision,auto_attach,revoked,chain_capable"
+const relayInstallColumns = "id,host,name,region,address,port,ticket_hash,expires_at,node_hash,frps_token,ca_pem,last_seen,line_id,verified_revision,auto_attach,revoked,chain_capable,chain_probe"
 
 func findRelayInstallation(ctx context.Context, db database, id int64) (relayInstallation, error) {
 	return rowOf[relayInstallation](ctx, db, "SELECT "+relayInstallColumns+" FROM relay_installations WHERE id=$1", id)
@@ -82,7 +83,8 @@ func (i relayInstallation) state(now float64) string {
 
 func (i relayInstallation) view(now float64) object {
 	return object{"id": i.ID, "name": i.Name, "region": i.Region, "address": i.Address, "port": i.Port,
-		"expires_at": i.ExpiresAt, "line_id": i.LineID, "state": i.state(now), "chain_capable": i.ChainCapable}
+		"expires_at": i.ExpiresAt, "line_id": i.LineID, "state": i.state(now),
+		"chain_capable": i.ChainCapable, "chain_probe": i.ChainProbe}
 }
 
 func relayInstallID(r *apiRequest) (int64, error) {
@@ -270,6 +272,7 @@ func (a *api) relayInstallationReady(r *apiRequest) (response, error) {
 	var body struct {
 		CA           string `json:"ca_pem"`
 		ChainCapable bool   `json:"chain_capable"`
+		ChainProbe   bool   `json:"chain_probe"`
 	}
 	if err := r.decode(&body, "ca_pem"); err != nil {
 		return response{}, err
@@ -288,9 +291,9 @@ func (a *api) relayInstallationReady(r *apiRequest) (response, error) {
 		if i.CAPEM != "" && i.CAPEM != ca {
 			return failure(409, "the relay installation is pinned to a different CA")
 		}
-		i.CAPEM, i.LastSeen, i.ChainCapable = ca, &now, body.ChainCapable
-		if _, err = tx.Exec(ctx, "UPDATE relay_installations SET ca_pem=$2,last_seen=$3,chain_capable=$4 WHERE id=$1",
-			id, ca, now, body.ChainCapable); err != nil {
+		i.CAPEM, i.LastSeen, i.ChainCapable, i.ChainProbe = ca, &now, body.ChainCapable, body.ChainProbe
+		if _, err = tx.Exec(ctx, "UPDATE relay_installations SET ca_pem=$2,last_seen=$3,chain_capable=$4,chain_probe=$5 WHERE id=$1",
+			id, ca, now, body.ChainCapable, body.ChainProbe); err != nil {
 			return err
 		}
 		if i.AutoAttach && i.LineID == nil {

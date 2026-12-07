@@ -42,6 +42,7 @@ var relaySQL = []string{
 	relayLatencyTableSQL,
 	relayInstallSQL,
 	`ALTER TABLE relay_installations ADD COLUMN IF NOT EXISTS chain_capable boolean NOT NULL DEFAULT false`,
+	`ALTER TABLE relay_installations ADD COLUMN IF NOT EXISTS chain_probe boolean NOT NULL DEFAULT false`,
 	relayChainSQL,
 	`CREATE TABLE IF NOT EXISTS host_relay_agent (
 		host text COLLATE "C" PRIMARY KEY REFERENCES host_relay(host) ON DELETE CASCADE,
@@ -430,21 +431,22 @@ func (a *api) agentRelayReport(req *apiRequest) (response, error) {
 }
 
 type deviceRelay struct {
-	LineID        int64      `json:"id"`
-	Revision      int64      `json:"revision"`
-	Name          string     `json:"name"`
-	Region        string     `json:"region,omitempty"`
-	ServerAddr    string     `json:"server_addr"`
-	ServerPort    int        `json:"server_port"`
-	TLSServerName string     `json:"tls_server_name"`
-	CAPEM         string     `json:"ca_pem"`
-	AuthToken     string     `json:"auth_token"`
-	ProxyName     string     `json:"proxy_name"`
-	SecretKey     string     `json:"secret_key"`
-	BindAddr      string     `json:"bind_addr"`
-	BindPort      int        `json:"bind_port"`
-	ExitState     string     `json:"exit_state"`
-	Hops          []relayHop `json:"hops,omitempty"`
+	LineID        int64              `json:"id"`
+	Revision      int64              `json:"revision"`
+	Name          string             `json:"name"`
+	Region        string             `json:"region,omitempty"`
+	ServerAddr    string             `json:"server_addr"`
+	ServerPort    int                `json:"server_port"`
+	TLSServerName string             `json:"tls_server_name"`
+	CAPEM         string             `json:"ca_pem"`
+	AuthToken     string             `json:"auth_token"`
+	ProxyName     string             `json:"proxy_name"`
+	SecretKey     string             `json:"secret_key"`
+	BindAddr      string             `json:"bind_addr"`
+	BindPort      int                `json:"bind_port"`
+	ExitState     string             `json:"exit_state"`
+	Hops          []relayHop         `json:"hops,omitempty"`
+	IngressProbe  *relayIngressProbe `json:"ingress_probe,omitempty"`
 }
 
 func (a *api) deviceRelayRoute(req *apiRequest) (response, error) {
@@ -481,6 +483,7 @@ func (a *api) deviceRelayRoute(req *apiRequest) (response, error) {
 		}
 		id, name, region, addr, serverPort := r.LineID, r.Name, r.Region, r.ServerAddr, r.ServerPort
 		var hops []relayHop
+		var ingressProbe *relayIngressProbe
 		if chained {
 			chain, err := getRelayChain(req.Context(), tx, r.LineID)
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -491,7 +494,15 @@ func (a *api) deviceRelayRoute(req *apiRequest) (response, error) {
 			}
 			state = chain.ready(r, state, a.store.now())
 			hops = chain.hops(r)
-			id, name, region, addr, serverPort = chain.ID, chain.Name+" → "+r.Name, chain.Region, chain.Address, chain.Port
+			head := chain.Forwards[0]
+			names := make([]string, len(hops))
+			for index, hop := range hops {
+				names[index] = hop.Name
+			}
+			id, name, region, addr, serverPort = chain.ID, strings.Join(names, " → "), head.Region, head.Address, head.Port
+			if head.ChainProbe {
+				ingressProbe = &relayIngressProbe{ServerName: head.Address, CA: head.CAPEM}
+			}
 		}
 		if !summary && state != "ready" {
 			return failure(409, "relay route is %s; wait for the exit Agent to confirm it", state)
@@ -500,7 +511,7 @@ func (a *api) deviceRelayRoute(req *apiRequest) (response, error) {
 			if m.User == req.Device.User {
 				out = &deviceRelay{LineID: id, Revision: r.Revision, Name: name, Region: region, ServerAddr: addr, ServerPort: serverPort,
 					TLSServerName: r.TLSServerName, CAPEM: r.CAPEM, AuthToken: r.AuthToken, ProxyName: m.ProxyName,
-					SecretKey: m.SecretKey, BindAddr: relayBindAddr, BindPort: *port, ExitState: state, Hops: hops}
+					SecretKey: m.SecretKey, BindAddr: relayBindAddr, BindPort: *port, ExitState: state, Hops: hops, IngressProbe: ingressProbe}
 				return nil
 			}
 		}

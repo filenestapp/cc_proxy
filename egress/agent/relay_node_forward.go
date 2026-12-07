@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -12,13 +13,19 @@ import (
 	"time"
 )
 
+// A forwarding node handles this prefix locally. FRP's TLS stream starts with
+// a different byte and is forwarded intact to the terminal relay.
+const relayProbePrefix byte = 0
+const frpsTLSPrefix byte = 0x17
+
 type relayForwardSpec struct {
-	ID         int64  `json:"chain_id"`
-	Revision   int64  `json:"revision"`
-	Address    string `json:"address"`
-	Port       int    `json:"port"`
-	ServerName string `json:"tls_server_name"`
-	CA         string `json:"ca_pem"`
+	ID          int64  `json:"chain_id"`
+	Revision    int64  `json:"revision"`
+	Address     string `json:"address"`
+	Port        int    `json:"port"`
+	ServerName  string `json:"tls_server_name"`
+	CA          string `json:"ca_pem"`
+	ForwardPeer bool   `json:"forward_peer"`
 }
 
 type relayForward struct {
@@ -40,7 +47,7 @@ func (p relayForwardSpec) measure(ctx context.Context) (string, float64, error) 
 	if p.ID < 1 || p.Revision < 1 || p.Port < 1024 || p.Port > 65535 ||
 		!relayHostPattern.MatchString(p.Address) || !relayHostPattern.MatchString(p.ServerName) ||
 		len(p.CA) > 64<<10 || !roots.AppendCertsFromPEM([]byte(p.CA)) {
-		return "", 0, errors.New("invalid second relay configuration")
+		return "", 0, errors.New("invalid next relay configuration")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -49,37 +56,85 @@ func (p relayForwardSpec) measure(ctx context.Context) (string, float64, error) 
 		return "", 0, err
 	}
 	var conn net.Conn
-	var rtt float64
 	for _, address := range addresses {
-		start := time.Now()
 		conn, err = (&net.Dialer{}).DialContext(ctx, "tcp4", net.JoinHostPort(address.String(), strconv.Itoa(p.Port)))
 		if err == nil {
-			rtt = float64(time.Since(start)) / float64(time.Millisecond)
 			break
 		}
 	}
 	if conn == nil {
 		if err == nil {
-			err = errors.New("the second relay has no IPv4 address")
+			err = errors.New("the next relay has no IPv4 address")
 		}
 		return "", 0, err
 	}
 	defer conn.Close()
 	deadline, _ := ctx.Deadline()
 	_ = conn.SetDeadline(deadline)
-	// frps recognizes this discriminator before the TLS ClientHello.
-	if _, err := conn.Write([]byte{0x17}); err != nil {
+	prefix := frpsTLSPrefix
+	if p.ForwardPeer {
+		prefix = relayProbePrefix
+	}
+	if _, err := conn.Write([]byte{prefix}); err != nil {
 		return "", 0, err
 	}
 	stream := tls.Client(conn, &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: p.ServerName})
 	if err := stream.HandshakeContext(ctx); err != nil {
 		return "", 0, err
 	}
+	if _, err := relayProbePing(stream); err != nil {
+		return "", 0, err
+	}
+	rtt, err := relayProbePing(stream)
+	if err != nil {
+		return "", 0, err
+	}
 	// Forward to the address whose certificate was checked, without resolving it again.
 	return conn.RemoteAddr().String(), max(rtt, 0.001), nil
 }
 
-func (n *relayNode) syncForward(ctx context.Context, port int, desired relayForwardSpec) (float64, error) {
+func relayProbePing(stream io.ReadWriter) (float64, error) {
+	frame := [12]byte{0, 2, 0, 1}
+	if _, err := rand.Read(frame[8:]); err != nil {
+		return 0, err
+	}
+	start := time.Now()
+	if _, err := stream.Write(frame[:]); err != nil {
+		return 0, err
+	}
+	var response [12]byte
+	if _, err := io.ReadFull(stream, response[:]); err != nil {
+		return 0, err
+	}
+	elapsed := time.Since(start)
+	frame[3] = 2
+	if response != frame {
+		return 0, errors.New("relay returned an invalid ping acknowledgment")
+	}
+	return float64(elapsed) / float64(time.Millisecond), nil
+}
+
+func answerRelayProbe(client net.Conn, certificatePath string) {
+	certificate, err := tls.LoadX509KeyPair(certificatePath, certificatePath)
+	if err != nil {
+		return
+	}
+	_ = client.SetDeadline(time.Now().Add(5 * time.Second))
+	stream := tls.Server(client, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{certificate}})
+	for range 2 {
+		var frame [12]byte
+		if _, err := io.ReadFull(stream, frame[:]); err != nil ||
+			[8]byte(frame[:8]) != [8]byte{0, 2, 0, 1} {
+			return
+		}
+		frame[3] = 2
+		if _, err := stream.Write(frame[:]); err != nil {
+			return
+		}
+	}
+}
+
+func (n *relayNode) syncForward(ctx context.Context, port int, desired relayForwardSpec, certificatePath string) (float64, error) {
 	if n.forward != nil && n.forward.spec != desired {
 		n.forward.stop()
 		n.forward = nil
@@ -99,12 +154,12 @@ func (n *relayNode) syncForward(ctx context.Context, port int, desired relayForw
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	n.forward = &relayForward{spec: desired, peer: peer, listener: listener, cancel: cancel}
-	go acceptRelayForward(ctx, listener, peer)
+	go acceptRelayForward(ctx, listener, peer, certificatePath)
 	log.Printf("Relay chain %d forwarding on TCP %d", desired.ID, port)
 	return rtt, nil
 }
 
-func acceptRelayForward(ctx context.Context, listener net.Listener, peer string) {
+func acceptRelayForward(ctx context.Context, listener net.Listener, peer, certificatePath string) {
 	slots := make(chan struct{}, 256)
 	for {
 		client, err := listener.Accept()
@@ -115,7 +170,18 @@ func acceptRelayForward(ctx context.Context, listener net.Listener, peer string)
 		case slots <- struct{}{}:
 			go func() {
 				defer func() { <-slots }()
-				forwardRelayConnection(ctx, client, peer)
+				defer client.Close()
+				var prefix [1]byte
+				_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
+				if _, err := io.ReadFull(client, prefix[:]); err != nil {
+					return
+				}
+				if prefix[0] == relayProbePrefix {
+					answerRelayProbe(client, certificatePath)
+					return
+				}
+				_ = client.SetReadDeadline(time.Time{})
+				forwardRelayConnection(ctx, client, peer, prefix[:])
 			}()
 		default:
 			_ = client.Close()
@@ -123,8 +189,7 @@ func acceptRelayForward(ctx context.Context, listener net.Listener, peer string)
 	}
 }
 
-func forwardRelayConnection(ctx context.Context, client net.Conn, peer string) {
-	defer client.Close()
+func forwardRelayConnection(ctx context.Context, client net.Conn, peer string, prefix []byte) {
 	server, err := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp4", peer)
 	if err != nil {
 		return
@@ -135,6 +200,9 @@ func forwardRelayConnection(ctx context.Context, client net.Conn, peer string) {
 		_ = server.Close()
 	})
 	defer stop()
+	if _, err := server.Write(prefix); err != nil {
+		return
+	}
 	done := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(server, client)

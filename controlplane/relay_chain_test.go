@@ -22,7 +22,7 @@ func TestTwoHopRelayKeepsSingleHopAndRequiresFreshForwarding(t *testing.T) {
 		key := "rn_" + randomToken(32)
 		install := "/relay-installations/" + itoa(ticket.ID)
 		installRequest(t, api, "POST", install+"/claim", ticket.Code, object{"node_key": key}, 204)
-		installRequest(t, api, "POST", install+"/ready", key, object{"ca_pem": ca, "chain_capable": capable}, 200)
+		installRequest(t, api, "POST", install+"/ready", key, object{"ca_pem": ca, "chain_capable": capable, "chain_probe": capable}, 200)
 		return ticket.ID, key
 	}
 	second, secondKey := register("second.example.net", false)
@@ -81,7 +81,49 @@ func TestTwoHopRelayKeepsSingleHopAndRequiresFreshForwarding(t *testing.T) {
 	if !jsonContains(latency.Body.Bytes(), "\"rtt_ms\":31.5") || !jsonContains(latency.Body.Bytes(), "\"rtt_ms\":14.5") {
 		t.Fatal("chain segments must keep independent readings")
 	}
-	installRequest(t, api, "DELETE", admin+"/"+itoa(chain.ID), testAdminToken, nil, 204)
+	middle, middleKey := register("middle.example.net", true)
+	insert := object{
+		"relay_ids": []int64{first, middle, second}, "current_line_id": tail.LineID,
+		"current_revision": tail.Revision, "current_chain_id": chain.ID,
+	}
+	out = installRequest(t, api, "PUT", admin, testAdminToken, insert, 200)
+	var extended struct {
+		ID       int64
+		State    string
+		RelayIDs []int64 `json:"relay_ids"`
+	}
+	require(t, json.Unmarshal(out.Body.Bytes(), &extended))
+	if extended.ID == chain.ID || extended.State != "pending" || len(extended.RelayIDs) != 3 || extended.RelayIDs[1] != middle {
+		t.Fatalf("expected a new route with the inserted relay: %+v", extended)
+	}
+	firstConfig := installRequest(t, api, "GET", "/relay-installations/"+itoa(first)+"/config", firstKey, nil, 200)
+	middleConfig := installRequest(t, api, "GET", "/relay-installations/"+itoa(middle)+"/config", middleKey, nil, 200)
+	if !jsonContains(firstConfig.Body.Bytes(), "\"address\":\"middle.example.net\"") ||
+		!jsonContains(firstConfig.Body.Bytes(), "\"forward_peer\":true") ||
+		!jsonContains(middleConfig.Body.Bytes(), "\"address\":\"second.example.net\"") {
+		t.Fatal("forwarding configuration must target each immediate next relay")
+	}
+	sample["chain_id"] = extended.ID
+	installRequest(t, api, "POST", "/relay-installations/"+itoa(first)+"/chain-latency", firstKey, sample, 204)
+	installRequest(t, api, "GET", path, device, nil, 409)
+	sample["rtt_ms"] = 22.5
+	installRequest(t, api, "POST", "/relay-installations/"+itoa(middle)+"/chain-latency", middleKey, sample, 204)
+	chained = read(path)
+	if len(chained.Hops) != 3 || chained.IngressProbe == nil ||
+		chained.IngressProbe.ServerName != "first.example.net" || chained.TLSServerName != "second.example.net" {
+		t.Fatalf("unexpected relay order or probe pinning: %+v", chained.Hops)
+	}
+	latency = installRequest(t, api, "GET", "/v1/relay-latency?route=chain", device, nil, 200)
+	var readings struct {
+		RelayLinks []struct {
+			RTT float64 `json:"rtt_ms"`
+		} `json:"relay_links"`
+	}
+	require(t, json.Unmarshal(latency.Body.Bytes(), &readings))
+	if len(readings.RelayLinks) != 2 || readings.RelayLinks[0].RTT != 31.5 || readings.RelayLinks[1].RTT != 22.5 {
+		t.Fatalf("adjacent readings are missing or out of order: %+v", readings)
+	}
+	installRequest(t, api, "DELETE", admin+"/"+itoa(extended.ID), testAdminToken, nil, 204)
 	installRequest(t, api, "GET", path, device, nil, 204)
 	installRequest(t, api, "GET", "/v1/relay-route", device, nil, 200)
 }

@@ -20,6 +20,7 @@ pub(crate) fn spec() -> VisitorSpec {
         route_name: String::new(),
         route_region: None,
         hops: Vec::new(),
+        ingress_probe: None,
     }
 }
 

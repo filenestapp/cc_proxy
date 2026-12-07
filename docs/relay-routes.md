@@ -59,20 +59,23 @@ The console can revoke one installation. Revocation disables its active line
 and invalidates that node's credential. This release assigns one active relay
 per exit. A prepared line can come online alongside a configured line.
 
-## Configure a two-hop route
+## Edit an ordered route in the topology
 
-Enroll two relays for the same exit and bring both online. The first relay
-needs a forwarding-capable Agent. In the exit host detail, open **Configure
-two-hop relay** and select the first and second relays in traffic order. The
-second relay provides the existing STCP connection to the assigned exit.
-Selecting a different second relay activates it for that exit.
+Use **Add egress host** beside the control plane to register an exit and open
+its Agent installation instructions. For an exit with a managed relay, use the
+plus button before the first hop or on any link to insert a relay in that
+position. Select an online Agent registered for the same exit. The installation
+option registers a new relay for that exit. After it comes online, select it at
+the same position. The minus button removes a hop from a multi-hop route.
 
-The first relay forwards TCP from its assigned ingress port to the
-certificate-verified address of the second relay. The client authenticates
-the second relay over that stream. The desktop offers the two-hop route once
-the first relay has reported a recent successful check and the second relay
-is ready. Its separate route identity lets clients select it independently
-of the single-hop route.
+Each relay before the last hop needs an Agent with forwarding and link probes.
+It forwards TCP to the certificate-verified address of the next relay. The
+terminal relay supplies the STCP connection to the exit. Changing the terminal
+relay also changes the single-hop relay assigned to the exit.
+
+The desktop offers the ordered route after every relay reports a fresh link
+check and the terminal relay is ready. The ordered route and the single-hop
+route each have a distinct identity in the route selector.
 
 ## Set up one relay ingress
 
@@ -154,8 +157,9 @@ relay visitor and restores the direct route.
 
 | Desktop reading | Measurement |
 | --- | --- |
-| Device to relay | A Yamux ping and matching acknowledgment from the configured relay over an established TLS connection. The timed exchange follows certificate verification and a warm-up ping. |
-| Relay to exit | An authenticated challenge from the relay observer over the existing STCP backhaul to the exit Agent. |
+| Device to relay | A warmed Yamux ping to the first relay over an authenticated TLS connection. |
+| Relay to next relay | A warmed Yamux ping sent by each forwarding Agent to the next relay. The next hop answers using its own TLS certificate. |
+| Relay to exit | An authenticated challenge from the terminal relay observer over STCP to the exit Agent. |
 | Exit round trip | A warmed DNS exchange answered by the assigned exit over the selected transport. This requires a control plane and exit configuration that support the responder. |
 | HTTPS via exit | A warmed HTTP/1.1 request to `https://aifree.sg/robots.txt` sent through the active, fingerprint-verified egress. This includes the network beyond the exit. |
 

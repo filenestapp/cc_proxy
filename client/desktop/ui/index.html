@@ -299,10 +299,9 @@
         </div>
         <ol class="route-stops" data-i18n-label="route_topology">
           <li class="route-node local-node"><div class="node-copy"><span class="node-role"><span data-i18n="route_local">This device</span> · <span id="route-local-area"></span></span><strong class="node-name" id="route-local-name"></strong></div><output class="edge-time" id="route-first" hidden></output></li>
-          <li class="route-node middle-node"><div class="node-copy"><span class="node-role"><span id="route-middle-role" data-i18n="route_relay">Relay</span> · <span id="route-relay-area"></span></span><strong class="node-name" id="route-middle-name"></strong></div><output class="edge-time" id="route-second"></output></li>
-          <li class="route-node chain-node"><div class="node-copy"><span class="node-role"><span data-i18n="route_relay_next">Relay 2</span> · <span id="route-relay_next-area"></span></span><strong class="node-name" id="route-next-name"></strong></div><output class="edge-time" id="route-third"></output></li>
-          <li class="route-node exit-node"><div class="node-copy"><span class="node-role"><span data-i18n="route_exit">Assigned exit</span> · <span id="route-exit-area"></span></span><strong class="node-name" id="route-exit-name"></strong></div><output id="v-public-exit" data-i18n-label="public_exit_ip"></output></li>
+          <li class="route-node exit-node" id="route-exit-stop"><div class="node-copy"><span class="node-role"><span data-i18n="route_exit">Assigned exit</span> · <span id="route-exit-area"></span></span><strong class="node-name" id="route-exit-name"></strong></div><output id="v-public-exit" data-i18n-label="public_exit_ip"></output></li>
         </ol>
+        <template id="route-relay-stop"><li class="route-node relay-hop"><div class="node-copy"><span class="node-role"></span><strong class="node-name"></strong></div><output class="edge-time"></output></li></template>
       </div>
       <footer class="route-readings"><span><span id="route-total-label" data-i18n="route_total_exit">Exit round trip</span> <output id="route-total"></output></span><span id="route-tested"></span></footer>
     </section>

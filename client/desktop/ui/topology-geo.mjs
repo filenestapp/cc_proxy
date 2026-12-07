@@ -69,7 +69,8 @@ export function mapLayout(stops) {
   for (const stop of stops) {
     if (!stop.code || !Object.prototype.hasOwnProperty.call(regionPoints, stop.code)) continue;
     if (!groups.has(stop.code)) groups.set(stop.code, { code: stop.code, roles: [], point: regionPoints[stop.code] });
-    groups.get(stop.code).roles.push(stop.role);
+    const group = groups.get(stop.code);
+    if (!group.roles.includes(stop.role)) group.roles.push(stop.role);
   }
   const pins = [...groups.values()];
   if (!pins.length) return null;

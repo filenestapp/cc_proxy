@@ -104,7 +104,7 @@ pub(super) struct Display {
     total: Reading,
     total_method: Option<TotalMethod>,
     ingress: Reading,
-    middle: Reading,
+    relay_links: Vec<Reading>,
     backhaul: Reading,
 }
 
@@ -115,7 +115,8 @@ impl Display {
 
     fn snapshot(&self, now: u64) -> Self {
         let mut view = self.clone();
-        for reading in [&mut view.total, &mut view.ingress, &mut view.middle, &mut view.backhaul] {
+        let readings = [&mut view.total, &mut view.ingress, &mut view.backhaul];
+        for reading in readings.into_iter().chain(view.relay_links.iter_mut()) {
             reading.expire(now);
             if view.measuring && reading.state != State::Ok {
                 *reading = Reading::empty(State::Pending);
@@ -136,7 +137,7 @@ impl Default for Display {
             total: Reading::empty(State::Pending),
             total_method: None,
             ingress: Reading::empty(State::Pending),
-            middle: Reading::empty(State::Pending),
+            relay_links: Vec::new(),
             backhaul: Reading::empty(State::Pending),
         }
     }
@@ -210,7 +211,7 @@ pub(super) fn monitor(app: Arc<App>) {
                 || exit_rtt(&app.paths.config(), target.exit.fingerprint(), &sidecar("sing-box")),
                 || https_rtt(&app.paths.config(), target.exit.fingerprint(), &sidecar("sing-box")),
             );
-            let (middle, backhaul) = backhaul.map(|handle| handle.join().unwrap())
+            let (relay_links, backhaul) = backhaul.map(|handle| handle.join().unwrap())
                 .unwrap_or_else(missing_relay_readings);
             Display {
                 measuring: false,
@@ -221,7 +222,7 @@ pub(super) fn monitor(app: Arc<App>) {
                     || Reading::empty(State::Unavailable),
                     |handle| Reading::from_result(handle.join().unwrap()),
                 ),
-                middle,
+                relay_links,
                 backhaul,
             }
         });
@@ -477,8 +478,16 @@ fn relay_ping(stream: &mut (impl Read + Write)) -> io::Result<Duration> {
 // the relay itself after TLS authentication and a warm-up ping.
 fn ingress_rtt(line: &visitor::RelayTarget, ca: &Path) -> io::Result<Duration> {
     let end = Instant::now() + DEADLINE;
+    let (ca_data, server_name, prefix) = if line.hops.is_empty() {
+        (fs::read(ca)?, line.tls_server_name.as_str(), 0x17)
+    } else {
+        let probe = line.ingress_probe.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        // The first forwarder answers this probe itself. The visitor still
+        // authenticates the final relay over the full forwarding path.
+        (probe.ca_pem.as_bytes().to_vec(), probe.tls_server_name.as_str(), 0)
+    };
     let mut roots = rustls::RootCertStore::empty();
-    for cert in CertificateDer::pem_slice_iter(&fs::read(ca)?) {
+    for cert in CertificateDer::pem_slice_iter(&ca_data) {
         roots.add(cert.map_err(|_| invalid())?).map_err(|_| invalid())?;
     }
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -486,7 +495,7 @@ fn ingress_rtt(line: &visitor::RelayTarget, ca: &Path) -> io::Result<Duration> {
         .map_err(|_| invalid())?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    let server = ServerName::try_from(line.tls_server_name.clone()).map_err(|_| invalid())?;
+    let server = ServerName::try_from(server_name.to_owned()).map_err(|_| invalid())?;
     let mut error = io::ErrorKind::NotConnected.into();
     static RESOLVING: AtomicBool = AtomicBool::new(false);
     for addr in resolve(&format!("{}:{}", line.server_addr, line.server_port), end, &RESOLVING)? {
@@ -499,9 +508,8 @@ fn ingress_rtt(line: &visitor::RelayTarget, ca: &Path) -> io::Result<Duration> {
             }
         };
         socket.set_write_timeout(Some(remaining(end)?))?;
-        // frps accepts its explicit TLS discriminator before a normal TLS handshake.
         let mut tls = rustls::ClientConnection::new(config.into(), server).map_err(|_| invalid())?;
-        let mut hello = vec![0x17];
+        let mut hello = vec![prefix];
         tls.write_tls(&mut hello)?;
         socket.write_all(&hello)?;
         while tls.is_handshaking() {
@@ -528,6 +536,8 @@ struct Report {
     revision: u64,
     #[serde(flatten)]
     backhaul: LinkReport,
+    #[serde(default)]
+    relay_links: Vec<LinkReport>,
     middle: Option<LinkReport>,
 }
 
@@ -538,11 +548,11 @@ struct LinkReport {
     age_ms: u64,
 }
 
-fn missing_relay_readings() -> (Reading, Reading) {
-    (Reading::empty(State::Unavailable), Reading::empty(State::Unavailable))
+fn missing_relay_readings() -> (Vec<Reading>, Reading) {
+    (Vec::new(), Reading::empty(State::Unavailable))
 }
 
-fn reported_rtt(app: &App, line: &visitor::RelayTarget) -> (Reading, Reading) {
+fn reported_rtt(app: &App, line: &visitor::RelayTarget) -> (Vec<Reading>, Reading) {
     let Some(session) = Session::load(&app.paths) else {
         return missing_relay_readings();
     };
@@ -555,20 +565,25 @@ fn reported_rtt(app: &App, line: &visitor::RelayTarget) -> (Reading, Reading) {
         .build();
     let url = format!("{}/v1/relay-latency", session.server.trim_end_matches('/'));
     let mut request = http.get(&url).set("Authorization", &format!("Bearer {}", session.token));
-    if line.hops.len() == 2 {
+    if !line.hops.is_empty() {
         request = request.query("route", "chain");
     }
     let response = match request.call() {
         Ok(r) if r.status() == 200 => r,
         _ => return missing_relay_readings(),
     };
-    let Ok(r) = serde_json::from_reader::<_, Report>(response.into_reader().take(4096)) else {
+    let Ok(r) = serde_json::from_reader::<_, Report>(response.into_reader().take(1 << 20)) else {
         return missing_relay_readings();
     };
     if r.line_id != line.route_id || r.revision != line.revision {
         return missing_relay_readings();
     }
-    (r.middle.map_or_else(|| Reading::empty(State::Unavailable), LinkReport::reading), r.backhaul.reading())
+    let links = if r.relay_links.is_empty() {
+        r.middle.into_iter().collect()
+    } else {
+        r.relay_links
+    };
+    (links.into_iter().map(LinkReport::reading).collect(), r.backhaul.reading())
 }
 
 impl LinkReport {

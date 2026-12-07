@@ -46,6 +46,7 @@ fn refreshing_hides_failed_and_expired_readings_and_retains_a_fresh_sample() {
         total: Reading { state: State::Timeout, ms: None, at_ms: Some(now - 100) },
         total_method: Some(TotalMethod::Https),
         ingress: Reading { state: State::Ok, ms: Some(44.), at_ms: Some(now - 100) },
+        relay_links: vec![Reading { state: State::Timeout, ms: None, at_ms: Some(now - 100) }],
         backhaul: Reading { state: State::Ok, ms: Some(47.), at_ms: Some(1) },
     };
 
@@ -54,6 +55,7 @@ fn refreshing_hides_failed_and_expired_readings_and_retains_a_fresh_sample() {
     assert_eq!(view.total.state, State::Pending);
     assert!(view.total_method.is_none());
     assert_eq!(view.ingress.ms, Some(44.));
+    assert_eq!(view.relay_links[0].state, State::Pending);
     assert_eq!(view.backhaul.state, State::Pending);
 
     last.measuring = false;
@@ -93,6 +95,7 @@ fn measure_native_lab_path() {
         server_port: ingress_port,
         tls_server_name: "frps".into(),
         hops: Vec::new(),
+        ingress_probe: None,
     };
     let exit = exit_rtt(&config, &fingerprint, &singbox).expect("measure active exit path");
     let ingress = ingress_rtt(&relay, &ca).expect("measure authenticated relay ingress");

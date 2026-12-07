@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
 )
 
+// The first relay and its sample were stored on the chain in the two-hop pilot.
+// Copy existing rows once into the ordered forwarding table.
 const relayChainSQL = `CREATE TABLE IF NOT EXISTS relay_chains (
 	id bigint PRIMARY KEY DEFAULT nextval('relay_line_id_seq'),
 	line_id bigint NOT NULL UNIQUE REFERENCES host_relay(line_id) ON DELETE CASCADE,
@@ -16,64 +19,139 @@ const relayChainSQL = `CREATE TABLE IF NOT EXISTS relay_chains (
 	state text NOT NULL DEFAULT 'unavailable',
 	rtt_ms double precision,
 	measured_at double precision NOT NULL DEFAULT 0
-)`
+);
+CREATE TABLE IF NOT EXISTS relay_chain_hops (
+	chain_id bigint NOT NULL REFERENCES relay_chains(id) ON DELETE CASCADE,
+	position integer NOT NULL CHECK (position >= 0),
+	installation_id bigint NOT NULL UNIQUE REFERENCES relay_installations(id) ON DELETE CASCADE,
+	revision bigint NOT NULL DEFAULT 0,
+	state text NOT NULL DEFAULT 'unavailable',
+	rtt_ms double precision,
+	measured_at double precision NOT NULL DEFAULT 0,
+	PRIMARY KEY (chain_id, position)
+);
+INSERT INTO relay_chain_hops(chain_id,position,installation_id,revision,state,rtt_ms,measured_at)
+	SELECT id,0,first_id,revision,state,rtt_ms,measured_at FROM relay_chains
+	ON CONFLICT (chain_id,position) DO NOTHING`
 
 type relayHop struct {
 	Name   string `json:"name"`
 	Region string `json:"region,omitempty"`
 }
 
-type relayChain struct {
+type relayIngressProbe struct {
+	ServerName string `json:"tls_server_name"`
+	CA         string `json:"ca_pem"`
+}
+
+type chainHop struct {
 	ID           int64
-	FirstID      int64 `db:"first_id"`
-	SecondID     int64 `db:"second_id"`
 	Name         string
 	Region       string
 	Address      string
 	Port         int
+	CAPEM        string   `db:"ca_pem"`
 	LastSeen     *float64 `db:"last_seen"`
 	ChainCapable bool     `db:"chain_capable"`
+	ChainProbe   bool     `db:"chain_probe"`
 	Revoked      bool
 	linkReading
 }
 
+type relayChain struct {
+	ID       int64
+	TailID   int64 `db:"tail_id"`
+	Forwards []chainHop
+}
+
 func getRelayChain(ctx context.Context, db database, line int64) (relayChain, error) {
-	return rowOf[relayChain](ctx, db, `SELECT c.id,c.first_id,t.id AS second_id,f.name,f.region,f.address,f.port,
-		f.last_seen,f.chain_capable,f.revoked,c.revision,c.state,c.rtt_ms,c.measured_at
-		FROM relay_chains c JOIN relay_installations f ON f.id=c.first_id
+	c, err := rowOf[relayChain](ctx, db, `SELECT c.id,t.id AS tail_id FROM relay_chains c
 		JOIN relay_installations t ON t.line_id=c.line_id WHERE c.line_id=$1`, line)
+	if err != nil {
+		return c, err
+	}
+	c.Forwards, err = rowsOf[chainHop](ctx, db, `SELECT n.id,n.name,n.region,n.address,n.port,n.ca_pem,n.last_seen,
+		n.chain_capable,n.chain_probe,n.revoked,h.revision,h.state,h.rtt_ms,h.measured_at
+		FROM relay_chain_hops h JOIN relay_installations n ON n.id=h.installation_id
+		WHERE h.chain_id=$1 ORDER BY h.position`, c.ID)
+	if err == nil && len(c.Forwards) == 0 {
+		return relayChain{}, pgx.ErrNoRows
+	}
+	return c, err
+}
+
+func (c relayChain) ids() []int64 {
+	ids := make([]int64, 0, len(c.Forwards)+1)
+	for _, hop := range c.Forwards {
+		ids = append(ids, hop.ID)
+	}
+	if c.TailID != 0 {
+		ids = append(ids, c.TailID)
+	}
+	return ids
 }
 
 func (c relayChain) hops(tail relaySettings) []relayHop {
-	return []relayHop{{Name: c.Name, Region: c.Region}, {Name: tail.Name, Region: tail.Region}}
+	hops := make([]relayHop, 0, len(c.Forwards)+1)
+	for _, hop := range c.Forwards {
+		hops = append(hops, relayHop{hop.Name, hop.Region})
+	}
+	return append(hops, relayHop{tail.Name, tail.Region})
 }
 
 func (c relayChain) ready(tail relaySettings, tailState string, now float64) string {
-	switch {
-	case !tail.Enabled || c.Revoked || !c.ChainCapable || c.LastSeen == nil || *c.LastSeen < now-relayReportFreshFor:
+	if !tail.Enabled {
 		return "failed"
-	case tailState != "ready":
-		return tailState
-	case c.Revision != tail.Revision || c.State != "ok" || now-c.MeasuredAt >= relayLatencyFreshFor:
-		return "pending"
-	default:
-		return "ready"
 	}
+	state := tailState
+	for position, hop := range c.Forwards {
+		if hop.Revoked || !hop.ChainCapable || (position > 0 && !hop.ChainProbe) ||
+			hop.LastSeen == nil || *hop.LastSeen < now-relayReportFreshFor {
+			return "failed"
+		}
+		if state == "ready" && (hop.Revision != tail.Revision || hop.State != "ok" ||
+			now-hop.MeasuredAt >= relayLatencyFreshFor) {
+			state = "pending"
+		}
+	}
+	return state
 }
 
-func addRelayForwardConfiguration(ctx context.Context, db database, out object, first relayInstallation) error {
-	var forward struct {
-		ID         int64  `json:"chain_id"`
-		Revision   int64  `json:"revision"`
-		Address    string `json:"address"`
-		Port       int    `json:"port"`
-		ServerName string `json:"tls_server_name"`
-		CA         string `json:"ca_pem"`
+func (c relayChain) operatorView(tail relaySettings, tailState string, now float64) object {
+	hops := make([]object, 0, len(c.Forwards)+1)
+	for _, hop := range c.Forwards {
+		reading := hop.linkReading
+		if reading.Revision != tail.Revision {
+			reading = linkReading{}
+		}
+		reading.expire(now)
+		hops = append(hops, object{"id": hop.ID, "name": hop.Name, "region": hop.Region,
+			"address": hop.Address, "port": hop.Port, "latency": reading})
 	}
-	err := db.QueryRow(ctx, `SELECT c.id,r.revision,r.server_addr,r.server_port,r.tls_server_name,r.ca_pem
-		FROM relay_chains c JOIN host_relay r ON r.line_id=c.line_id
-		WHERE c.first_id=$1 AND r.host=$2 AND r.enabled`, first.ID, first.Host).
-		Scan(&forward.ID, &forward.Revision, &forward.Address, &forward.Port, &forward.ServerName, &forward.CA)
+	hops = append(hops, object{"id": c.TailID, "name": tail.Name, "region": tail.Region,
+		"address": tail.ServerAddr, "port": tail.ServerPort})
+	return object{"transport": "chain", "id": c.ID, "relay_ids": c.ids(),
+		"hops": hops, "state": c.ready(tail, tailState, now)}
+}
+
+func addRelayForwardConfiguration(ctx context.Context, db database, out object, node relayInstallation) error {
+	var forward struct {
+		ID          int64  `json:"chain_id"`
+		Revision    int64  `json:"revision"`
+		Address     string `json:"address"`
+		Port        int    `json:"port"`
+		ServerName  string `json:"tls_server_name"`
+		CA          string `json:"ca_pem"`
+		ForwardPeer bool   `json:"forward_peer,omitempty"`
+	}
+	err := db.QueryRow(ctx, `SELECT c.id,r.revision,COALESCE(n.address,r.server_addr),COALESCE(n.port,r.server_port),
+		COALESCE(n.address,r.tls_server_name),COALESCE(n.ca_pem,r.ca_pem),n.id IS NOT NULL
+		FROM relay_chain_hops h JOIN relay_chains c ON c.id=h.chain_id JOIN host_relay r ON r.line_id=c.line_id
+		LEFT JOIN relay_chain_hops next ON next.chain_id=h.chain_id AND next.position=h.position+1
+		LEFT JOIN relay_installations n ON n.id=next.installation_id
+		WHERE h.installation_id=$1 AND r.host=$2 AND r.enabled
+		AND (n.id IS NULL OR (n.chain_probe AND NOT n.revoked))`, node.ID, node.Host).
+		Scan(&forward.ID, &forward.Revision, &forward.Address, &forward.Port, &forward.ServerName, &forward.CA, &forward.ForwardPeer)
 	if err == nil {
 		out["forward"] = forward
 	} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -100,26 +178,33 @@ func (a *api) deviceChainLatency(req *apiRequest) (response, error) {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
-		if err != nil || chain.Revoked {
+		if err != nil {
 			return err
 		}
 		backhaul, err := rowOf[linkReading](ctx, tx, "SELECT revision,state,rtt_ms,measured_at FROM relay_latency WHERE line_id=$1 AND revision=$2", line, revision)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		middle := chain.linkReading
-		if middle.Revision != revision {
-			middle = linkReading{}
-		}
 		lastReport := func(p linkReading) object {
-			if p.MeasuredAt == 0 {
+			if p.MeasuredAt == 0 || p.Revision != revision {
 				return object{"state": "unavailable", "rtt_ms": nil, "age_ms": 0}
 			}
 			age := p.expire(now)
 			return object{"state": p.State, "rtt_ms": p.RTT, "age_ms": int64(age * 1000)}
 		}
+		readings := make([]object, 0, len(chain.Forwards))
+		for _, hop := range chain.Forwards {
+			reading := hop.linkReading
+			if hop.Revoked {
+				reading = linkReading{}
+			}
+			readings = append(readings, lastReport(reading))
+		}
 		out = lastReport(backhaul)
-		out["line_id"], out["revision"], out["middle"] = chain.ID, revision, lastReport(middle)
+		out["line_id"], out["revision"], out["relay_links"] = chain.ID, revision, readings
+		if len(readings) == 1 {
+			out["middle"] = readings[0]
+		}
 		return nil
 	})
 	if err != nil || out == nil {
@@ -143,7 +228,7 @@ func (a *api) relayChainGet(req *apiRequest) (response, error) {
 		if err != nil || !found {
 			return err
 		}
-		c, err := getRelayChain(ctx, tx, tail.LineID)
+		chain, err := getRelayChain(ctx, tx, tail.LineID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -155,8 +240,7 @@ func (a *api) relayChainGet(req *apiRequest) (response, error) {
 		if err != nil {
 			return err
 		}
-		out = object{"transport": "chain", "id": c.ID, "first_id": c.FirstID, "second_id": c.SecondID,
-			"hops": c.hops(tail), "state": c.ready(tail, state, now)}
+		out = chain.operatorView(tail, state, now)
 		return nil
 	})
 	return ok(out, err)
@@ -164,71 +248,94 @@ func (a *api) relayChainGet(req *apiRequest) (response, error) {
 
 func (a *api) relayChainPut(req *apiRequest) (response, error) {
 	var body struct {
-		FirstID         int64 `json:"first_id"`
-		SecondID        int64 `json:"second_id"`
-		CurrentLineID   int64 `json:"current_line_id"`
-		CurrentRevision int64 `json:"current_revision"`
-		CurrentChainID  int64 `json:"current_chain_id"`
+		RelayIDs        []int64 `json:"relay_ids"`
+		FirstID         int64   `json:"first_id"`
+		SecondID        int64   `json:"second_id"`
+		CurrentLineID   int64   `json:"current_line_id"`
+		CurrentRevision int64   `json:"current_revision"`
+		CurrentChainID  int64   `json:"current_chain_id"`
 	}
-	if err := req.decode(&body, "first_id", "second_id", "current_line_id", "current_revision", "current_chain_id"); err != nil {
+	if err := req.decode(&body, "current_line_id", "current_revision", "current_chain_id"); err != nil {
 		return response{}, err
 	}
-	if body.FirstID < 1 || body.SecondID < 1 || body.FirstID == body.SecondID {
-		return response{}, failure(400, "select two distinct relays in order")
+	ids := body.RelayIDs
+	pilotRequest := ids == nil && body.FirstID != 0 && body.SecondID != 0
+	if pilotRequest {
+		ids = []int64{body.FirstID, body.SecondID}
 	}
+	if len(ids) == 0 {
+		return response{}, failure(400, "select at least one relay")
+	}
+
 	ctx, now, host := req.Context(), a.store.now(), req.PathValue("name")
 	err := a.store.write(ctx, func(tx pgx.Tx) error {
 		tail, _, err := getRelay(ctx, tx, host)
 		if err != nil {
 			return err
 		}
-		c, err := getRelayChain(ctx, tx, tail.LineID)
+		current, err := getRelayChain(ctx, tx, tail.LineID)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if tail.LineID != body.CurrentLineID || tail.Revision != body.CurrentRevision || c.ID != body.CurrentChainID {
+		if tail.LineID != body.CurrentLineID || tail.Revision != body.CurrentRevision || current.ID != body.CurrentChainID {
 			return failure(409, "the relay configuration changed; refresh and try again")
 		}
-		first, err := findRelayInstallation(ctx, tx, body.FirstID)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && first.Host != host {
-			return failure(404, "first relay installation not found on this exit")
+
+		seen := make(map[int64]bool, len(ids))
+		endpoints := make(map[string]bool, len(ids))
+		var terminal relayInstallation
+		for position, id := range ids {
+			if id < 1 || seen[id] {
+				return failure(400, "select distinct relays in forwarding order")
+			}
+			seen[id] = true
+			node, err := findRelayInstallation(ctx, tx, id)
+			if errors.Is(err, pgx.ErrNoRows) || err == nil && node.Host != host {
+				return failure(404, "relay installation not found on this exit")
+			}
+			if err != nil {
+				return err
+			}
+			if !node.online(now) || node.CAPEM == "" {
+				return failure(409, "every relay in the route must be online")
+			}
+			if position < len(ids)-1 && (!node.ChainCapable || !pilotRequest && !node.ChainProbe) {
+				return failure(409, "a relay before the final hop requires an Agent that supports forwarding and link probes")
+			}
+			endpoint := node.Address + ":" + strconv.Itoa(node.Port)
+			if endpoints[endpoint] {
+				return failure(400, "the relay endpoints must be different")
+			}
+			endpoints[endpoint] = true
+			terminal = node
 		}
-		if err != nil {
-			return err
-		}
-		second, err := findRelayInstallation(ctx, tx, body.SecondID)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && second.Host != host {
-			return failure(404, "second relay installation not found on this exit")
-		}
-		if err != nil {
-			return err
-		}
-		if !first.online(now) || !second.online(now) || !first.ChainCapable || second.CAPEM == "" {
-			return failure(409, "both relays must be online and the first must support two-hop routes")
-		}
-		if first.Address == second.Address && first.Port == second.Port {
-			return failure(400, "the relay endpoints must be different")
-		}
-		if c.FirstID == first.ID && c.SecondID == second.ID && tail.Enabled {
+		if tail.Enabled && slices.Equal(current.ids(), ids) {
 			return nil
 		}
+
 		line := tail.LineID
-		if second.LineID == nil || *second.LineID != line || !tail.Enabled {
+		if terminal.LineID == nil || *terminal.LineID != line || !tail.Enabled {
 			if _, err = tx.Exec(ctx, "DELETE FROM host_relay WHERE host=$1", host); err != nil {
 				return err
 			}
-			if err = attachRelayInstallation(ctx, tx, &second, now); err != nil {
+			if err = attachRelayInstallation(ctx, tx, &terminal, now); err != nil {
 				return err
 			}
-			line = *second.LineID
+			line = *terminal.LineID
 		}
-		if _, err = tx.Exec(ctx, "DELETE FROM relay_chains WHERE line_id=$1", line); err != nil {
+		if _, err = tx.Exec(ctx, "DELETE FROM relay_chains WHERE line_id=$1", line); err != nil || len(ids) == 1 {
 			return err
 		}
-		if _, err = tx.Exec(ctx, "INSERT INTO relay_chains(line_id,first_id) VALUES($1,$2)", line, first.ID); err != nil {
+		var chainID int64
+		if err := tx.QueryRow(ctx, "INSERT INTO relay_chains(line_id,first_id) VALUES($1,$2) RETURNING id", line, ids[0]).Scan(&chainID); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, "UPDATE relay_installations SET auto_attach=false WHERE id=$1", first.ID)
+		for position, id := range ids[:len(ids)-1] {
+			if _, err := tx.Exec(ctx, "INSERT INTO relay_chain_hops(chain_id,position,installation_id) VALUES($1,$2,$3)", chainID, position, id); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(ctx, "UPDATE relay_installations SET auto_attach=false WHERE id=ANY($1)", ids)
 		return err
 	})
 	if err != nil {
@@ -272,11 +379,12 @@ func (a *api) recordChainLatency(req *apiRequest) (response, error) {
 			return err
 		}
 		if !i.ChainCapable {
-			return failure(409, "the first relay has not confirmed forwarding support")
+			return failure(409, "the relay has not confirmed forwarding support")
 		}
-		tag, err := tx.Exec(ctx, `UPDATE relay_chains c SET revision=$3,state=$4,rtt_ms=$5,measured_at=$6
-			FROM host_relay r WHERE c.id=$1 AND c.first_id=$2 AND r.line_id=c.line_id AND r.enabled AND r.revision=$3
-			AND (c.revision<$3 OR (c.revision=$3 AND c.measured_at<=$6))`,
+		tag, err := tx.Exec(ctx, `UPDATE relay_chain_hops h SET revision=$3,state=$4,rtt_ms=$5,measured_at=$6
+			FROM relay_chains c JOIN host_relay r ON r.line_id=c.line_id
+			WHERE h.chain_id=$1 AND h.installation_id=$2 AND c.id=h.chain_id AND r.enabled AND r.revision=$3
+			AND (h.revision<$3 OR (h.revision=$3 AND h.measured_at<=$6))`,
 			body.ChainID, id, body.Revision, body.State, body.RTT, body.MeasuredAt)
 		if err != nil {
 			return err

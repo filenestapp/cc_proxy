@@ -207,7 +207,7 @@ func (n *relayNode) cycle(ctx context.Context, base string, id relayNodeIdentity
 		return err
 	}
 	var confirmed relayNodeConfig
-	if err := n.request(ctx, "POST", base+"/ready", id.Key, map[string]any{"ca_pem": ca, "chain_capable": true}, &confirmed); err != nil {
+	if err := n.request(ctx, "POST", base+"/ready", id.Key, map[string]any{"ca_pem": ca, "chain_capable": true, "chain_probe": true}, &confirmed); err != nil {
 		return err
 	}
 	if err := n.syncObserver(ctx, confirmed.Observer); err != nil {
@@ -226,9 +226,9 @@ func (n *relayNode) forwardCycle(ctx context.Context, base string, id relayNodeI
 	if err != nil {
 		return err
 	}
-	ms, probeErr := n.syncForward(ctx, cfg.Port, spec)
+	ms, probeErr := n.syncForward(ctx, cfg.Port, spec, filepath.Join(n.dir, "tls-server.pem"))
 	var confirmed relayNodeConfig
-	if err := n.request(ctx, "POST", base+"/ready", id.Key, map[string]any{"ca_pem": string(ca), "chain_capable": true}, &confirmed); err != nil {
+	if err := n.request(ctx, "POST", base+"/ready", id.Key, map[string]any{"ca_pem": string(ca), "chain_capable": true, "chain_probe": true}, &confirmed); err != nil {
 		return err
 	}
 	if confirmed.Forward == nil || *confirmed.Forward != spec {
