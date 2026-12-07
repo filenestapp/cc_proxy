@@ -2,7 +2,7 @@
 //! config: written privately, replaced on rotation, removed for a public-entry host, a 409, a 401 and sign-out.
 
 use ccproxy_core::session::{Paths, Session};
-use ccproxy_core::sync::{set_route_preference, sync_with_relay, sync_with_route, sync_with_visitor, RoutePreference, SyncOutcome};
+use ccproxy_core::sync::{select_route, set_route_preference, sync_with_relay, sync_with_route, sync_with_visitor, RoutePreference, SyncOutcome};
 use ccproxy_core::visitor::{self, sync_visitor, VisitorSync};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -33,7 +33,7 @@ fn server() -> Server {
             let mut reader = BufReader::new(conn.try_clone().unwrap());
             let mut first = String::new();
             reader.read_line(&mut first).unwrap();
-            let path = first.split_whitespace().nth(1).unwrap_or("").split('?').next().unwrap().to_string();
+            let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
             let mut etag = String::new();
             loop {
                 let mut line = String::new();
@@ -45,7 +45,9 @@ fn server() -> Server {
                 }
             }
             s.lock().unwrap().push((path.clone(), etag));
-            let resp = r.lock().unwrap().get(&path).cloned().unwrap_or_else(|| status(404, ""));
+            let routes = r.lock().unwrap();
+            let base = path.split_once('?').map_or(path.as_str(), |(base, _)| base);
+            let resp = routes.get(&path).or_else(|| routes.get(base)).cloned().unwrap_or_else(|| status(404, ""));
             let _ = conn.write_all(resp.as_bytes());
         }
     });
@@ -241,6 +243,35 @@ fn a_relay_selection_rewrites_the_egress_to_its_local_stcp_visitor() {
 }
 
 #[test]
+fn switching_relay_ids_requests_the_selected_line_and_discards_the_previous_visitor() {
+    let paths = state("parallel-relays");
+    let srv = server();
+    let session = signed_in(&paths, &srv.url);
+    srv.route("/v1/config", ok("c1", &singbox_json("203.0.113.5", 20440)));
+    srv.route("/v1/relay-route?route_id=17", ok("hk", &relay_json(20440)));
+    let mut second: serde_json::Value = serde_json::from_str(&relay_json(20440)).unwrap();
+    second["id"] = 25.into();
+    second["server_addr"] = "guangzhou.example.com".into();
+    srv.route("/v1/relay-route?route_id=25", ok("gz", &second.to_string()));
+
+    select_route(&paths, &session, RoutePreference::Relay, Some(17)).unwrap();
+    assert_eq!(sync_with_route(&paths, &session, "app").unwrap(), SyncOutcome::Updated);
+    assert_eq!(visitor::relay_target(&paths).unwrap().route_id, 17);
+
+    select_route(&paths, &session, RoutePreference::Relay, Some(25)).unwrap();
+    assert!(!visitor::required(&paths));
+    assert_eq!(sync_with_route(&paths, &session, "app").unwrap(), SyncOutcome::Updated);
+    let target = visitor::relay_target(&paths).unwrap();
+    assert_eq!((target.route_id, target.server_addr.as_str()), (25, "guangzhou.example.com"));
+    assert!(srv.seen.lock().unwrap().iter().any(|r| r.0 == "/v1/relay-route?route_id=25" && r.1.is_empty()));
+
+    srv.route("/v1/relay-route?route_id=25", ok("wrong", &relay_json(20440)));
+    assert!(matches!(sync_with_route(&paths, &session, "app").unwrap(), SyncOutcome::RelayUnavailable(_)));
+    assert!(!visitor::required(&paths));
+    fs::remove_dir_all(&paths.dir).unwrap();
+}
+
+#[test]
 fn unavailable_relay_closes_a_public_entry_before_returning() {
     let paths = state("relay-public-gate");
     let srv = server();
@@ -286,7 +317,7 @@ fn direct_reselection_requests_its_own_config_before_reusing_an_etag() {
     assert!(matches!(sync_with_visitor(&paths, &session, "app").unwrap(), SyncOutcome::Updated));
     let config: serde_json::Value = serde_json::from_slice(&fs::read(paths.config()).unwrap()).unwrap();
     assert_eq!(config.pointer("/outbounds/0/server").and_then(|value| value.as_str()), Some("203.0.113.5"));
-    assert_eq!(srv.seen.lock().unwrap().iter().rev().find(|r| r.0 == "/v1/config").unwrap().1, "");
+    assert_eq!(srv.seen.lock().unwrap().iter().rev().find(|r| r.0.split('?').next() == Some("/v1/config")).unwrap().1, "");
     srv.route("/v1/config", status(304, ""));
     assert_eq!(sync_with_visitor(&paths, &session, "app").unwrap(), SyncOutcome::Unchanged);
     fs::remove_dir_all(&paths.dir).unwrap();

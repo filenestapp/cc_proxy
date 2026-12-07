@@ -110,10 +110,14 @@ pub struct RelaySummary {
     pub id: u64,
     pub revision: u64,
     pub name: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
     pub region: Option<String>,
     pub exit_state: String,
     #[serde(default)]
     pub hops: Vec<RelayHop>,
+    #[serde(default)]
+    pub legacy_default: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,9 +246,20 @@ impl Api {
         }
     }
 
-    pub fn relay_route(&self, token: &str, etag: Option<&str>, chained: bool) -> Result<RelayFetch> {
+    pub fn relay_paths(&self, token: &str) -> Result<Option<Vec<RelaySummary>>> {
+        let request = self.agent.get(&format!("{}/v1/relay-paths", self.base))
+            .set("Authorization", &format!("Bearer {token}"));
+        match request.call() {
+            Ok(response) => Ok(Some(serde_json::from_reader(std::io::Read::take(response.into_reader(), 1 << 20))?)),
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Err(error) => Err(anyhow!(error)).context("fetching available relay paths"),
+        }
+    }
+
+    pub fn relay_route(&self, token: &str, etag: Option<&str>, chained: bool, route_id: Option<u64>) -> Result<RelayFetch> {
         let mut req = self.agent.get(&format!("{}/v1/relay-route", self.base)).set("Authorization", &format!("Bearer {token}"));
         if chained { req = req.query("route", "chain"); }
+        if let Some(id) = route_id { req = req.query("route_id", &id.to_string()); }
         if let Some(tag) = etag { req = req.set("If-None-Match", tag); }
         match req.call() {
             Ok(resp) if resp.status() == 304 => Ok(RelayFetch::NotModified),

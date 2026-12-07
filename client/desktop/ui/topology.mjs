@@ -1,4 +1,4 @@
-import { knownCode, relayCode, countryName } from "./topology-geo.mjs";
+import { knownCode, countryName } from "./topology-geo.mjs";
 import { drawRouteMap } from "./topology-map.mjs";
 
 const byId = (id) => document.getElementById(id);
@@ -20,6 +20,79 @@ function setReading(el, reading, description, translate, language) {
   el.setAttribute("aria-label", el.title);
 }
 
+function routeKind(line) {
+  return line.hops?.length >= 2 ? "relay_chain" : "relay";
+}
+
+export function routeSelection(value) {
+  const [preference, id] = value.split(":");
+  return { preference, routeId: id ? Number(id) : null };
+}
+
+function renderRouteChoices(select, route, requested, translate) {
+  const explicit = Array.isArray(route.paths);
+  const available = explicit ? route.paths : [route.relay, route.chain].filter(Boolean);
+  const options = [{ value: "direct", title: translate("route_direct"), disabled: false }];
+  for (const line of available) {
+    const kind = routeKind(line);
+    const value = explicit ? kind + ":" + line.id : kind;
+    options.push({
+      value,
+      title: line.display_name || line.name || translate("route_relay"),
+      disabled: line.exit_state !== "ready",
+    });
+  }
+  const selected = available.find((line) => routeKind(line) === requested &&
+    (route.requested_id == null ? !explicit || line.legacy_default : route.requested_id === line.id));
+  const value = requested === "direct" || !explicit ? requested :
+    requested + ":" + (route.requested_id ?? selected?.id ?? "");
+  if (!options.some((option) => option.value === value)) {
+    options.push({ value, title: translate("route_relay_unavailable"), disabled: true });
+  }
+  const rendered = JSON.stringify(options);
+  if (select.dataset.options !== rendered) {
+    select.replaceChildren(...options.map(({value, title, disabled}) => {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = title;
+      option.disabled = disabled;
+      return option;
+    }));
+    select.dataset.options = rendered;
+  }
+  select.value = value;
+  select.title = options.find((option) => option.value === value)?.title || "";
+  return selected;
+}
+
+function renderSegments(stops, readings, translate, language) {
+  const details = byId("route-segments");
+  details.hidden = stops.length < 3;
+  if (details.hidden) {
+    details.open = false;
+    return;
+  }
+
+  const list = byId("route-segment-list");
+  const rows = [...list.children];
+  rows.slice(readings.length).forEach((row) => row.remove());
+  readings.forEach((reading, index) => {
+    const row = rows[index] || document.createElement("li");
+    if (!row.parentElement) {
+      const name = document.createElement("span");
+      const output = document.createElement("output");
+      output.className = "edge-time";
+      row.append(name, output);
+      list.append(row);
+    }
+    const [name, output] = row.children;
+    name.textContent = stops[index] + " → " + stops[index + 1];
+    const description = translate(index === 0 ? "route_first_link" :
+      index === readings.length - 1 ? "route_second_link" : "route_middle_link");
+    setReading(output, reading, description, translate, language);
+  });
+}
+
 export function renderTopology(view, pending, stopping, translate, language) {
   const route = view.route || {};
   const switching = pending === "set_route_preference" || view.tunnel === "connecting" || view.tunnel === "starting";
@@ -29,21 +102,12 @@ export function renderTopology(view, pending, stopping, translate, language) {
   const path = active || requested;
   const chained = path === "relay_chain";
   const relayed = path === "relay" || chained;
-  const hops = chained ? route.chain?.hops || [] : relayed ? [route.relay || {}] : [];
+  const select = byId("route-choice");
+  const line = renderRouteChoices(select, route, requested, translate);
+  const hops = chained ? line?.hops || [] : relayed && line ? [line] : [];
   const plot = byId("route-plot");
   plot.dataset.path = chained ? "chain" : relayed ? "relay" : "direct";
   plot.dataset.active = String(Boolean(active));
-
-  const select = byId("route-choice");
-  const relayOption = byId("route-relay-option");
-  relayOption.textContent = route.relay?.name || translate("route_relay_unavailable");
-  relayOption.disabled = route.relay?.exit_state !== "ready";
-  const chainOption = byId("route-chain-option");
-  chainOption.textContent = translate("route_relay_chain");
-  chainOption.title = route.chain?.name || "";
-  chainOption.hidden = !route.chain && requested !== "relay_chain";
-  chainOption.disabled = route.chain?.exit_state !== "ready";
-  select.value = requested;
   select.disabled = Boolean(pending || stopping || !view.has_assignment);
   const labels = { direct: "route_public", p2p_direct: "route_p2p", relay: "route_relay", relay_chain: "route_relay_chain" };
   const state = labels[active] || (switching ? "route_switching" : view.tunnel === "failed" ? "route_unavailable" :
@@ -56,10 +120,6 @@ export function renderTopology(view, pending, stopping, translate, language) {
   const https = sample?.total_method === "https";
   const totalLabel = translate(https ? "route_total_https" : sample?.total_method === "exit" ? "route_total_exit" : "route_total");
   const totalHelp = translate(https ? "route_https_help" : "route_total_exit_help");
-  const ingress = relayed ? sample?.ingress : https ? null : sample?.total;
-  const first = byId("route-first");
-  first.hidden = !relayed;
-  setReading(first, ingress, translate(relayed ? "route_first_link" : "route_total_exit_help"), translate, language);
 
   const localCode = knownCode(view.topology_geo?.local);
   const exitCode = changing ? null : knownCode(view.topology_geo?.exit);
@@ -70,29 +130,13 @@ export function renderTopology(view, pending, stopping, translate, language) {
   byId("route-exit-area").textContent = area(exitCode);
   for (const id of ["route-local-name", "route-exit-name"]) byId(id).title = byId(id).textContent;
 
-  const stops = [{role: "local", code: localCode}];
-  const edgeReadings = [ingress];
-  const exit = byId("route-exit-stop");
-  const template = byId("route-relay-stop");
-  const rows = [...exit.parentElement.querySelectorAll(".relay-hop")];
-  rows.slice(hops.length).forEach((row) => row.remove());
-  hops.forEach((hop, index) => {
-    const row = rows[index] || template.content.firstElementChild.cloneNode(true);
-    const code = relayCode(hop.region, language);
-    const name = row.querySelector(".node-name");
-    name.textContent = hop.name || "—";
-    name.title = name.textContent;
-    const role = chained ? translate("route_relay_hop").replace("{position}", String(index + 1)) : translate("route_relay");
-    row.querySelector(".node-role").textContent = role + " · " + area(code);
-    const last = index === hops.length - 1;
-    const reading = last ? sample?.backhaul : sample?.relay_links?.[index];
-    setReading(row.querySelector("output"), reading, translate(last ? "route_second_link" : "route_middle_link"), translate, language);
-    if (!row.parentElement) exit.before(row);
-    stops.push({role: "relay", code});
-    edgeReadings.push(reading);
-  });
-  stops.push({role: "exit", code: exitCode});
-  drawRouteMap(stops, edgeReadings.map((reading) => reading?.state === "ok" ? readingText(reading, translate) : ""), translate, language);
+  const ingress = !relayed && !https && sample?.total?.state === "ok" ? readingText(sample.total, translate) : "";
+  drawRouteMap([{role: "local", code: localCode}, {role: "exit", code: exitCode}], [ingress], translate, language);
+
+  const names = [byId("route-local-name").textContent, ...hops.map((hop) => hop.name), byId("route-exit-name").textContent];
+  const readings = [sample?.ingress, ...hops.map((_, index) =>
+    index === hops.length - 1 ? sample?.backhaul : sample?.relay_links?.[index])];
+  renderSegments(names, readings, translate, language);
 
   setReading(byId("route-total"), sample?.total, totalHelp, translate, language);
   byId("route-total-label").textContent = totalLabel;
