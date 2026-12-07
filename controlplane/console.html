@@ -201,6 +201,8 @@
   a.relay-node:hover .relay-name { text-decoration: underline; }
   a.relay-node:focus-visible { outline: 2px solid var(--relay-ink); outline-offset: 2px; }
   .relay-node.detached { margin-top: 8px; border-style: dashed; border-color: var(--line); background: var(--panel); }
+  .standby-controls { display: flex; justify-content: flex-end; align-items: center; gap: 9px; font-size: 12px; }
+  tr.selected-relay-installation { background: var(--accent-soft); }
   .relay-name { flex: 1; }
   .relay-role { display: block; color: var(--muted); font-size: 11px; }
   .relay-latency { color: var(--relay-ink); font-size: 12px; }
@@ -905,6 +907,12 @@
       <span class="relay-role">${stagedRole}</span>
       <span class="node-top"><b>${esc(node.name)}</b>${statusBadge({tone: "", label: tr(relayInstallStates[node.state] || "Unknown")})}</span>
       <span class="node-address">${node.region ? esc(node.region) + " · " : ""}<span class="mono">${esc(endpoint(node.address, node.port))}</span></span>
+      ${node.installation_id ? `<div class="standby-controls">
+        <button class="link" type="button" data-edit-standby="${esc(node.installation_id)}" data-host="${esc(host.name)}"
+          aria-label="${trHTML("Edit relay {relay}", {relay: node.name})}">${trHTML("Edit")}</button>
+        <a data-manage-standby="${esc(node.installation_id)}" href="#/hosts/${enc(host.name)}?section=relay&installation=${enc(node.installation_id)}"
+          aria-label="${trHTML("Manage relay {relay}", {relay: node.name})}">${trHTML("Manage relay")}</a>
+      </div>` : ""}
       </div>`).join("");
     const single = relay && {id: relay.installation_id, name: relay.name, region: relay.region, address: relay.server_addr, port: relay.server_port};
     if (!relay?.enabled) {
@@ -1033,7 +1041,7 @@
     observer.observe(grid);
     stopObserving = () => observer.disconnect();
 
-    const gridItem = (field, name, position) => name && $$("[data-node], [data-relay-host], [data-add-relay], [data-disable-relay]", grid)
+    const gridItem = (field, name, position) => name && $$("[data-node], [data-relay-host], [data-add-relay], [data-disable-relay], [data-edit-standby], [data-manage-standby]", grid)
       .find((item) => item.dataset[field] === name && (position === undefined || item.dataset.position === position));
     const syncSelection = () => {
       const node = hosts.find(({ host }) => host.name === selected);
@@ -1082,7 +1090,7 @@
         grid.innerHTML = html;
         renderedNodes = html;
         if (focused) {
-          const field = ["node", "relayHost", "addRelay", "disableRelay"].find((key) => focused[key]);
+          const field = ["node", "relayHost", "addRelay", "disableRelay", "editStandby", "manageStandby"].find((key) => focused[key]);
           (gridItem(field, focused[field], focused.position) || search).focus({ preventScroll: true });
         }
       }
@@ -1151,6 +1159,15 @@
       if (await addEgressHost()) await load();
     };
     grid.addEventListener("click", async (event) => {
+      const edit = event.target.closest("[data-edit-standby]");
+      if (edit) {
+        const id = Number(edit.dataset.editStandby);
+        const target = hosts.find(({host}) => host.name === edit.dataset.host);
+        const relay = target?.prepared.find((node) => node.installation_id === id);
+        if (relay && await editManagedRelay(target.host.name, {...relay, id})) await load();
+        if (current(token)) (gridItem("editStandby", edit.dataset.editStandby) || search).focus({preventScroll: true});
+        return;
+      }
       const action = event.target.closest("[data-add-relay], [data-disable-relay]");
       if (action) {
         const field = action.dataset.addRelay ? "addRelay" : "disableRelay";
@@ -1378,6 +1395,36 @@
     route();
   }
 
+  function managedRelayFields(node = {}, editableEndpoint = true) {
+    const fields = [
+      { name: "name", label: tr("Relay name"), value: node.name, placeholder: "Hong Kong Relay 01", required: true },
+      { name: "region", label: tr("Region (optional)"), value: node.region, placeholder: "HK" },
+    ];
+    if (editableEndpoint) {
+      fields.push(
+        { name: "address", label: tr("Relay address"), value: node.address, placeholder: "hk-relay.example.com", required: true,
+          hint: tr("Use the public IPv4 address or DNS name of the server that will run the relay Agent.") },
+        { name: "port", label: tr("Relay port"), type: "number", value: node.port ?? 7003, required: true,
+          hint: tr("Allow inbound TCP on this port on the relay server.") },
+      );
+    }
+    return fields;
+  }
+
+  function relayAwaitingInstall(node) {
+    return node.state === "waiting" || node.state === "expired";
+  }
+
+  async function editManagedRelay(host, node) {
+    const editableEndpoint = relayAwaitingInstall(node);
+    const result = await form(tr("Edit relay {relay}", {relay: node.name}), managedRelayFields(node, editableEndpoint),
+      (v) => api("PUT", "/admin/hosts/" + enc(host) + "/relay-installations/" + enc(node.id), {
+        name: v.name, region: v.region, address: v.address ?? node.address, port: Number(v.port ?? node.port),
+      }), tr("Save"), editableEndpoint ? "" : tr("The Agent sets its address and port when it enrolls."));
+    if (result) toast(tr("Saved."));
+    return Boolean(result);
+  }
+
   async function installManagedRelay(name, relay, position) {
     const url = "/admin/hosts/" + enc(name) + "/relay-installations";
     const title = position == null ? tr("Add relay to {host}", { host: name }) :
@@ -1386,21 +1433,17 @@
     const description = relay?.line_id
       ? tr("The new relay waits for activation after installation. Activating it switches the relay for this exit.")
       : tr("The relay is assigned automatically after installation if this exit has no configured relay.");
-    const fields = [
-      { name: "name", label: tr("Relay name"), placeholder: "Hong Kong Relay 01", required: true },
-      { name: "region", label: tr("Region (optional)"), placeholder: "HK" },
-      { name: "address", label: tr("Relay address"), placeholder: "hk-relay.example.com", required: true,
-        hint: tr("Use the public IPv4 address or DNS name of the server that will run the relay Agent.") },
-      { name: "port", label: tr("Relay port"), type: "number", value: 7003, required: true,
-        hint: tr("Allow inbound TCP on this port on the relay server.") },
-    ];
-    const setup = await form(title, fields, (v) => api("POST", url, {
+    const setup = await form(title, managedRelayFields(), (v) => api("POST", url, {
       name: v.name, region: v.region, address: v.address, port: Number(v.port),
-    }), tr("Generate install command"), description + placement);
+    }), tr("Generate install command"), description + placement + " " + tr("Relay Agent supports Linux with systemd and macOS with launchd."));
     if (!setup) return false;
+    return showRelayInstallCommand(title, setup);
+  }
+
+  function showRelayInstallCommand(title, setup) {
     return new Promise((resolve) => {
       const panel = reveal(title, tr("One-time installation code"), setup.install_code,
-        '<p class="small">' + trHTML("Run this command on the Linux relay server, then paste the installation code at the prompt. The code expires after 30 minutes.") + '</p>' +
+        '<p class="small">' + trHTML("Run this command on the Linux or macOS relay server and paste the installation code when prompted. The code expires after 30 minutes.") + '</p>' +
         '<div class="install-cmd"><pre class="snippet">' + esc(setup.install) + '</pre><button type="button" data-copy-install>' +
         trHTML("Copy install command") + '</button></div>', () => resolve(true));
       const copyCommand = $("[data-copy-install]", panel);
@@ -1428,22 +1471,35 @@
       const actions = node.state === "online" && !active && !inChain
         ? '<button type="button" data-relay-activate="' + esc(node.id) + '">' + trHTML("Activate") + "</button>"
         : "";
-      return "<tr><td>" + esc(node.name) + "</td><td class=\"mono\">" + esc(endpoint(node.address, node.port)) +
+      const renew = relayAwaitingInstall(node)
+        ? `<button type="button" data-relay-renew="${esc(node.id)}">${trHTML("Generate new install command")}</button>` : "";
+      return `<tr data-relay-installation="${esc(node.id)}"><td>${esc(node.name)}</td><td class="mono">${esc(endpoint(node.address, node.port))}` +
         "</td><td>" + trHTML(relayInstallStates[node.state] || "Unknown") +
         (active && currentRelay.enabled ? " · " + trHTML("Assigned relay") : inChain ? " · " + trHTML("Multi-hop relay") : "") + "</td>" +
-        '<td class="actions">' + actions + ' <button type="button" class="danger" data-relay-revoke="' + esc(node.id) + '">' +
+        `<td class="actions"><button type="button" data-relay-install-edit="${esc(node.id)}">${trHTML("Edit")}</button>${renew}${actions}` +
+        ' <button type="button" class="danger" data-relay-revoke="' + esc(node.id) + '">' +
         trHTML("Revoke") + "</button></td></tr>";
     });
     return '<div class="table-wrap"><table><thead><tr><th>' + trHTML("Relay name") + "</th><th>" + trHTML("Relay ingress") +
       "</th><th>" + trHTML("State") + "</th><th></th></tr></thead><tbody>" + rows.join("") + "</tbody></table></div>";
   }
 
-  function bindManagedRelays(name, relay) {
+  function bindManagedRelays(name, relay, installations) {
     const url = "/admin/hosts/" + enc(name) + "/relay-installations";
     $("#relay-install").onclick = async () => {
       if (await installManagedRelay(name, relay)) route();
     };
     $("#relay-refresh").onclick = () => route();
+    $$("[data-relay-install-edit]").forEach((button) => button.onclick = async () => {
+      const node = installations.find(({id}) => id === Number(button.dataset.relayInstallEdit));
+      if (node && await editManagedRelay(name, node)) route();
+    });
+    $$("[data-relay-renew]").forEach((button) => button.onclick = async () => {
+      if (!(await confirmBox(tr("Generate new install command"), trHTML("A new installation code replaces the previous code."),
+        tr("Generate install command"), false))) return;
+      const setup = await act(() => api("POST", url + "/" + enc(button.dataset.relayRenew) + "/installation-code"));
+      if (setup && await showRelayInstallCommand(tr("Install relay Agent"), setup)) route();
+    });
     $$("[data-relay-activate]").forEach((button) => button.onclick = async () => {
       if (relay.enabled && !(await confirmBox(tr("Replace the active relay"),
         trHTML("This switches the relay for this exit. Clients using relay may need to select it again."), tr("Activate")))) return;
@@ -1655,7 +1711,7 @@
     $$("[data-visitor]").forEach((b) => b.onclick = () => showVisitor(b.dataset.visitor));
     $("#xtcp-edit").onclick = () => editXtcp(name, h, xtcp);
     if ($("#relay-edit")) $("#relay-edit").onclick = () => editRelay(name, relay);
-    bindManagedRelays(name, relay);
+    bindManagedRelays(name, relay, relayInstallations);
     if ($("#relay-on")) $("#relay-on").onclick = async () => {
       if (await act(() => api("PUT", "/admin/hosts/" + enc(name) + "/relay", {enabled: true}), tr("Saved. The exit agent applies it on its next sync."))) route();
     };
@@ -1676,7 +1732,12 @@
       if (await act(() => api("DELETE", "/admin/hosts/" + enc(name)), tr("Deleted."))) location.hash = "#/hosts";
     };
     $("#add-ips").onclick = () => addIps(name);
-    if (new URLSearchParams(location.hash.split("?")[1]).get("section") === "relay") $("#relay-title").focus();
+    const focus = new URLSearchParams(location.hash.split("?")[1]);
+    if (focus.get("section") === "relay") {
+      const row = $$("[data-relay-installation]").find((item) => item.dataset.relayInstallation === focus.get("installation"));
+      if (row) row.classList.add("selected-relay-installation");
+      (row?.querySelector("[data-relay-install-edit]") || $("#relay-title")).focus();
+    }
     bindIpActions();
   }
 

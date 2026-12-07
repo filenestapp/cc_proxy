@@ -118,6 +118,8 @@ func relayInstallAuth(err error) error {
 func (a *api) relayInstallationRoutes() {
 	a.bind("GET /admin/hosts/{name}/relay-installations", "admin", "", a.relayInstallationList)
 	a.bind("POST /admin/hosts/{name}/relay-installations", "admin", "relay_installation_create", a.relayInstallationCreate)
+	a.bind("PUT /admin/hosts/{name}/relay-installations/{id}", "admin", "relay_installation_update", a.relayInstallationUpdate)
+	a.bind("POST /admin/hosts/{name}/relay-installations/{id}/installation-code", "admin", "relay_installation_renew", a.relayInstallationRenew)
 	a.bind("POST /admin/hosts/{name}/relay-installations/{id}/activate", "admin", "relay_installation_activate", a.relayInstallationActivate)
 	a.bind("DELETE /admin/hosts/{name}/relay-installations/{id}", "admin", "relay_installation_revoke", a.relayInstallationRevoke)
 	a.bind("POST /relay-installations/{id}/claim", "", "", a.relayInstallationClaim)
@@ -144,24 +146,46 @@ func (a *api) relayInstallationList(r *apiRequest) (response, error) {
 	return ok(out, nil)
 }
 
-func (a *api) relayInstallationCreate(r *apiRequest) (response, error) {
-	cfg := struct {
-		Name    string  `json:"name"`
-		Region  string  `json:"region"`
-		Address string  `json:"address"`
-		Port    integer `json:"port"`
-	}{Port: defaultFrpsPort}
-	if err := r.decode(&cfg, "name", "address"); err != nil {
-		return response{}, err
-	}
+type relayInstallSettings struct {
+	Name    string  `json:"name"`
+	Region  string  `json:"region"`
+	Address string  `json:"address"`
+	Port    integer `json:"port"`
+}
+
+func (cfg *relayInstallSettings) validate() error {
 	cfg.Name, cfg.Region, cfg.Address = strings.TrimSpace(cfg.Name), strings.TrimSpace(cfg.Region), strings.ToLower(strings.TrimSpace(cfg.Address))
 	switch {
 	case len(cfg.Name) < 1 || len(cfg.Name) > 100 || len(cfg.Region) > 100:
-		return response{}, failure(400, "relay name and region are too long or missing")
+		return failure(400, "relay name and region are too long or missing")
 	case !xtcpHostPattern.MatchString(cfg.Address):
-		return response{}, failure(400, "relay address must be a DNS name or IPv4 address")
+		return failure(400, "relay address must be a DNS name or IPv4 address")
 	case cfg.Port < 1024 || cfg.Port > 65535:
-		return response{}, failure(400, "managed relay port must be 1024-65535")
+		return failure(400, "managed relay port must be 1024-65535")
+	}
+	return nil
+}
+
+func availableRelayEndpoint(ctx context.Context, db database, address string, port int, now float64, except int64) error {
+	var inUse bool
+	if err := db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM relay_installations
+		WHERE address=$1 AND port=$2 AND NOT revoked AND id<>$4 AND (node_hash IS NOT NULL OR expires_at>$3))`,
+		address, port, now, except).Scan(&inUse); err != nil {
+		return err
+	}
+	if inUse {
+		return failure(409, "this endpoint already has a relay installation")
+	}
+	return nil
+}
+
+func (a *api) relayInstallationCreate(r *apiRequest) (response, error) {
+	cfg := relayInstallSettings{Port: defaultFrpsPort}
+	if err := r.decode(&cfg, "name", "address"); err != nil {
+		return response{}, err
+	}
+	if err := cfg.validate(); err != nil {
+		return response{}, err
 	}
 	host, now, ticket := r.PathValue("name"), a.store.now(), "ri_"+randomToken(32)
 	var id int64
@@ -170,14 +194,8 @@ func (a *api) relayInstallationCreate(r *apiRequest) (response, error) {
 		if _, err := getHost(ctx, tx, host); err != nil {
 			return err
 		}
-		var inUse bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM relay_installations
-			WHERE address=$1 AND port=$2 AND NOT revoked AND (node_hash IS NOT NULL OR expires_at>$3))`,
-			cfg.Address, int(cfg.Port), now).Scan(&inUse); err != nil {
+		if err := availableRelayEndpoint(ctx, tx, cfg.Address, int(cfg.Port), now, 0); err != nil {
 			return err
-		}
-		if inUse {
-			return failure(409, "this endpoint already has a relay installation")
 		}
 		return tx.QueryRow(ctx, `INSERT INTO relay_installations(host,name,region,address,port,ticket_hash,expires_at,frps_token)
 			VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, host, cfg.Name, cfg.Region, cfg.Address, int(cfg.Port),
@@ -186,9 +204,93 @@ func (a *api) relayInstallationCreate(r *apiRequest) (response, error) {
 	if err != nil {
 		return response{}, err
 	}
+	return created(a.relayInstallResponse(id, ticket, now+relayInstallLifetime), nil)
+}
+
+func (a *api) relayInstallResponse(id int64, ticket string, expires float64) object {
 	command := fmt.Sprintf(`(f=$(mktemp) || exit; curl -q --proto '=https' --max-time 30 -fsS '%s/install/relay.sh' -o "$f" && `+
 		`sh "$f" --cp '%s' --id %d; s=$?; rm -f "$f"; exit $s)`, a.publicURL, a.publicURL, id)
-	return created(object{"id": id, "expires_at": now + relayInstallLifetime, "install": command, "install_code": ticket}, nil)
+	return object{"id": id, "expires_at": expires, "install": command, "install_code": ticket}
+}
+
+func relayInstallationForHost(ctx context.Context, db database, host string, id int64) (relayInstallation, error) {
+	i, err := rowOf[relayInstallation](ctx, db, "SELECT "+relayInstallColumns+" FROM relay_installations WHERE id=$1 FOR UPDATE", id)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (i.Host != host || i.Revoked) {
+		return relayInstallation{}, failure(404, "relay installation not found")
+	}
+	return i, err
+}
+
+func (a *api) relayInstallationUpdate(r *apiRequest) (response, error) {
+	id, err := relayInstallID(r)
+	if err != nil {
+		return response{}, err
+	}
+	var cfg relayInstallSettings
+	if err := r.decode(&cfg, "name", "address", "port"); err != nil {
+		return response{}, err
+	}
+	if err := cfg.validate(); err != nil {
+		return response{}, err
+	}
+	ctx, host, now := r.Context(), r.PathValue("name"), a.store.now()
+	var view object
+	err = a.store.write(ctx, func(tx pgx.Tx) error {
+		i, err := relayInstallationForHost(ctx, tx, host, id)
+		if err != nil {
+			return err
+		}
+		if i.Address != cfg.Address || i.Port != int(cfg.Port) {
+			if i.NodeHash != nil {
+				return failure(409, "the relay address and port are fixed after the Agent claims the installation")
+			}
+			if err := availableRelayEndpoint(ctx, tx, cfg.Address, int(cfg.Port), now, id); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, "UPDATE relay_installations SET name=$2,region=$3,address=$4,port=$5 WHERE id=$1",
+			id, cfg.Name, cfg.Region, cfg.Address, int(cfg.Port)); err != nil {
+			return err
+		}
+		if i.LineID != nil {
+			if _, err := tx.Exec(ctx, "UPDATE host_relay SET name=$2,region=$3 WHERE line_id=$1",
+				*i.LineID, cfg.Name, cfg.Region); err != nil {
+				return err
+			}
+		}
+		i.Name, i.Region, i.Address, i.Port = cfg.Name, cfg.Region, cfg.Address, int(cfg.Port)
+		view = i.view(now)
+		return nil
+	})
+	return ok(view, err)
+}
+
+func (a *api) relayInstallationRenew(r *apiRequest) (response, error) {
+	id, err := relayInstallID(r)
+	if err != nil {
+		return response{}, err
+	}
+	ctx, now := r.Context(), a.store.now()
+	ticket := "ri_" + randomToken(32)
+	expires := now + relayInstallLifetime
+	err = a.store.write(ctx, func(tx pgx.Tx) error {
+		i, err := relayInstallationForHost(ctx, tx, r.PathValue("name"), id)
+		if err != nil {
+			return err
+		}
+		if i.NodeHash != nil {
+			return failure(409, "the relay Agent has already claimed this installation")
+		}
+		if err := availableRelayEndpoint(ctx, tx, i.Address, i.Port, now, id); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, "UPDATE relay_installations SET ticket_hash=$2,expires_at=$3 WHERE id=$1", id, hashToken(ticket), expires)
+		return err
+	})
+	if err != nil {
+		return response{}, err
+	}
+	return ok(a.relayInstallResponse(id, ticket, expires), nil)
 }
 
 func (a *api) relayInstallationClaim(r *apiRequest) (response, error) {
@@ -405,10 +507,10 @@ func (a *api) relayInstallationBinary(r *apiRequest) (response, error) {
 		return response{}, relayInstallAuth(err)
 	}
 	switch r.PathValue("platform") {
-	case "linux-amd64", "linux-arm64":
+	case "linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64":
 		return a.installAgent(r)
 	default:
-		return response{}, failure(404, "no Linux relay agent build for this platform")
+		return response{}, failure(404, "no relay Agent build for this platform")
 	}
 }
 

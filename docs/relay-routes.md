@@ -20,7 +20,7 @@ The exit Agent's relay frpc is separate from XTCP. The Unix installer installs
 the pinned frpc binary and an inactive relay service for public-entry and XTCP
 exits. On Windows the installer registers the demand-start CCProxyExitRelayFrpc scheduled task. The Agent starts it only after it writes a relay configuration.
 
-## Install a managed Linux relay
+## Install a managed relay on Linux or macOS
 
 Publish a control plane and Agent install distribution from the same source revision.
 The assigned exit needs a relay-capable Agent and its relay frpc service. An exit
@@ -30,9 +30,12 @@ already using STCP, such as one running the 208 pilot Agent, is ready for this f
    Enter a name, the relay's public DNS name or IPv4, and its TCP port. Set the
    region to `HK` for a Hong Kong relay. The default port is `7003`.
 2. Allow inbound TCP on that port in the relay's network and host firewalls.
-   The relay needs outbound HTTPS to the control plane and the frp download.
+   The relay needs outbound HTTPS to the control plane and the pinned FRP
+   archive on downloads.aifree.sg. The installer also supports the upstream
+   archive as a fallback.
    Clients and the assigned exit both connect to the relay's public TCP port.
-3. Run the generated command on a Linux amd64 or arm64 relay with systemd.
+3. Run the generated command on a Linux amd64 or arm64 relay with systemd,
+   or on a Mac with an Intel or Apple silicon processor and an administrator account.
    Paste the installation code at the prompt. The 30-minute code binds the
    first node that claims it. The command contains the installation ID.
 4. Refresh the exit page to see the Agent come online. An exit without a
@@ -40,7 +43,8 @@ already using STCP, such as one running the 208 pilot Agent, is ready for this f
    use **Activate** when ready to switch that exit to the prepared relay.
 
 The installer verifies the Go Agent binary and the pinned frp archive, then
-enables `ccproxy-relay.service`. The Agent creates a local CA and a renewable
+starts `ccproxy-relay.service` on Linux or the `com.ccproxy.relay` LaunchDaemon
+on macOS. The Agent creates a local CA and a renewable
 TLS certificate for the relay's public address, starts frps, and registers the
 public CA with the control plane. The exit Agent fetches its STCP mappings on
 its next sync. The relay Agent starts its own measurement visitor and reports
@@ -55,9 +59,17 @@ systemctl status ccproxy-relay.service
 journalctl -u ccproxy-relay.service -f
 ```
 
+On macOS, use `sudo launchctl print system/com.ccproxy.relay` for the service
+state and `sudo tail -f /var/db/ccproxy-relay/agent.log` for logs.
+
 The console can revoke one installation. Revocation disables its active line
 and invalidates that node's credential. This release assigns one active relay
 per exit. A prepared line can come online alongside a configured line.
+
+Use **Edit** on a standby relay card to update its name and region. Before the
+Agent claims the installation, you can also edit the public address and port.
+**Manage relay** opens that relay's row in the exit detail. Its row can issue a
+new installation command for an unclaimed node or activate an online standby.
 
 ## Edit an ordered route in the topology
 

@@ -41,6 +41,57 @@ func createRelayInstall(t *testing.T, h http.Handler, host, address string) inst
 	return ticket
 }
 
+func TestRelayInstallationEditAndReissuePreserveClaimedEndpoint(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	testHost(t, s, "exit", "192.0.2", 20440)
+	testHost(t, s, "other-exit", "198.51.100", 20440)
+	h := newAPI(s, testAdminToken, "", nil)
+	dist, _ := fakeDist(t)
+	t.Setenv("CP_AGENT_DIST", dist)
+
+	first := createRelayInstall(t, h, "exit", "pending.example.net")
+	createRelayInstall(t, h, "exit", "other.example.net")
+	entry := "/admin/hosts/exit/relay-installations/" + itoa(first.ID)
+	change := object{"name": "Mac relay", "region": "SG", "address": "other.example.net", "port": 7003}
+	installRequest(t, h, "PUT", entry, testAdminToken, change, 409)
+	change["address"], change["port"] = "MAC-RELAY.example.net", 7010
+	installRequest(t, h, "PUT", "/admin/hosts/other-exit/relay-installations/"+itoa(first.ID), testAdminToken, change, 404)
+	installRequest(t, h, "PUT", entry, testAdminToken, change, 200)
+	_, err := s.pool.Exec(ctx, "UPDATE relay_installations SET expires_at=$2 WHERE id=$1", first.ID, s.now()-1)
+	require(t, err)
+	rec := installRequest(t, h, "POST", entry+"/installation-code", testAdminToken, nil, 200)
+	var renewed installTicket
+	require(t, json.Unmarshal(rec.Body.Bytes(), &renewed))
+	if renewed.ID != first.ID || renewed.Code == first.Code || !relayTicketPattern.MatchString(renewed.Code) ||
+		strings.Contains(renewed.Cmd, renewed.Code) {
+		t.Fatal("renewal must issue a fresh, separately displayed installation code for the same node")
+	}
+
+	binary := "/install/relay-agent/" + itoa(first.ID) + "/"
+	for _, platform := range []string{"darwin-arm64", "darwin-amd64", "linux-amd64", "linux-arm64"} {
+		installRequest(t, h, "GET", binary+platform, first.Code, nil, 401)
+		installRequest(t, h, "GET", binary+platform, renewed.Code, nil, 200)
+	}
+	installRequest(t, h, "GET", binary+"windows-arm64", renewed.Code, nil, 404)
+	key := "rn_" + randomToken(32)
+	node := "/relay-installations/" + itoa(first.ID)
+	installRequest(t, h, "POST", node+"/claim", renewed.Code, object{"node_key": key}, 204)
+	installRequest(t, h, "POST", node+"/ready", key, object{"ca_pem": testCertPEM(t, true)}, 200)
+	installRequest(t, h, "POST", entry+"/installation-code", testAdminToken, nil, 409)
+	change["port"] = 7011
+	installRequest(t, h, "PUT", entry, testAdminToken, change, 409)
+	change["name"], change["port"] = "Mac relay online", 7010
+	installRequest(t, h, "PUT", entry, testAdminToken, change, 200)
+
+	relay, found, err := getRelay(ctx, s.pool, "exit")
+	require(t, err)
+	if !found || relay.Name != "Mac relay online" || relay.ServerAddr != "mac-relay.example.net" ||
+		relay.ServerPort != 7010 || relay.Revision != 1 {
+		t.Fatalf("metadata edit must not replace an enrolled relay or its configuration revision: %+v", relay)
+	}
+}
+
 func TestManagedRelayRequiresAClaimedIngressAndVerifiedBackhaul(t *testing.T) {
 	s := testStore(t)
 	ctx := t.Context()
