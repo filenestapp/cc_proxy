@@ -57,7 +57,7 @@ func (a *api) authorizeRelayObserver(req *apiRequest) error {
 }
 
 func (a *api) provisionRelayObserver(req *apiRequest) (response, error) {
-	r, found, err := getRelay(req.Context(), a.store.pool, req.PathValue("name"))
+	r, found, err := adminRelayLine(req, a.store.pool, req.PathValue("name"))
 	if err != nil {
 		return response{}, err
 	}
@@ -68,8 +68,9 @@ func (a *api) provisionRelayObserver(req *apiRequest) (response, error) {
 }
 
 func (a *api) relayObserverConfig(req *apiRequest) (response, error) {
-	r, found, err := getRelay(req.Context(), a.store.pool, req.Agent)
-	if err != nil || !found || !r.Enabled || strconv.FormatInt(r.LineID, 10) != req.PathValue("id") {
+	id, _ := strconv.ParseInt(req.PathValue("id"), 10, 64)
+	r, found, err := getRelayLine(req.Context(), a.store.pool, req.Agent, id)
+	if err != nil || !found || !r.Enabled {
 		return noContent, err
 	}
 	return ok(relayProbeConfiguration(r), nil)
@@ -150,20 +151,34 @@ func (a *api) deviceRelayLatency(req *apiRequest) (response, error) {
 	if req.URL.Query().Get("route") == "chain" {
 		return a.deviceChainLatency(req)
 	}
-	var line int64
+	id, err := relayQueryID(req, "route_id")
+	if err != nil {
+		return response{}, err
+	}
+	ctx := req.Context()
+	var line relaySettings
 	var sample linkReading
-	err := a.store.pool.QueryRow(req.Context(), `SELECT r.line_id,r.revision,l.state,l.rtt_ms,l.measured_at
-		FROM devices d JOIN users u ON u.name=d.user_name JOIN host_relay r ON r.host=u.host
-		JOIN relay_latency l ON l.line_id=r.line_id AND l.revision=r.revision
-		WHERE d.token_hash=$1 AND d.revoked_at IS NULL AND r.enabled`, req.Device.TokenHash).
-		Scan(&line, &sample.Revision, &sample.State, &sample.RTT, &sample.MeasuredAt)
-	if errors.Is(err, pgx.ErrNoRows) {
+	err = a.store.snapshot(ctx, func(tx pgx.Tx) error {
+		assignment, err := deviceRelayAssignment(req, tx)
+		if err != nil || assignment.Host == nil || assignment.Port == nil {
+			return err
+		}
+		var found bool
+		line, found, err = findDeviceRelay(ctx, tx, *assignment.Host, false, id)
+		if err != nil || !found || !line.Enabled {
+			return err
+		}
+		return tx.QueryRow(ctx, `SELECT revision,state,rtt_ms,measured_at FROM relay_latency
+			WHERE line_id=$1 AND revision=$2`, line.LineID, line.Revision).
+			Scan(&sample.Revision, &sample.State, &sample.RTT, &sample.MeasuredAt)
+	})
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && sample.Revision == 0) {
 		return noContent, nil
 	}
 	if err != nil {
 		return response{}, err
 	}
 	age := sample.expire(a.store.now())
-	return ok(object{"line_id": line, "revision": sample.Revision, "state": sample.State,
+	return ok(object{"line_id": line.LineID, "revision": sample.Revision, "state": sample.State,
 		"rtt_ms": sample.RTT, "measured_at": sample.MeasuredAt, "age_ms": int64(age * 1000)}, nil)
 }

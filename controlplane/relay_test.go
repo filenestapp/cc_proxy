@@ -141,3 +141,35 @@ func relayCallHeader(h http.Handler, method, path, token, body string, headers .
 func stringJSON(value string) string { b, _ := json.Marshal(value); return string(b) }
 
 func itoa(value int64) string { return strconv.FormatInt(value, 10) }
+
+func TestRelaySchemaPreservesTheLegacyLineAndRegistration(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	testHost(t, s, "exit", "192.0.2", 20440)
+	require(t, s.putRelay(ctx, "exit", relayRequest{ServerAddr: ptr("relay.example.com"), CAPEM: ptr(testCertPEM(t, true)),
+		AuthToken: ptr("legacy-test-token-012345")}))
+	line, found, err := getRelay(ctx, s.pool, "exit")
+	require(t, err)
+	if !found {
+		t.Fatal("expected a line before migrating the schema")
+	}
+	_, err = s.pool.Exec(ctx, `ALTER TABLE host_relay_agent DROP CONSTRAINT host_relay_agent_line_id_fkey;
+		ALTER TABLE host_relay_agent DROP CONSTRAINT host_relay_agent_pkey;
+		ALTER TABLE host_relay ADD PRIMARY KEY(host);
+		ALTER TABLE host_relay_agent ADD PRIMARY KEY(host);
+		ALTER TABLE host_relay_agent ADD FOREIGN KEY(host) REFERENCES host_relay(host) ON DELETE CASCADE`)
+	require(t, err)
+	_, err = s.pool.Exec(ctx, `INSERT INTO host_relay_agent(host,line_id,revision,reported_at,state)
+		VALUES($1,$2,$3,$4,'ready')`, line.Host, line.LineID, line.Revision, s.now())
+	require(t, err)
+
+	require(t, s.initializeSchema(ctx))
+	require(t, s.initializeSchema(ctx))
+	migrated, found, err := getRelay(ctx, s.pool, "exit")
+	require(t, err)
+	_, state, err := relayReadiness(ctx, s.pool, migrated, s.now())
+	require(t, err)
+	if !found || migrated != line || state != "ready" {
+		t.Fatal("migration changed the existing line, credentials or readiness")
+	}
+}

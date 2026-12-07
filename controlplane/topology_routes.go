@@ -11,7 +11,13 @@ type topologyRoutes struct {
 	P2P      *topologyP2P        `json:"p2p,omitempty"`
 	Relay    *topologyRelay      `json:"relay,omitempty"`
 	Chain    object              `json:"chain,omitempty"`
+	Lines    []topologyLine      `json:"lines,omitempty"`
 	Prepared []topologyRelayNode `json:"prepared,omitempty"`
+}
+
+type topologyLine struct {
+	Relay *topologyRelay `json:"relay"`
+	Chain object         `json:"chain,omitempty"`
 }
 
 type topologyP2P struct {
@@ -45,6 +51,7 @@ type topologyRelayNode struct {
 func topologyTransportRoutes(ctx context.Context, db database, now float64) (map[string]*topologyRoutes, error) {
 	out := make(map[string]*topologyRoutes)
 	chainedNodes := make(map[int64]bool)
+	lines := make(map[int64]*topologyRelay)
 	hostRoutes := func(host string) *topologyRoutes {
 		if out[host] == nil {
 			out[host] = &topologyRoutes{}
@@ -61,7 +68,7 @@ func topologyTransportRoutes(ctx context.Context, db database, now float64) (map
 		hostRoutes(p2p.Host).P2P = &p2p
 	}
 
-	relays, err := rowsOf[relaySettings](ctx, db, `SELECT host, line_id, revision, name, region, server_addr, server_port, enabled FROM host_relay`)
+	relays, err := rowsOf[relaySettings](ctx, db, `SELECT host, line_id, revision, name, region, server_addr, server_port, enabled FROM host_relay ORDER BY line_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -84,16 +91,24 @@ func topologyTransportRoutes(ctx context.Context, db database, now float64) (map
 			}
 		}
 		routes := hostRoutes(r.Host)
-		routes.Relay = view
+		line := topologyLine{Relay: view}
 		chain, err := getRelayChain(ctx, db, r.LineID)
-		if err == nil && r.Enabled {
-			routes.Chain = chain.operatorView(r, state, now)
+		if err == nil {
+			line.Chain = chain.operatorView(r, state, now)
 			for _, id := range chain.ids() {
 				chainedNodes[id] = true
 			}
-		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
+		if routes.Relay == nil {
+			routes.Relay = view
+			if r.Enabled {
+				routes.Chain = line.Chain
+			}
+		}
+		routes.Lines = append(routes.Lines, line)
+		lines[r.LineID] = view
 	}
 
 	nodes, err := rowsOf[relayInstallation](ctx, db, `SELECT id,host,name,region,address,port,expires_at,node_hash,last_seen,line_id
@@ -104,8 +119,8 @@ func topologyTransportRoutes(ctx context.Context, db database, now float64) (map
 	for _, i := range nodes {
 		routes := hostRoutes(i.Host)
 		if i.LineID != nil {
-			if routes.Relay != nil && routes.Relay.LineID == *i.LineID {
-				routes.Relay.InstallationID = i.ID
+			if line := lines[*i.LineID]; line != nil {
+				line.InstallationID = i.ID
 			}
 			continue
 		}
