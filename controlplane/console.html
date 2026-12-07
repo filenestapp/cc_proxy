@@ -168,11 +168,12 @@
   .map-grid { position: relative; display: grid; align-items: start; width: 100%; gap: 25px 12px; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); }
   .map-grid.single { width: min(270px, 100%); grid-template-columns: minmax(0, 1fr); padding: 0; }
   .map-branch { min-width: 0; display: grid; }
-  .map-node { position: relative; text-align: left; padding: 11px 12px 9px; min-width: 0; border-radius: 11px; border-color: var(--line); white-space: normal; }
-  .map-node.ok { border-color: var(--node-ok); }
-  .map-node.warn { border-color: var(--node-warn); }
-  .map-node.bad { border-color: var(--node-bad); }
-  .map-node[aria-expanded=true] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
+  .map-exit { display: grid; min-width: 0; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
+  .map-exit.ok { border-color: var(--node-ok); }
+  .map-exit.warn { border-color: var(--node-warn); }
+  .map-exit.bad { border-color: var(--node-bad); }
+  .map-exit.selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
+  .map-node { text-align: left; padding: 11px 12px 5px; min-width: 0; border: 0; border-radius: 10px 10px 0 0; background: transparent; white-space: normal; }
   .map-node:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .node-top { display: flex; gap: 6px; justify-content: space-between; align-items: flex-start; }
   .node-top b { overflow-wrap: anywhere; }
@@ -181,7 +182,9 @@
   .node-metric { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; min-height: 23px; }
   .node-metric strong { color: var(--ok); font-family: var(--mono); font-size: 15px; }
   .node-metric span { color: var(--muted); font-size: 11px; }
-  .node-footer { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; display: flex; flex-wrap: wrap; gap: 2px 10px; color: var(--muted); font-size: 11px; }
+  .node-footer { border-top: 1px solid var(--line); margin: 0 12px; padding: 6px 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: var(--muted); font-size: 11px; }
+  .node-counts { display: flex; flex-wrap: wrap; gap: 2px 10px; }
+  .map-add-relay { margin-left: auto; min-height: 36px; padding: 6px 10px; font-size: 12px; color: var(--accent); }
   .node-top .badge, .map-legend span { display: inline-flex; gap: 5px; align-items: center; }
   .node-top .badge::before, .map-legend span::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
   .node-footer b { color: var(--ink); font-weight: 600; }
@@ -272,7 +275,8 @@
   /* overlays */
   .overlay { position: fixed; inset: 0; background: rgba(15, 20, 30, .45); display: flex; align-items: flex-start; justify-content: center; padding: 8vh 16px 16px; z-index: 20; overflow-y: auto; }
   .modal { background: var(--panel); border-radius: 12px; width: 100%; max-width: 520px; padding: 18px 20px; box-shadow: 0 20px 50px rgba(0,0,0,.25); }
-  .modal h3 { margin: 0 0 14px; font-size: 16px; }
+  .modal h3 { margin: 0 0 14px; font-size: 16px; overflow-wrap: anywhere; }
+  .form-description { margin: -4px 0 14px; }
   .modal .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
   .modal .err { color: var(--bad); font-size: 13px; min-height: 1.3em; }
   .secret { font-family: var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; padding: 10px; overflow-wrap: anywhere; user-select: all; }
@@ -554,41 +558,58 @@
   }
 
   // ---- modals ---------------------------------------------------------------------------------------------
-  function overlay(html) {
+  function overlay(html, onClose) {
+    const opener = document.activeElement;
     const ov = document.createElement("div");
     ov.className = "overlay";
     ov.innerHTML = '<div class="modal" role="dialog" aria-modal="true">' + html + "</div>";
+    ov.firstElementChild.setAttribute("aria-label", $("h3", ov).textContent);
     document.body.appendChild(ov);
-    const close = () => ov.remove();
-    ov.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+    const close = () => {
+      ov.remove();
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+      onClose?.();
+    };
+    ov.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      const dismiss = $("[data-cancel], [data-no], [data-ok]", ov);
+      if (dismiss) dismiss.click();
+      else close();
+    });
     return { ov, close };
   }
 
   /* fields: [{name, label, type: text|password|number|select|textarea|checkbox, value, options:[[v,label]], hint, placeholder, required}]
      onSubmit(values) may throw; its return value resolves the promise. */
-  function form(title, fields, onSubmit, submitText = tr("Save")) {
+  function form(title, fields, onSubmit, submitText = tr("Save"), description = "") {
     return new Promise((resolve) => {
       const rows = fields.map((f, i) => {
         const id = "f" + i, req = f.required ? " required" : "";
+        const described = f.hint ? ' aria-describedby="' + id + '-hint"' : "";
+        const hint = f.hint ? '<div class="hint" id="' + id + '-hint">' + esc(f.hint) + "</div>" : "";
         let input;
         if (f.type === "select") {
-          input = '<select id="' + id + '" name="' + f.name + '">' + f.options.map(([v, l]) =>
+          input = '<select id="' + id + '" name="' + f.name + '"' + described + ">" + f.options.map(([v, l]) =>
             '<option value="' + esc(v) + '"' + (String(v) === String(f.value ?? "") ? " selected" : "") + ">" + esc(l) + "</option>").join("") + "</select>";
         } else if (f.type === "textarea") {
-          input = '<textarea id="' + id + '" name="' + f.name + '" placeholder="' + esc(f.placeholder || "") + '"' + req + ">" + esc(f.value ?? "") + "</textarea>";
+          input = '<textarea id="' + id + '" name="' + f.name + '" placeholder="' + esc(f.placeholder || "") + '"' + req + described + ">" + esc(f.value ?? "") + "</textarea>";
         } else if (f.type === "checkbox") {
-          return '<div class="form-row check"><label><input type="checkbox" id="' + id + '" name="' + f.name + '"' + (f.value ? " checked" : "") + "> " + esc(f.label) + "</label>" + (f.hint ? '<div class="hint">' + esc(f.hint) + "</div>" : "") + "</div>";
+          return '<div class="form-row check"><label><input type="checkbox" id="' + id + '" name="' + f.name + '"' + described + (f.value ? " checked" : "") + "> " + esc(f.label) + "</label>" + hint + "</div>";
         } else {
-          input = '<input id="' + id + '" name="' + f.name + '" type="' + (f.type || "text") + '" value="' + esc(f.value ?? "") + '" placeholder="' + esc(f.placeholder || "") + '"' + req + (f.type === "password" ? ' autocomplete="new-password"' : "") + ">";
+          input = '<input id="' + id + '" name="' + f.name + '" type="' + (f.type || "text") + '" value="' + esc(f.value ?? "") + '" placeholder="' + esc(f.placeholder || "") + '"' + req + described + (f.type === "password" ? ' autocomplete="new-password"' : "") + ">";
         }
-        return '<div class="form-row"><label for="' + id + '">' + esc(f.label) + "</label>" + input + (f.hint ? '<div class="hint">' + esc(f.hint) + "</div>" : "") + "</div>";
+        return '<div class="form-row"><label for="' + id + '">' + esc(f.label) + "</label>" + input + hint + "</div>";
       }).join("");
-      const { ov, close } = overlay('<h3>' + esc(title) + '</h3><form novalidate>' + rows + `<div class="err" role="alert"></div><div class="buttons"><button type="button" data-cancel>${trHTML("Cancel")}</button><button class="primary" type="submit">` + esc(submitText) + "</button></div></form>");
+      const intro = description ? '<p class="form-description small muted">' + esc(description) + "</p>" : "";
+      const { ov, close } = overlay('<h3>' + esc(title) + '</h3>' + intro + '<form novalidate>' + rows + `<div class="err" role="alert"></div><div class="buttons"><button type="button" data-cancel>${trHTML("Cancel")}</button><button class="primary" type="submit">` + esc(submitText) + "</button></div></form>");
       const formEl = $("form", ov);
       const error = $(".err", ov);
-      $("[data-cancel]", ov).onclick = () => { close(); resolve(undefined); };
+      const cancel = $("[data-cancel]", ov);
+      const submit = $("button[type=submit]", ov);
+      cancel.onclick = () => { close(); resolve(undefined); };
       formEl.onsubmit = async (e) => {
         e.preventDefault();
+        if (submit.disabled) return;
         error.textContent = "";
         if (!validateForm(formEl, (message) => { error.textContent = tr(message); })) return;
         const values = {};
@@ -596,10 +617,9 @@
           const el = $("#f" + i, ov);
           values[f.name] = f.type === "checkbox" ? el.checked : el.value.trim();
         });
-        const btn = $("button[type=submit]", ov);
-        btn.disabled = true;
+        submit.disabled = cancel.disabled = true;
         try { const r = await onSubmit(values); close(); resolve(r === undefined ? true : r); }
-        catch (err) { error.textContent = consoleMessage(err.message); btn.disabled = false; }
+        catch (err) { error.textContent = consoleMessage(err.message); submit.disabled = cancel.disabled = false; }
       };
       const first = $("input,select,textarea", ov); if (first) first.focus();
     });
@@ -615,9 +635,9 @@
   }
 
   // Show a credential exactly once (it cannot be retrieved later).
-  function reveal(title, label, secret, extraHtml = "") {
+  function reveal(title, label, secret, extraHtml = "", onClose) {
     const { ov, close } = overlay("<h3>" + esc(title) + '</h3><p class="small muted">' + trHTML("{label} (shown once. Save it now.)", { label }) + '</p><div class="secret" id="secret">' + esc(secret) + "</div>" + extraHtml +
-      `<div class="buttons"><button type="button" data-copy>${trHTML("Copy")}</button><button type="button" class="primary" data-ok>${trHTML("Done")}</button></div>`);
+      `<div class="buttons"><button type="button" data-copy>${trHTML("Copy")}</button><button type="button" class="primary" data-ok>${trHTML("Done")}</button></div>`, onClose);
     $("[data-copy]", ov).onclick = async () => {
       try { await navigator.clipboard.writeText(secret); toast(tr("Copied")); } catch (e) { toast(tr("Could not copy. Select the value and copy it manually."), true); }
     };
@@ -818,18 +838,24 @@
   function nodeCard(node, selected, ingress) {
     const { host, entry, entryState, health, p2p } = node;
     const best = entryState.best;
-    return `<button class="map-node ${health.tone}${ingress ? " map-ingress" : ""}" data-node="${esc(host.name)}" data-tone="${health.tone}"
-      type="button" aria-controls="host-inspector" aria-expanded="${host.name === selected}">
+    const expanded = host.name === selected;
+    return `<div class="map-exit ${health.tone}${ingress ? " map-ingress" : ""}${expanded ? " selected" : ""}" data-tone="${health.tone}">
+      <button class="map-node" data-node="${esc(host.name)}" type="button" aria-controls="host-inspector" aria-expanded="${expanded}">
       <span class="node-top"><b>${esc(host.name)}</b>${statusBadge(health)}</span>
       <span class="node-transport">${trHTML(p2p ? "P2P direct (XTCP)" : "Public entry")}</span>
       <span class="node-address">${p2p ? trHTML("frps coordinator") + " " : ""}<span class="mono">${esc(p2p
         ? endpoint(p2p.server_addr, p2p.server_port) : publicEntryLabel(host, entry?.port))}</span></span>
       <span class="node-metric">${best ? '<strong>' + esc(ms(best.latency_ms)) + '</strong><span>' + esc(best.source) + '</span>' :
         `<span>${trHTML(p2p ? "Direct latency is measured by the client." : entry ? "No current latency" : "No assigned entry port")}</span>`}</span>
-      <span class="node-footer"><span><b>${node.ips.length}</b> ${trHTML(node.ips.length === 1 ? "IP" : "IPs")}</span>
-        <span><b>${host.users}</b> ${trHTML(host.users === 1 ? "user" : "users")}</span>
-        <span><b>${node.devices}</b> ${trHTML(node.devices === 1 ? "device" : "devices")}</span></span>
-    </button>`;
+      </button>
+      <div class="node-footer">
+        <span class="node-counts"><span><b>${node.ips.length}</b> ${trHTML(node.ips.length === 1 ? "IP" : "IPs")}</span>
+          <span><b>${host.users}</b> ${trHTML(host.users === 1 ? "user" : "users")}</span>
+          <span><b>${node.devices}</b> ${trHTML(node.devices === 1 ? "device" : "devices")}</span></span>
+        <button class="map-add-relay" type="button" data-add-relay="${esc(host.name)}"
+          aria-label="${trHTML("Add relay to {host}", { host: host.name })}">${trHTML("Add relay")}</button>
+      </div>
+    </div>`;
   }
 
   function relayState(relay) {
@@ -865,10 +891,11 @@
       <span class="node-address">${relay.region ? esc(relay.region) + " · " : ""}<span class="mono">${esc(endpoint(relay.server_addr, relay.server_port))}</span></span>
       ${connected ? `<span class="relay-latency">${trHTML("Round-trip latency")} · ${relayReading(relay.latency)}</span>` : ""}
       </a>` : "";
-    const staged = prepared.map((relay) => `<div class="relay-node detached">
-      <span class="relay-role">${trHTML("Relay pending activation")}</span>
-      <span class="node-top"><b>${esc(relay.name)}</b>${statusBadge({ tone: "", label: tr(relayInstallStates[relay.state] || "Unknown") })}</span>
-      <span class="node-address">${relay.region ? esc(relay.region) + " · " : ""}<span class="mono">${esc(endpoint(relay.address, relay.port))}</span></span>
+    const stagedRole = relay ? trHTML("Standby relay") : trHTML("Relay pending activation");
+    const staged = prepared.map((node) => `<div class="relay-node detached">
+      <span class="relay-role">${stagedRole}</span>
+      <span class="node-top"><b>${esc(node.name)}</b>${statusBadge({ tone: "", label: tr(relayInstallStates[node.state] || "Unknown") })}</span>
+      <span class="node-address">${node.region ? esc(node.region) + " · " : ""}<span class="mono">${esc(endpoint(node.address, node.port))}</span></span>
       </div>`).join("");
     const exit = nodeCard(node, selected, !connected);
     return `<div class="map-branch">${connected ? active + link + exit : exit + active}${staged}</div>`;
@@ -967,7 +994,7 @@
     observer.observe(grid);
     stopObserving = () => observer.disconnect();
 
-    const gridItem = (field, name) => $$("[data-node], [data-relay-host]", grid).find((item) => item.dataset[field] === name);
+    const gridItem = (field, name) => $$("[data-node], [data-relay-host], [data-add-relay]", grid).find((item) => item.dataset[field] === name);
     const syncSelection = () => {
       const node = hosts.find(({ host }) => host.name === selected);
       const focused = panel.contains(document.activeElement) ? document.activeElement : null;
@@ -1015,8 +1042,8 @@
         grid.innerHTML = html;
         renderedNodes = html;
         if (focused) {
-          const item = focused.node ? gridItem("node", focused.node) : gridItem("relayHost", focused.relayHost);
-          (item || search).focus({ preventScroll: true });
+          const field = focused.node ? "node" : focused.relayHost ? "relayHost" : "addRelay";
+          (gridItem(field, focused[field]) || search).focus({ preventScroll: true });
         }
       }
       root.hidden = false;
@@ -1080,7 +1107,15 @@
     search.addEventListener("input", draw);
     filter.addEventListener("change", draw);
     refresh.addEventListener("click", load);
-    grid.addEventListener("click", (event) => {
+    grid.addEventListener("click", async (event) => {
+      const add = event.target.closest("[data-add-relay]");
+      if (add) {
+        const name = add.dataset.addRelay;
+        const node = hosts.find(({ host }) => host.name === name);
+        if (node && await installManagedRelay(name, node.relay)) await load();
+        if (current(token)) (gridItem("addRelay", name) || search).focus({ preventScroll: true });
+        return;
+      }
       const button = event.target.closest("[data-node]");
       if (button) select(button.dataset.node);
     });
@@ -1282,27 +1317,36 @@
     route();
   }
 
-  async function installManagedRelay(name) {
+  async function installManagedRelay(name, relay) {
     const url = "/admin/hosts/" + enc(name) + "/relay-installations";
+    const title = tr("Add relay to {host}", { host: name });
+    const description = relay?.line_id
+      ? tr("The new relay waits for activation after installation. Activating it switches the relay for this exit.")
+      : tr("The relay is assigned automatically after installation if this exit has no configured relay.");
     const fields = [
       { name: "name", label: tr("Relay name"), placeholder: "Hong Kong Relay 01", required: true },
       { name: "region", label: tr("Region (optional)"), placeholder: "HK" },
-      { name: "address", label: tr("Relay address"), placeholder: "hk-relay.example.com", required: true },
-      { name: "port", label: tr("Relay port"), type: "number", value: 7003, required: true },
+      { name: "address", label: tr("Relay address"), placeholder: "hk-relay.example.com", required: true,
+        hint: tr("Use the public IPv4 address or DNS name of the server that will run the relay Agent.") },
+      { name: "port", label: tr("Relay port"), type: "number", value: 7003, required: true,
+        hint: tr("Allow inbound TCP on this port on the relay server.") },
     ];
-    const setup = await form(tr("Install relay Agent"), fields, (v) => api("POST", url, {
+    const setup = await form(title, fields, (v) => api("POST", url, {
       name: v.name, region: v.region, address: v.address, port: Number(v.port),
-    }), tr("Generate install command"));
-    if (!setup) return;
-    const panel = reveal(tr("Install relay Agent"), tr("One-time installation code"), setup.install_code,
-      '<p class="small">' + trHTML("Run this command on the Linux relay server, then paste the installation code at the prompt. The code expires after 30 minutes.") + '</p>' +
-      '<div class="install-cmd"><pre class="snippet">' + esc(setup.install) + '</pre><button type="button" data-copy-install>' +
-      trHTML("Copy install command") + '</button></div>');
-    $("[data-copy-install]", panel).onclick = async () => {
-      try { await navigator.clipboard.writeText(setup.install); toast(tr("Copied")); }
-      catch { toast(tr("Could not copy. Select the value and copy it manually."), true); }
-    };
-    route();
+    }), tr("Generate install command"), description);
+    if (!setup) return false;
+    return new Promise((resolve) => {
+      const panel = reveal(title, tr("One-time installation code"), setup.install_code,
+        '<p class="small">' + trHTML("Run this command on the Linux relay server, then paste the installation code at the prompt. The code expires after 30 minutes.") + '</p>' +
+        '<div class="install-cmd"><pre class="snippet">' + esc(setup.install) + '</pre><button type="button" data-copy-install>' +
+        trHTML("Copy install command") + '</button></div>', () => resolve(true));
+      const copyCommand = $("[data-copy-install]", panel);
+      copyCommand.onclick = async () => {
+        try { await navigator.clipboard.writeText(setup.install); toast(tr("Copied")); }
+        catch { toast(tr("Could not copy. Select the value and copy it manually."), true); }
+      };
+      copyCommand.focus();
+    });
   }
 
   function managedRelayRows(installations, currentRelay) {
@@ -1324,7 +1368,9 @@
 
   function bindManagedRelays(name, relay) {
     const url = "/admin/hosts/" + enc(name) + "/relay-installations";
-    $("#relay-install").onclick = () => installManagedRelay(name);
+    $("#relay-install").onclick = async () => {
+      if (await installManagedRelay(name, relay)) route();
+    };
     $("#relay-refresh").onclick = () => route();
     $$("[data-relay-activate]").forEach((button) => button.onclick = async () => {
       if (relay.enabled && !(await confirmBox(tr("Replace the active relay"),
