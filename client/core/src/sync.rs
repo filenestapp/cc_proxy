@@ -47,6 +47,13 @@ pub fn route_preference(paths: &Paths, session: &Session) -> RoutePreference {
     stored_route(paths, session).map(|route| route.preference).unwrap_or_default()
 }
 
+pub fn route_selection(paths: &Paths, session: &Session) -> (RoutePreference, Option<u64>) {
+    stored_route(paths, session).map(|route| {
+        let id = (route.preference.uses_relay() && route.relay_id != 0).then_some(route.relay_id);
+        (route.preference, id)
+    }).unwrap_or_default()
+}
+
 pub fn pinned_relay_id(paths: &Paths, session: &Session) -> Option<u64> {
     stored_route(paths, session).filter(|route| route.preference.uses_relay() && route.relay_id != 0)
         .map(|route| route.relay_id)

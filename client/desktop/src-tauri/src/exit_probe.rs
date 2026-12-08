@@ -1,10 +1,9 @@
 use crate::{geography, latency::EXIT_SETUP_BUDGET, sidecar, visitor_route, App};
 use ccproxy_core::{runtime, session::{Paths, Session}, supervisor::Status, sync::{pinned_relay_id, route_preference}, visitor};
+pub(super) use ccproxy_core::probe::{fetch_text, public_ipv4};
 use serde::Serialize;
-use std::io::Read;
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -167,48 +166,6 @@ fn lookup(binary: &Path, config_path: &Path, fingerprint: &str) -> Option<(Ipv4A
     IP_CHECK_URLS
         .iter()
         .find_map(|url| public_ipv4(&fetch_text(binary, &outbound, "egress", url, EXIT_SETUP_BUDGET)?).map(|ip| (ip, None)))
-}
-
-pub(super) fn fetch_text(binary: &Path, probe: &serde_json::Value, outbound: &str, url: &str, timeout: Duration) -> Option<String> {
-    let mut command = Command::new(binary);
-    command
-        .args(["-c", "stdin", "tools", "fetch", "--outbound", outbound, url])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    let mut child = command.spawn().ok()?;
-    if serde_json::to_writer(child.stdin.take().expect("piped stdin"), probe).is_ok() {
-        let start = Instant::now();
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => {
-                    let mut body = String::new();
-                    child.stdout.take()?.take(2049).read_to_string(&mut body).ok()?;
-                    return (body.len() <= 2048).then_some(body);
-                }
-                Ok(Some(_)) => return None,
-                Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(50)),
-                _ => break,
-            }
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    None
-}
-
-pub(super) fn public_ipv4(reply: &str) -> Option<Ipv4Addr> {
-    let ip: Ipv4Addr = reply.trim().parse().ok()?;
-    let reserved = matches!(
-        ip.octets(),
-        [0 | 224..=255, ..] | [100, 64..=127, ..] | [192, 0, 0, ..] | [198, 18..=19, ..]
-    );
-    (!reserved && !ip.is_private() && !ip.is_loopback() && !ip.is_link_local() && !ip.is_documentation()).then_some(ip)
 }
 
 #[cfg(test)]

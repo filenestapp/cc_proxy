@@ -12,6 +12,10 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+ureq.workspace = true
+url = "2"
+tempfile = "3"
 ccproxy-core = { path = "../core" }
 clap = { version = "4", features = ["derive"] }
 rpassword = "7"

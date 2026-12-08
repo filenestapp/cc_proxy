@@ -142,21 +142,6 @@ fn total_selection_prefers_dedicated_exit_and_falls_back_on_failure() {
 }
 
 #[test]
-fn https_requires_complete_successful_headers_on_the_warmed_stream() {
-    use std::io::Cursor;
-    assert!(super::head_response(&mut Cursor::new(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n")).is_ok());
-    for input in [
-        b"HTTP/1.1 404 Not Found\r\n\r\n".as_slice(),
-        b"HTTP/1.1 200 OK\r\n",
-        b"HTTP/1.1 2000 Unexpected\r\n\r\n",
-    ] {
-        assert!(super::head_response(&mut Cursor::new(input)).is_err());
-    }
-    let long = format!("HTTP/1.1 200 OK\r\nField: {}\r\n\r\n", "x".repeat(16384));
-    assert!(super::head_response(&mut Cursor::new(long)).is_err());
-}
-
-#[test]
 fn old_controller_capabilities_are_rechecked_after_upgrade_or_sign_in() {
     use super::Capability;
     use std::time::Instant;
@@ -169,11 +154,4 @@ fn old_controller_capabilities_are_rechecked_after_upgrade_or_sign_in() {
     assert!(entry.needs_refresh("second"));
     entry.checked -= Duration::from_secs(601);
     assert!(entry.needs_refresh("first"));
-}
-
-#[test]
-fn a_service_response_keeps_the_http_status_and_requires_complete_headers() {
-    use std::io::Cursor;
-    assert_eq!(super::response_status(&mut Cursor::new(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")).unwrap(), 403);
-    assert!(super::response_status(&mut Cursor::new(b"HTTP/1.1 403 Forbidden\r\n")).is_err());
 }
