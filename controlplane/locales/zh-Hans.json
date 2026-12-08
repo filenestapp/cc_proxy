@@ -945,7 +945,9 @@
     "{count} records loaded": "已加载 {count} 条",
     "{count} scheduled for deletion": "{count} 个计划删除",
     "{count} waiting for setup": "{count} 个等待开通",
-    "{count} without a Stripe Price": "{count} 个未关联 Stripe Price"
+    "{count} without a Stripe Price": "{count} 个未关联 Stripe Price",
+    "Menu": "菜单",
+    "On sale": "在售"
   },
   "serverMessages": {
     "a route name must have at most 64 characters and no control characters": "线路名称最多 64 个字符，且不能包含控制字符。",
