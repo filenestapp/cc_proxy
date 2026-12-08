@@ -275,7 +275,6 @@
   .rlabel { display: flex; align-items: center; gap: 8px; height: 24px; padding-left: 56px; font-size: 12px; color: var(--muted); }
   .rlabel .nm { font-weight: 600; color: var(--ink); border-radius: 4px; padding: 0 3px; outline: none; cursor: text; }
   .rlabel .nm[contenteditable="true"] { background: var(--panel); box-shadow: 0 0 0 1.5px var(--accent); }
-  .rlabel .tot { font-family: var(--mono); }
   .rlabel .more { min-height: 0; height: 22px; padding: 0 5px; border: 0; background: none; color: var(--dim); opacity: 0; }
   .route:hover .rlabel .more, .rlabel .more:focus-visible, .rlabel .more[aria-expanded="true"] { opacity: 1; }
   .rlabel .more:hover { background: var(--raise); color: var(--ink); }
@@ -1326,8 +1325,6 @@
 
     function routeRow(line) {
       const sync = busy.has(line.key);
-      const total = line.readings.every((reading) => reading?.state === "ok" && reading.rtt_ms != null)
-        ? ms(line.readings.reduce((sum, reading) => sum + reading.rtt_ms, 0)) : "";
       const name = `<span class="nm" data-rename="${esc(line.key)}" title="${trHTML("Double-click to rename")}">${esc(line.name)}</span>`;
       if (!line.enabled) {
         return `<div class="route off" data-line="${esc(line.key)}"><div class="rlabel">${name}${statusBadge(line.health)}
@@ -1341,7 +1338,6 @@
       });
       return `<div class="route" data-line="${esc(line.key)}" data-tone="${sync ? "sync" : line.health.tone || "idle"}">
         <div class="rlabel">${name}<span>${trHTML(line.hops.length === 1 ? "{count} hop" : "{count} hops", {count: line.hops.length})}</span>
-          ${total ? `<span class="tot">${esc(total)}</span>` : ""}
           ${sync ? `<span class="badge sync">${trHTML("Syncing")}</span>` : line.health.tone === "ok" ? "" : statusBadge(line.health)}
           <button type="button" class="more" data-route-menu="${esc(line.key)}" data-host="${esc(line.host)}" aria-haspopup="true" aria-expanded="false"
             aria-label="${trHTML("Route actions for {route}", {route: line.name})}">${icon("more")}</button></div>
@@ -1354,7 +1350,7 @@
         const x = xtcps[node.host.name];
         if (!x?.sync) return { tone: "direct", label: "" };
         const mappings = x.mappings || [];
-        if (x.sync.state === "error" || mappings.some((m) => m.status === "error")) return { tone: "bad", label: tr("Error") };
+        if (x.sync.state === "failed" || mappings.some((m) => m.status === "failed")) return { tone: "bad", label: tr("Failed") };
         if (x.sync.state === "ready" && mappings.every((m) => m.status === "ready")) return { tone: "ok", label: tr("Ready") };
         return { tone: "warn", label: tr("Syncing") };
       }
@@ -1390,7 +1386,8 @@
           <div class="col-client"><div class="client" data-anchor="client">${icon("laptop")}<b>${trHTML("Clients")}</b>${trHTML(devices === 1 ? "{count} device" : "{count} devices", {count: devices})}</div></div>
           <div class="rows">${lines.map(routeRow).join("")}
             <div class="route" data-direct data-tone="${esc(directNow.tone)}"><div class="track"><div class="direct">${direct}</div></div></div>
-            <div class="newroute drop" data-drop="new" data-host="${esc(host.name)}">${icon("plus")} ${trHTML("Drop a relay here to start a new route")}</div></div>
+            <div class="newroute drop" data-drop="new" data-host="${esc(host.name)}" title="${trHTML("Drop a relay here to start a new route")}">
+              <button type="button" class="link" data-add-route="${esc(host.name)}">${icon("plus")} ${trHTML("Add relay route")}</button></div></div>
           <div class="col-exit"><button type="button" class="exit drop ${health.tone || "idle"}${selected?.kind === "host" && isSelected ? " selected" : ""}" data-drop="exit" data-host="${esc(host.name)}" data-anchor="exit"
             aria-label="${trHTML("Show details for {host}", {host: host.name})}">
             <span class="t">${trHTML("EXIT")}</span><b>${esc(host.name)}</b>
@@ -1577,50 +1574,40 @@
     async function change(keys, fn, message, undo) {
       keys.forEach((key) => busy.add(key));
       draw();
-      let done = false;
-      try { await fn(); done = true; }
+      let result, done = false;
+      try { result = await fn(); done = true; }
       catch (e) { if (e.message !== "Signed out") toast(e.message, true); }
       keys.forEach((key) => busy.delete(key));
       await load();
-      if (done && message) toast(message, false, undo);
+      if (done && message && current(token)) toast(message, false, undo?.(result));
       return done;
     }
 
-    function saveOrder(line, ids) {
-      return api("PUT", relayChainPath(line.host), {
-        relay_ids: ids, current_line_id: line.relay.line_id, current_revision: line.relay.revision, current_chain_id: line.chain?.id || 0,
-      });
-    }
-    // After a change the line may carry a new id (its final relay changed). Find it by any relay it now holds.
-    const lineHolding = (host, id) => linesOf(nodeOf(host)).find((line) => line.enabled && line.ids.includes(Number(id)));
-    // The name the page shows: a chained route's own name, otherwise the line's.
-    const routeName = (line) => (line?.chain ? line.chain.display_name : line?.relay?.display_name) || "";
-    // Changing the hops gives a route a new chain record, which starts without a name. Carry the name over.
-    async function saveKeepingName(line, ids) {
-      const name = routeName(line);
-      await saveOrder(line, ids);
-      if (!name || !ids.length) return;
-      await load();
-      const fresh = lineHolding(line.host, ids.at(-1));
-      if (!fresh || routeName(fresh) === name) return;
-      const id = fresh.chain?.id || fresh.relay.line_id;
-      await api("PUT", "/admin/hosts/" + enc(line.host) + "/relay-paths/" + enc(id) + (fresh.chain?.id ? "?route=chain" : ""), { name });
-    }
-    const restoreOrder = (host, anchor, ids, keys) => () => change(keys, async () => {
-      const line = lineHolding(host, anchor);
-      if (!line) throw new ApiError(tr("The route changed. Refresh and try again."));
-      await saveKeepingName(line, ids);
-    }, tr("Undone."));
+    const versionOf = (line) => ({
+      current_line_id: line.relay.line_id, current_revision: line.relay.revision, current_chain_id: line.chain?.id || 0,
+    });
+    const saveOrder = (host, version, ids) => api("PUT", relayChainPath(host), { ...version, relay_ids: ids });
+    const moveRelay = (source, id, target, position) => api("POST", relayChainPath(source.host) + "/move", {
+      relay_id: id, source: versionOf(source), destination: target && versionOf(target), position,
+    });
+    const restoreOrder = (line) => (result) => result?.applied && (() =>
+      change([line.key], () => saveOrder(line.host, result.applied, line.ids), tr("Undone.")));
+    const changeOrder = (line, ids, message) => change([line.key], () =>
+      saveOrder(line.host, versionOf(line), ids), message, restoreOrder(line));
 
-    function activate(host, id) {
+    function activate(host, id, disabledRoute) {
       const node = nodeOf(host);
       return api("POST", "/admin/hosts/" + enc(host) + "/relay-installations/" + enc(id) + "/activate",
-        { current_line_id: node?.relay?.line_id || 0, current_revision: node?.relay?.revision || 0 });
+        { current_line_id: node?.relay?.line_id || 0, current_revision: node?.relay?.revision || 0, disabled_route: disabledRoute });
     }
-    function disableLine(line) {
-      const version = new URLSearchParams({ current_line_id: line.relay.line_id, current_revision: line.relay.revision });
-      return api("DELETE", "/admin/hosts/" + enc(line.host) + "/relay?" + version);
+    function disableLine(host, version) {
+      return api("DELETE", "/admin/hosts/" + enc(host) + "/relay?" + new URLSearchParams(version));
     }
+    const undoActivation = (host) => (result) => result?.applied && (() =>
+      change([], () => disableLine(host, result.applied), tr("Undone.")));
+    const undoDisable = (line) => line.relay.installation_id ? () => () =>
+      change([line.key], () => activate(line.host, line.relay.installation_id,
+        { ...versionOf(line), current_revision: line.relay.revision + 1 }), tr("Undone.")) : null;
     async function confirmDisable(line) {
       return confirmBox(tr("Disable route {route}", {route: line.name}),
         trHTML("Connected relay clients need to choose a route again. The relay goes back to standby."), tr("Disable route"));
@@ -1646,44 +1633,28 @@
         const ids = placeInLine(target, id, Number(dst.pos));
         if (source && source.key === target.key) {
           if (ids.join() === target.ids.join()) return;
-          await change([target.key], () => saveKeepingName(target, ids), tr("{relay} moved to hop {position} of {route}. The exit Agent applies it on its next sync.",
-            {relay: name, position: ids.indexOf(id) + 1, route: target.name}), restoreOrder(src.host, ids.at(-1), target.ids, [target.key]));
+          await changeOrder(target, ids, tr("{relay} moved to hop {position} of {route}. The exit Agent applies it on its next sync.",
+            {relay: name, position: ids.indexOf(id) + 1, route: target.name}));
         } else if (source) {
-          // Leave the old route first, then join the new one.
-          await change([source.key, target.key], async () => {
-            await saveKeepingName(source, source.ids.filter((item) => item !== id));
-            await load();
-            const fresh = lineHolding(dst.host, target.ids.at(-1));
-            if (!fresh) throw new ApiError(tr("The route changed. Refresh and try again."));
-            await saveKeepingName(fresh, placeInLine(fresh, id, Number(dst.pos)));
-          }, tr("{relay} moved to {route}.", {relay: name, route: target.name}));
+          await change([source.key, target.key], () => moveRelay(source, id, target, Number(dst.pos)),
+            tr("{relay} moved to {route}.", {relay: name, route: target.name}));
         } else {
-          await change([target.key], () => saveKeepingName(target, ids), tr("{relay} added to {route} at hop {position}. The exit Agent applies it on its next sync.",
-            {relay: name, route: target.name, position: ids.indexOf(id) + 1}), restoreOrder(src.host, ids.at(-1), target.ids, [target.key]));
+          await changeOrder(target, ids, tr("{relay} added to {route} at hop {position}. The exit Agent applies it on its next sync.",
+            {relay: name, route: target.name, position: ids.indexOf(id) + 1}));
         }
       } else if (dst.drop === "exit" || dst.drop === "new") {
         if (source && source.hops.length === 1) return;
         const keys = source ? [source.key] : [];
-        const undo = source ? null : () => change([], async () => {
-          const line = lineHolding(src.host, id);
-          if (line) await disableLine(line);
-        }, tr("Undone."));
-        await change(keys, async () => {
-          if (source) {
-            await saveKeepingName(source, source.ids.filter((item) => item !== id));
-            await load();
-          }
-          await activate(src.host, id);
-        }, tr("New route with {relay}. Waiting for the exit Agent.", {relay: name}), undo);
+        await change(keys, () => source ? moveRelay(source, id) : activate(src.host, id),
+          tr("New route with {relay}. Waiting for the exit Agent.", {relay: name}), source ? null : undoActivation(src.host));
       } else if (dst.drop === "tray" && source) {
         if (source.hops.length === 1) {
           if (!(await confirmDisable(source))) return;
-          await change([source.key], () => disableLine(source), tr("Route {route} disabled.", {route: source.name}),
-            () => change([source.key], () => activate(src.host, id), tr("Undone.")));
+          await change([source.key], () => disableLine(source.host, versionOf(source)),
+            tr("Route {route} disabled.", {route: source.name}), undoDisable(source));
         } else {
           const ids = source.ids.filter((item) => item !== id);
-          await change([source.key], () => saveKeepingName(source, ids), tr("{relay} left {route} and is on standby.", {relay: name, route: source.name}),
-            restoreOrder(src.host, ids.at(-1), source.ids, [source.key]));
+          await changeOrder(source, ids, tr("{relay} left {route} and is on standby.", {relay: name, route: source.name}));
         }
       }
     }
@@ -1767,8 +1738,8 @@
         if (action === "rename") startRename($(`[data-rename="${CSS.escape(line.key)}"]`, bands));
         if (action === "manage") location.hash = `#/hosts/${enc(line.host)}?section=relay&line_id=${enc(line.relay.line_id)}`;
         if (action === "disable" && await confirmDisable(line)) {
-          await change([line.key], () => disableLine(line), tr("Route {route} disabled.", {route: line.name}),
-            line.relay.installation_id ? () => change([line.key], () => activate(line.host, line.relay.installation_id), tr("Undone.")) : null);
+          await change([line.key], () => disableLine(line.host, versionOf(line)),
+            tr("Route {route} disabled.", {route: line.name}), undoDisable(line));
         }
       };
     }
@@ -1861,6 +1832,12 @@
       if (insert) { openInsert(insert); return; }
       const menu = target.closest("[data-route-menu]");
       if (menu) { if (menu.getAttribute("aria-expanded") === "true") closePop(); else openRouteMenu(menu); return; }
+      const addRoute = target.closest("[data-add-route]");
+      if (addRoute) {
+        const node = nodeOf(addRoute.dataset.addRoute);
+        if (node && await addParallelRelay(node)) await load();
+        return;
+      }
       const install = target.closest("[data-install-relay]");
       if (install) {
         const node = nodeOf(install.dataset.installRelay);
@@ -3150,6 +3127,8 @@
   }
   function tagEditor(root, values, onChange, { collapse = 0, label = "" } = {}) {
     let tags = [...values], expanded = false;
+    const domains = (text) => text.split(/[\s,，]+/).map(hostOf).filter(Boolean);
+    const currentValues = () => [...new Set([...tags, ...domains($(".tag-input", root)?.value || "")])];
     const render = () => {
       const hidden = collapse && !expanded && tags.length > collapse ? tags.length - collapse : 0;
       const shown = hidden ? tags.slice(0, collapse) : tags;
@@ -3160,7 +3139,7 @@
         `<input type="text" class="tag-input mono" aria-label="${esc(label)}" placeholder="${tags.length ? "" : trHTML("Type a domain and press Enter")}">`;
     };
     const add = (text) => {
-      const fresh = text.split(/[\s,，]+/).map(hostOf).filter(Boolean).filter((tag) => !tags.includes(tag));
+      const fresh = domains(text).filter((tag) => !tags.includes(tag));
       if (!fresh.length) return false;
       tags.push(...new Set(fresh));
       if (collapse && tags.length > collapse) expanded = true;
@@ -3200,8 +3179,8 @@
     root.classList.add("tags");
     render();
     return {
-      values: () => [...tags, ...(($(".tag-input", root)?.value.trim()) ? [hostOf($(".tag-input", root).value)] : [])],
-      invalid: () => tags.filter((tag) => !HOSTNAME.test(tag)),
+      values: currentValues,
+      invalid: () => currentValues().filter((tag) => !HOSTNAME.test(tag)),
       reset(next) { tags = [...next]; expanded = false; render(); },
     };
   }
@@ -3348,7 +3327,7 @@
     }
     reset();
 
-    const view = $("#view");
+    const view = $(".settings");
     view.addEventListener("input", markDirty);
     view.addEventListener("change", markDirty);
     view.addEventListener("click", (event) => {
@@ -3370,7 +3349,9 @@
     $("#discard").onclick = () => { reset(); toast(tr("Changes discarded.")); };
 
     // Validate everything first, then send each changed section; a failing section stays marked.
-    $("#save-all").onclick = async () => {
+    const save = $("#save-all");
+    save.onclick = async () => {
+      if (save.disabled) return;
       const list = dirty();
       $$(".routing-group-error").forEach((el) => { el.textContent = ""; });
       const invalid = Object.entries(editors).flatMap(([, editor]) => editor.invalid());
@@ -3379,43 +3360,55 @@
         $(".tag.bad")?.scrollIntoView({ block: "center" });
         return;
       }
+      const submissions = [];
       for (const id of list) {
         const section = $("#sec-" + id);
-        if (!validateForm({ elements: $$("input, textarea, select", section) }, (message) => toast(tr(message), true))) return;
-        try { BUILD[id](); } catch (err) { toast(err.message, true); return; }
+        const fields = $$("input, textarea, select", section);
+        if (!validateForm({ elements: fields }, (message) => toast(tr(message), true))) return;
+        try {
+          submissions.push({ id, body: BUILD[id](), controls: fields.filter((el) => el.id)
+            .map((el) => ({ id: el.id, value: el.value, checked: el.checked })) });
+        } catch (err) { toast(err.message, true); return; }
       }
-      const button = $("#save-all");
-      button.disabled = true;
+      save.disabled = true;
+      view.inert = true;
       const failed = [];
-      for (const id of list) {
-        try { await api("PUT", "/admin/settings", BUILD[id]()); }
-        catch (err) {
-          if (err.message === "Signed out") return;
-          failed.push(id);
-          const group = id === "routing" && /^(?:invalid )?routing group (claude|openai|gemini)\b/.exec(err.message);
-          if (group) {
-            $("#route-" + group[1] + "-error").textContent = consoleMessage(err.message);
-            const body = $("#group-" + group[1] + "-body");
-            if (body.hidden) $(`[data-toggle-group="${group[1]}"]`).click();
-          } else toast(err.message, true);
+      try {
+        for (const item of submissions) {
+          try { await api("PUT", "/admin/settings", item.body); }
+          catch (err) {
+            if (err.message === "Signed out") return;
+            failed.push({ ...item, message: err.message });
+          }
         }
+        if (!current(token)) return;
+        const latest = await act(() => api("GET", "/admin/settings"));
+        if (!current(token)) return;
+        if (latest) {
+          s = latest;
+          fill();
+          saved = Object.fromEntries(SETTINGS_SECTIONS.map(([id]) => [id, snapshot(id)]));
+        }
+        for (const { id, body, controls, message } of failed) {
+          if (latest && id === "routing") restoreRouting(body);
+          else if (latest) controls.forEach((item) => {
+            const field = $("#" + CSS.escape(item.id), view);
+            field.value = item.value;
+            if (item.checked !== undefined) field.checked = item.checked;
+          });
+          const group = id === "routing" && /^(?:invalid )?routing group (claude|openai|gemini)\b/.exec(message);
+          if (group) {
+            $("#route-" + group[1] + "-error").textContent = consoleMessage(message);
+            const groupBody = $("#group-" + group[1] + "-body");
+            if (groupBody.hidden) $(`[data-toggle-group="${group[1]}"]`).click();
+          } else toast(message, true);
+        }
+        markDirty();
+        if (latest && !failed.length) toast(tr("Settings saved. Clients apply routing changes within 30 seconds."));
+      } finally {
+        view.inert = false;
+        save.disabled = false;
       }
-      if (!current(token)) return;
-      button.disabled = false;
-      const latest = await act(() => api("GET", "/admin/settings"));
-      if (!latest || !current(token)) return;
-      // Refresh from the server, then put back the edits of sections that failed so they stay unsaved.
-      const keep = Object.fromEntries(failed.map((id) => [id, id === "routing" ? BUILD.routing()
-        : $$("input, textarea", $("#sec-" + id)).map((el) => [el.id, el.value])]));
-      s = latest;
-      fill();
-      saved = Object.fromEntries(SETTINGS_SECTIONS.map(([id]) => [id, snapshot(id)]));
-      for (const [id, value] of Object.entries(keep)) {
-        if (id === "routing") restoreRouting(value);
-        else value.forEach(([el, text]) => { if (el) $("#" + CSS.escape(el)).value = text; });
-      }
-      markDirty();
-      if (!failed.length) toast(tr("Settings saved. Clients apply routing changes within 30 seconds."));
     };
     function restoreRouting(body) {
       const cp = body.client_policy;

@@ -234,6 +234,7 @@ func (a *api) deviceChainLatency(req *apiRequest) (response, error) {
 func (a *api) relayChainRoutes() {
 	a.bind("GET /admin/hosts/{name}/relay-chain", "admin", "", a.relayChainGet)
 	a.bind("PUT /admin/hosts/{name}/relay-chain", "admin", "relay_chain_update", a.relayChainPut)
+	a.bind("POST /admin/hosts/{name}/relay-chain/move", "admin", "relay_chain_move", a.moveRelayBetweenRoutes)
 	a.bind("DELETE /admin/hosts/{name}/relay-chain/{chain}", "admin", "relay_chain_remove", a.relayChainDelete)
 	a.bind("POST /relay-installations/{id}/chain-latency", "", "", a.recordChainLatency)
 }
@@ -271,14 +272,33 @@ func (a *api) relayChainView(ctx context.Context, host string, lineID int64) (re
 	return ok(out, err)
 }
 
+type relayChainVersion struct {
+	LineID   int64 `json:"current_line_id"`
+	Revision int64 `json:"current_revision"`
+	ChainID  int64 `json:"current_chain_id"`
+}
+
+func relayChainForUpdate(ctx context.Context, tx pgx.Tx, host string, expected relayChainVersion) (relaySettings, relayChain, error) {
+	tail, _, err := findDeviceRelay(ctx, tx, host, false, expected.LineID)
+	if err != nil {
+		return tail, relayChain{}, err
+	}
+	current, err := getRelayChain(ctx, tx, tail.LineID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return tail, current, err
+	}
+	if (relayChainVersion{tail.LineID, tail.Revision, current.ID}) != expected {
+		return tail, current, failure(409, "the relay configuration changed; refresh and try again")
+	}
+	return tail, current, nil
+}
+
 func (a *api) relayChainPut(req *apiRequest) (response, error) {
 	var body struct {
-		RelayIDs        []int64 `json:"relay_ids"`
-		FirstID         int64   `json:"first_id"`
-		SecondID        int64   `json:"second_id"`
-		CurrentLineID   int64   `json:"current_line_id"`
-		CurrentRevision int64   `json:"current_revision"`
-		CurrentChainID  int64   `json:"current_chain_id"`
+		relayChainVersion
+		RelayIDs []int64 `json:"relay_ids"`
+		FirstID  int64   `json:"first_id"`
+		SecondID int64   `json:"second_id"`
 	}
 	if err := req.decode(&body, "current_line_id", "current_revision", "current_chain_id"); err != nil {
 		return response{}, err
@@ -293,98 +313,177 @@ func (a *api) relayChainPut(req *apiRequest) (response, error) {
 	}
 
 	ctx, now, host := req.Context(), a.store.now(), req.PathValue("name")
-	var updatedLine int64
+	var applied relayChainVersion
 	err := a.store.write(ctx, func(tx pgx.Tx) error {
-		tail, found, err := findDeviceRelay(ctx, tx, host, false, body.CurrentLineID)
-		if err != nil {
-			return err
-		}
-		if !found && body.CurrentLineID != 0 {
-			return failure(409, "the relay configuration changed; refresh and try again")
-		}
-		current, err := getRelayChain(ctx, tx, tail.LineID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		if tail.LineID != body.CurrentLineID || tail.Revision != body.CurrentRevision || current.ID != body.CurrentChainID {
-			return failure(409, "the relay configuration changed; refresh and try again")
-		}
-
-		seen := make(map[int64]bool, len(ids))
-		endpoints := make(map[string]bool, len(ids))
-		var terminal relayInstallation
-		for position, id := range ids {
-			if id < 1 || seen[id] {
-				return failure(400, "select distinct relays in forwarding order")
-			}
-			seen[id] = true
-			node, err := findRelayInstallation(ctx, tx, id)
-			if errors.Is(err, pgx.ErrNoRows) || err == nil && node.Host != host {
-				return failure(404, "relay installation not found on this exit")
-			}
-			if err != nil {
-				return err
-			}
-			if !node.online(now) || node.CAPEM == "" {
-				return failure(409, "every relay in the route must be online")
-			}
-			if position < len(ids)-1 && (!node.ChainCapable || !pilotRequest && !node.ChainProbe) {
-				return failure(409, "a relay before the final hop requires an Agent that supports forwarding and link probes")
-			}
-			if err := conflictingRelayForward(ctx, tx, node.ID, current.ID); err != nil {
-				return err
-			}
-			if node.LineID != nil && *node.LineID != tail.LineID {
-				existing, _, err := getRelayLine(ctx, tx, host, *node.LineID)
-				if err != nil {
-					return err
-				}
-				if position == len(ids)-1 || existing.Enabled {
-					return failure(409, "the relay already serves a separate route on this port")
-				}
-			}
-			endpoint := node.Address + ":" + strconv.Itoa(node.Port)
-			if endpoints[endpoint] {
-				return failure(400, "the relay endpoints must be different")
-			}
-			endpoints[endpoint] = true
-			terminal = node
-		}
-		if tail.Enabled && slices.Equal(current.ids(), ids) {
-			updatedLine = tail.LineID
-			return nil
-		}
-
-		if terminal.LineID == nil || *terminal.LineID != tail.LineID {
-			if tail.LineID != 0 {
-				if _, err := tx.Exec(ctx, "DELETE FROM host_relay WHERE line_id=$1 AND host=$2", tail.LineID, host); err != nil {
-					return err
-				}
-			}
-		}
-		if err := enableRelayInstallation(ctx, tx, &terminal, now); err != nil {
-			return err
-		}
-		updatedLine = *terminal.LineID
-		if _, err := tx.Exec(ctx, "DELETE FROM relay_chains WHERE line_id=$1", updatedLine); err != nil || len(ids) == 1 {
-			return err
-		}
-		var chainID int64
-		if err := tx.QueryRow(ctx, "INSERT INTO relay_chains(line_id,first_id,route_name) VALUES($1,$2,$3) RETURNING id", updatedLine, ids[0], current.RouteName).Scan(&chainID); err != nil {
-			return err
-		}
-		for position, id := range ids[:len(ids)-1] {
-			if _, err := tx.Exec(ctx, "INSERT INTO relay_chain_hops(chain_id,position,installation_id) VALUES($1,$2,$3)", chainID, position, id); err != nil {
-				return err
-			}
-		}
-		_, err = tx.Exec(ctx, "UPDATE relay_installations SET auto_attach=false WHERE id=ANY($1)", ids)
+		var err error
+		applied, err = applyRelayOrder(ctx, tx, host, now, body.relayChainVersion, ids, pilotRequest)
 		return err
 	})
 	if err != nil {
 		return response{}, err
 	}
-	return a.relayChainView(ctx, host, updatedLine)
+	out, err := a.relayChainView(ctx, host, applied.LineID)
+	if err == nil {
+		// Undo must use the exact revision written by this request, even if another editor has loaded or changed the route.
+		out.body.(object)["applied"] = applied
+	}
+	return out, err
+}
+
+func applyRelayOrder(ctx context.Context, tx pgx.Tx, host string, now float64, expected relayChainVersion, ids []int64, pilotRequest bool) (relayChainVersion, error) {
+	tail, current, err := relayChainForUpdate(ctx, tx, host, expected)
+	if err != nil {
+		return relayChainVersion{}, err
+	}
+	seen := make(map[int64]bool, len(ids))
+	endpoints := make(map[string]bool, len(ids))
+	var terminal relayInstallation
+	for position, id := range ids {
+		if id < 1 || seen[id] {
+			return relayChainVersion{}, failure(400, "select distinct relays in forwarding order")
+		}
+		seen[id] = true
+		node, err := findRelayInstallation(ctx, tx, id)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && node.Host != host {
+			return relayChainVersion{}, failure(404, "relay installation not found on this exit")
+		}
+		if err != nil {
+			return relayChainVersion{}, err
+		}
+		if !node.online(now) || node.CAPEM == "" {
+			return relayChainVersion{}, failure(409, "every relay in the route must be online")
+		}
+		if position < len(ids)-1 && (!node.ChainCapable || !pilotRequest && !node.ChainProbe) {
+			return relayChainVersion{}, failure(409, "a relay before the final hop requires an Agent that supports forwarding and link probes")
+		}
+		if err := conflictingRelayForward(ctx, tx, node.ID, current.ID); err != nil {
+			return relayChainVersion{}, err
+		}
+		if node.LineID != nil && *node.LineID != tail.LineID {
+			existing, _, err := getRelayLine(ctx, tx, host, *node.LineID)
+			if err != nil {
+				return relayChainVersion{}, err
+			}
+			if position == len(ids)-1 || existing.Enabled {
+				return relayChainVersion{}, failure(409, "the relay already serves a separate route on this port")
+			}
+		}
+		endpoint := node.Address + ":" + strconv.Itoa(node.Port)
+		if endpoints[endpoint] {
+			return relayChainVersion{}, failure(400, "the relay endpoints must be different")
+		}
+		endpoints[endpoint] = true
+		terminal = node
+	}
+	if tail.Enabled && slices.Equal(current.ids(), ids) {
+		return expected, nil
+	}
+
+	name := tail.RouteName
+	if current.ID != 0 {
+		name = current.RouteName
+	}
+	if (terminal.LineID == nil || *terminal.LineID != tail.LineID) && tail.LineID != 0 {
+		if _, err := tx.Exec(ctx, "DELETE FROM host_relay WHERE line_id=$1 AND host=$2", tail.LineID, host); err != nil {
+			return relayChainVersion{}, err
+		}
+	}
+	if err := enableRelayInstallation(ctx, tx, &terminal, now); err != nil {
+		return relayChainVersion{}, err
+	}
+	applied := relayChainVersion{LineID: *terminal.LineID}
+	if _, err := tx.Exec(ctx, "DELETE FROM relay_chains WHERE line_id=$1", applied.LineID); err != nil {
+		return applied, err
+	}
+	if len(ids) == 1 {
+		if name != "" {
+			if _, err := tx.Exec(ctx, "UPDATE host_relay SET route_name=$2 WHERE line_id=$1", applied.LineID, name); err != nil {
+				return applied, err
+			}
+		}
+	} else {
+		if err := tx.QueryRow(ctx, "INSERT INTO relay_chains(line_id,first_id,route_name) VALUES($1,$2,$3) RETURNING id", applied.LineID, ids[0], name).Scan(&applied.ChainID); err != nil {
+			return applied, err
+		}
+		for position, id := range ids[:len(ids)-1] {
+			if _, err := tx.Exec(ctx, "INSERT INTO relay_chain_hops(chain_id,position,installation_id) VALUES($1,$2,$3)", applied.ChainID, position, id); err != nil {
+				return applied, err
+			}
+		}
+		if _, err := tx.Exec(ctx, "UPDATE relay_installations SET auto_attach=false WHERE id=ANY($1)", ids); err != nil {
+			return applied, err
+		}
+	}
+	err = tx.QueryRow(ctx, "SELECT revision FROM host_relay WHERE line_id=$1", applied.LineID).Scan(&applied.Revision)
+	return applied, err
+}
+
+func (a *api) moveRelayBetweenRoutes(req *apiRequest) (response, error) {
+	var body struct {
+		RelayID     int64              `json:"relay_id"`
+		Source      relayChainVersion  `json:"source"`
+		Destination *relayChainVersion `json:"destination"`
+		Position    *int               `json:"position"`
+	}
+	if err := req.decode(&body, "relay_id", "source"); err != nil {
+		return response{}, err
+	}
+	if body.RelayID < 1 || body.Source.LineID < 1 || body.Source.ChainID < 1 {
+		return response{}, failure(400, "select a relay in a multi-hop route")
+	}
+	if body.Destination != nil && (body.Destination.LineID < 1 || body.Destination.LineID == body.Source.LineID || body.Position == nil) {
+		return response{}, failure(400, "select a position on a separate route")
+	}
+	ctx, now, host := req.Context(), a.store.now(), req.PathValue("name")
+	err := a.store.write(ctx, func(tx pgx.Tx) error {
+		source, chain, err := relayChainForUpdate(ctx, tx, host, body.Source)
+		if err != nil {
+			return err
+		}
+		ids := chain.ids()
+		index := slices.Index(ids, body.RelayID)
+		if !source.Enabled || len(ids) < 2 || index < 0 {
+			return failure(409, "the relay configuration changed; refresh and try again")
+		}
+		if _, err := applyRelayOrder(ctx, tx, host, now, body.Source, slices.Delete(ids, index, index+1), false); err != nil {
+			return err
+		}
+		if body.Destination == nil {
+			node, err := findRelayInstallation(ctx, tx, body.RelayID)
+			if err != nil {
+				return err
+			}
+			if !node.online(now) || node.CAPEM == "" {
+				return failure(409, "the relay installation must be online before activation")
+			}
+			if err := requireRelayNotForwarding(ctx, tx, node.ID); err != nil {
+				return err
+			}
+			return enableRelayInstallation(ctx, tx, &node, now)
+		}
+
+		target, targetChain, err := relayChainForUpdate(ctx, tx, host, *body.Destination)
+		if err != nil {
+			return err
+		}
+		if !target.Enabled {
+			return failure(409, "the relay configuration changed; refresh and try again")
+		}
+		order := targetChain.ids()
+		if len(order) == 0 {
+			var id int64
+			if err := tx.QueryRow(ctx, "SELECT id FROM relay_installations WHERE line_id=$1", target.LineID).Scan(&id); err != nil {
+				return missing(err, "managed relay for destination route")
+			}
+			order = []int64{id}
+		}
+		if *body.Position < 0 || *body.Position > len(order) {
+			return failure(400, "invalid relay position")
+		}
+		_, err = applyRelayOrder(ctx, tx, host, now, *body.Destination, slices.Insert(order, *body.Position, body.RelayID), false)
+		return err
+	})
+	return noContent, err
 }
 
 func (a *api) relayChainDelete(req *apiRequest) (response, error) {

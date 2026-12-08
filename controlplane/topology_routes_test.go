@@ -126,7 +126,7 @@ func TestTopologySeparatesPublicEntriesAndRelayRoutes(t *testing.T) {
 	if r := read().Routes["private-exit"].Relay; r.State != "pending" || r.Latency != nil {
 		t.Fatalf("unconfirmed relay: %+v", r)
 	}
-	require(t, s.disableRelay(ctx, line.Host, 0, 0))
+	require(t, s.disableRelay(ctx, line.Host, 0, 0, nil))
 	if r := read().Routes["private-exit"].Relay; r.Enabled || r.Latency != nil {
 		t.Fatalf("disabled relay: %+v", r)
 	}

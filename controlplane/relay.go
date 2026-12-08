@@ -252,8 +252,14 @@ func (s *store) putRelayLine(ctx context.Context, hostName string, id int64, req
 	})
 }
 
-func (s *store) disableRelay(ctx context.Context, hostName string, lineID, revision int64) error {
+func (s *store) disableRelay(ctx context.Context, hostName string, lineID, revision int64, chainID *int64) error {
 	return s.mutate(ctx, func(tx pgx.Tx) error {
+		if chainID != nil {
+			_, _, err := relayChainForUpdate(ctx, tx, hostName, relayChainVersion{lineID, revision, *chainID})
+			if err != nil {
+				return err
+			}
+		}
 		tag, err := tx.Exec(ctx, `UPDATE host_relay SET enabled=false, revision=revision+1, updated_at=$2
 			WHERE host=$1 AND (($3::bigint=0 AND line_id=(SELECT min(line_id) FROM host_relay WHERE host=$1))
 				OR (line_id=$3 AND revision=$4))`,
@@ -378,6 +384,7 @@ func (a *api) relayPut(req *apiRequest) (response, error) {
 }
 func (a *api) relayDelete(req *apiRequest) (response, error) {
 	var lineID, revision int64
+	var chainID *int64
 	query := req.URL.Query()
 	if query.Has("current_line_id") || query.Has("current_revision") {
 		var lineErr, revisionErr error
@@ -387,9 +394,16 @@ func (a *api) relayDelete(req *apiRequest) (response, error) {
 			return response{}, failure(400, "current relay line and revision must be positive")
 		}
 	}
+	if query.Has("current_chain_id") {
+		value, err := strconv.ParseInt(query.Get("current_chain_id"), 10, 64)
+		if err != nil || value < 0 || lineID == 0 {
+			return response{}, failure(400, "invalid relay chain revision")
+		}
+		chainID = &value
+	}
 	name := req.PathValue("name")
 	return ok(object{"host": name, "transport": "relay", "enabled": false},
-		a.store.disableRelay(req.Context(), name, lineID, revision))
+		a.store.disableRelay(req.Context(), name, lineID, revision, chainID))
 }
 
 type relayDesired struct {
