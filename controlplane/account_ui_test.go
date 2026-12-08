@@ -249,3 +249,20 @@ func TestAccountPageHostRouting(t *testing.T) {
 		t.Fatalf("console on %s = %d, want 404", customerHost, rec.Code)
 	}
 }
+
+func TestAccountFontFollowsCustomerHostRouting(t *testing.T) {
+	h := newAPIWithMail(nil, testAdminToken, "", nil, nil)
+	for _, host := range []string{customerHost, controlPlaneHost, legacyControlPlaneHost} {
+		req := httptest.NewRequest(http.MethodGet, "/account/assets/instrument-sans-latin.woff2", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if host == customerHost {
+			if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "font/woff2" || !strings.HasPrefix(rec.Body.String(), "wOF2") {
+				t.Fatalf("font on %s: status %d, type %q, bytes %d", host, rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
+			}
+		} else if rec.Code != http.StatusNotFound {
+			t.Fatalf("font on %s: status %d, want 404", host, rec.Code)
+		}
+	}
+}

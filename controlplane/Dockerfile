@@ -5,6 +5,7 @@ RUN go mod download
 COPY *.go schema.sql console.html account.html account_email.html desktop_downloads.js sqlite_export.py routing-presets.json ./
 COPY install ./install
 COPY locales ./locales
+COPY account_assets ./account_assets
 RUN CGO_ENABLED=0 go build -trimpath -o /out/cc-controlplane .
 
 FROM alpine:3.22
