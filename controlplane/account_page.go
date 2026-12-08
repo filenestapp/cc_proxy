@@ -15,14 +15,18 @@ var desktopDownloadsScript []byte
 //go:embed account_assets/account.css
 var accountStylesheet []byte
 
+//go:embed account_assets/web-lockup.svg
+var accountLockup []byte
+
 //go:embed account_assets/instrument-sans-latin.woff2
 var accountFont []byte
 
-// Keep account styles and the shared desktop chooser in the account document.
+// Keep account styles, branding, and the shared desktop chooser in the document.
 var accountPage = buildAccountPage()
 
 func buildAccountPage() []byte {
 	page := bytes.Replace(accountTemplate, []byte("/* embedded-account-style */"), accountStylesheet, 1)
+	page = bytes.Replace(page, []byte("<!-- embedded-account-lockup -->"), accountLockup, 1)
 	return bytes.Replace(page, []byte("/* embedded-desktop-downloads */"), desktopDownloadsScript, 1)
 }
 

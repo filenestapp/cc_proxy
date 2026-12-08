@@ -86,8 +86,8 @@ main:focus { outline: none; }
 
 .top { border-bottom: 1px solid var(--line); }
 .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 68px; }
-.brand { flex: none; }
-.brand svg { width: 110px; height: auto; }
+.brand { display: inline-flex; align-items: center; flex: none; min-height: 44px; }
+.brand svg { width: 97px; height: auto; }
 .nav .actions { display: flex; align-items: center; gap: 16px; min-width: 0; }
 
 .linkbtn {
@@ -265,6 +265,7 @@ footer a:hover { color: var(--accent); }
 
 @media (max-width: 760px) {
   .nav { min-height: 60px; }
+  .brand svg { width: 85px; }
   .auth, .dash-layout { grid-template-columns: minmax(0, 1fr); }
   .auth .page-heading { padding-top: 0; }
   .account-nav { position: static; }
@@ -283,6 +284,5 @@ footer a:hover { color: var(--accent); }
 }
 
 @media (max-width: 400px) {
-  .brand svg { width: 90px; }
   .nav .actions { gap: 9px; }
 }
