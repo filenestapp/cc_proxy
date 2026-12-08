@@ -395,6 +395,7 @@ export function createEnvironmentPage({ invoke, translate, onNavigate }) {
   let checking = false;
   let report;
   let error;
+  let returnFocus = open;
 
   function render() {
     retry.disabled = checking;
@@ -445,17 +446,20 @@ export function createEnvironmentPage({ invoke, translate, onNavigate }) {
     page.hidden = true;
     onNavigate();
     page.closest("main").scrollTop = 0;
-    open.focus({ preventScroll: true });
+    returnFocus.focus({ preventScroll: true });
   }
 
-  open.addEventListener("click", () => {
+  function show(event) {
+    returnFocus = event.currentTarget;
     active = true;
     page.hidden = false;
     onNavigate();
     page.closest("main").scrollTop = 0;
     $("environment-title").focus({ preventScroll: true });
     if (!checking && !report && !error) void check();
-  });
+  }
+  open.addEventListener("click", show);
+  $("route-network").addEventListener("click", show);
   retry.addEventListener("click", check);
   for (const section of sections) {
     section.addEventListener("click", () => {

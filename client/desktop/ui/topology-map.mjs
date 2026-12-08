@@ -92,9 +92,12 @@ export function drawRouteMap(stops, readings, translate, language) {
     document.addEventListener("visibilitychange", updateMotion);
     updateMotion();
   }
-  const key = JSON.stringify([stops, readings, language]);
+  // Draw at the frame's own aspect ratio, so the map fills the card instead of letterboxing.
+  const box = frame.getBoundingClientRect();
+  const height = box.width > 0 && box.height > 0 ? Math.round(360 * Math.min(Math.max(box.height / box.width, .3), 1.2)) : 164;
+  const key = JSON.stringify([stops, readings, language, height]);
   if (svg.dataset.signature === key) return Boolean(svg.querySelector(".map-time"));
-  const layout = mapLayout(stops);
+  const layout = mapLayout(stops, { width: 360, height });
   frame.hidden = !layout;
   svg.replaceChildren();
   if (!layout) { svg.dataset.signature = key; return false; }
@@ -102,17 +105,9 @@ export function drawRouteMap(stops, readings, translate, language) {
   const visible = svg.getBoundingClientRect().width > 0;
   svg.dataset.signature = visible ? key : "";
   svg.setAttribute("viewBox", `0 0 ${layout.width} ${layout.height}`);
-  const defs = element("defs");
-  const gradient = element("linearGradient", { id: "route-gradient", x1: "0", y1: "0", x2: "0", y2: "1" });
-  gradient.append(element("stop", { offset: "0", "stop-color": "#73bfff" }), element("stop", { offset: "1", "stop-color": "#77e1b1" }));
-  const pattern = element("pattern", { id: "route-map-grid", width: 12, height: 12, patternUnits: "userSpaceOnUse" });
-  pattern.append(element("circle", { cx: 6, cy: 6, r: .58, fill: "#819aab" }));
-  defs.append(gradient, pattern);
-  svg.append(defs);
   const land = element("g", { class: "route-land" });
   for (const tile of layout.tiles) land.append(element("image", { ...tile, href: "./topology-map.svg" }));
   svg.append(land);
-  svg.append(element("rect", { class: "route-grid", width: layout.width, height: layout.height, fill: "url(#route-map-grid)" }));
   const curves = [];
   for (const leg of layout.legs) {
     for (const copy of leg.copies) {
@@ -136,7 +131,7 @@ export function drawRouteMap(stops, readings, translate, language) {
     const marker = element("g", { class: "map-pin pin-" + pin.roles[0], "data-region": pin.code,
       "data-roles": pin.roles.join(" "), transform: `translate(${pin.x} ${pin.y})` });
     marker.append(element("title", {}, pin.roles.map((r) => translate("route_" + r)).join(" · ") + " · " + countryName(pin.code, language)));
-    marker.append(element("circle", {r: 8, class:"pin-halo"}), element("circle", {r: 4.8, class:"pin-core"}));
+    marker.append(element("circle", {r: 8, class:"pin-halo"}), element("circle", {r: 4, class:"pin-core"}));
     if (pin.roles.length > 1) marker.append(element("circle",{ r:2.3, class:"pin-shared" }));
     svg.append(marker);
   }

@@ -5,8 +5,7 @@
 }
 
 .environment-retry:not(:disabled):hover {
-  border-color: var(--accent);
-  color: var(--accent);
+  background: var(--surface-2);
 }
 
 .environment-note {
@@ -41,7 +40,7 @@
   gap: 4px;
   margin-bottom: 12px;
   padding: 3px;
-  border: 1px solid var(--line);
+  background: var(--surface-2);
   border-radius: 10px;
 }
 
@@ -58,12 +57,14 @@
 .environment-views button[aria-pressed="true"] {
   border-color: var(--line);
   background: var(--panel);
-  color: var(--accent);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(20, 33, 61, .12);
 }
 
 .environment-panel, .environment-egress-card {
   min-inline-size: 0;
-  border: 1px solid var(--line);
+  border: 0;
+  box-shadow: var(--shadow);
   border-radius: 12px;
   padding: 0 12px;
   background: var(--panel);
@@ -86,7 +87,7 @@
   overflow-wrap: anywhere;
 }
 code.environment-egress-address {
-  color: var(--accent);
+  color: var(--ink);
   font: 620 14px/1.35 var(--mono);
 }
 .environment-egress-location {
@@ -97,7 +98,7 @@ code.environment-egress-address {
 }
 
 .environment-panel h2 { padding: 8px 0 6px; font-size: 13px; }
-.environment-row[data-tone="ok"] .environment-value { color: var(--accent); }
+.environment-row[data-tone="ok"] .environment-value { color: var(--ok); }
 .environment-row[data-tone="warning"] .environment-value { color: var(--warn); }
 
 .environment-score-value {
@@ -129,7 +130,7 @@ code.environment-egress-address {
   inline-size: var(--score-width, 0%);
   block-size: 100%;
   border-radius: inherit;
-  background: var(--meter-color, var(--accent));
+  background: var(--meter-color, var(--ok));
 }
 .environment-score-meter[data-tone="fair"] { --meter-color: var(--muted); }
 .environment-score-meter[data-tone="warning"] { --meter-color: var(--warn); }
