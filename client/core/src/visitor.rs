@@ -415,14 +415,17 @@ pub fn sync_relay(paths: &Paths, session: &Session) -> Result<VisitorSync> {
     } else {
         None
     };
-    let reply = api.relay_route(&session.token, etag.as_deref(), chained)?;
+    let route_id = crate::sync::explicit_relay_id(paths, session);
+    let reply = api.relay_route(&session.token, etag.as_deref(), chained, route_id)?;
     let _g = session::lock(paths)?;
     if !Session::is_current(paths, &session.id) {
         return Ok(VisitorSync::Superseded);
     }
     match reply {
         RelayFetch::NotModified => {
-            if read_info(paths).is_some_and(|info| info.transport == "relay" && hops_match(&info.hops)) {
+            if read_info(paths).is_some_and(|info| info.transport == "relay" && hops_match(&info.hops)
+                && crate::sync::pinned_relay_id(paths, session) == Some(info.route_id))
+            {
                 return Ok(VisitorSync::Unchanged);
             }
             remove_config_files(paths);
@@ -862,7 +865,7 @@ pub struct Launcher {
 #[derive(PartialEq, Eq)]
 struct VisitorTarget {
     fingerprint: String,
-    route: (u32, u64),
+    route: Option<(u32, u64)>,
     route_key: Option<String>,
 }
 
@@ -881,7 +884,7 @@ impl VisitorProcess {
         let target = status.and_then(|status| {
             Some(VisitorTarget {
                 fingerprint: fingerprint(paths)?,
-                route: status.running_route()?,
+                route: Some(status.running_route()?),
                 route_key: route_key(status),
             })
         });
@@ -918,12 +921,44 @@ impl VisitorProcess {
         self.exited = None;
     }
 
+    /// Start a visitor for a separately prepared route probe, without a TUN.
+    pub fn start_probe(paths: &Paths, launcher: &Launcher, timeout: Duration) -> std::io::Result<Self> {
+        if paths.connection_id().exists() || paths.heartbeat().exists() {
+            return Err(std::io::Error::other("a visitor probe requires isolated state"));
+        }
+        let fingerprint = fingerprint(paths).ok_or_else(|| std::io::Error::other("the probe visitor configuration is missing"))?;
+        let mut process = Self::default();
+        process.start(paths, launcher, VisitorTarget { fingerprint, route: None, route_key: None })
+            .map_err(std::io::Error::other)?;
+        let guard = process.guard.as_ref().map(|(child, _, _)| child.id());
+        let until = Instant::now() + timeout;
+        while Instant::now() < until {
+            if let Some((state, _)) = tunnel_view(paths, guard) {
+                if state == "running" {
+                    return Ok(process);
+                }
+                if state == "failed" {
+                    break;
+                }
+            }
+            if !process.is_running() {
+                return Err(std::io::Error::other("the probe visitor stopped before it was ready"));
+            }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        if Instant::now() >= until {
+            Err(std::io::ErrorKind::TimedOut.into())
+        } else {
+            Err(std::io::Error::other("the probe visitor reported a failed connection"))
+        }
+    }
+
     /// The guard for these TUN routes, including its last failed attempt for error reporting.
     pub fn guard_pid(&self, status: Option<&Status>) -> Option<u32> {
         let route = status?.running_route()?;
         match (&self.guard, &self.exited) {
-            (Some((child, _, target)), _) if target.route == route => Some(child.id()),
-            (None, Some((target, _, _, pid))) if target.route == route => Some(*pid),
+            (Some((child, _, target)), _) if target.route == Some(route) => Some(child.id()),
+            (None, Some((target, _, _, pid))) if target.route == Some(route) => Some(*pid),
             _ => None,
         }
     }

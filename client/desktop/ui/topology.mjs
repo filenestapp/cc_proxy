@@ -1,113 +1,128 @@
-import { knownCode, relayCode, countryName } from "./topology-geo.mjs";
+import { countryName, knownCode } from "./topology-geo.mjs";
 import { drawRouteMap } from "./topology-map.mjs";
 
 const byId = (id) => document.getElementById(id);
+const others = ["chatgpt", "gemini", "grok"];
+const names = { claude: "Claude", chatgpt: "ChatGPT", gemini: "Gemini", grok: "Grok" };
+const lastTestKey = "aifree.lastServiceTest";
 
-function readingText(reading, translate) {
+export function readingText(reading, translate) {
   if (reading?.state === "ok" && Number.isFinite(reading.ms) && reading.ms > 0) {
     return reading.ms < 1 ? "<1 ms" : Math.round(reading.ms) + " ms";
   }
   const keys = { pending: "route_measuring", timeout: "route_timeout", unavailable: "route_unavailable", stale: "route_stale" };
-  return reading ? translate(keys[reading.state] || "route_unavailable") : "—";
+  return reading ? translate(keys[reading.state] || "route_unavailable") : "";
 }
 
-function setReading(el, reading, description, translate, language) {
+function datedReading(el, reading, translate, language) {
   const value = readingText(reading, translate);
-  el.textContent = value;
+  if (el.textContent !== value) el.textContent = value;
   el.dataset.state = reading?.state || "none";
-  const at = reading?.at_ms ? " · " + new Date(reading.at_ms).toLocaleTimeString(language) : "";
-  el.title = description + " · " + value + at;
-  el.setAttribute("aria-label", el.title);
+  el.title = [
+    value, reading?.http_status && "HTTP " + reading.http_status,
+    reading?.at_ms && new Date(reading.at_ms).toLocaleTimeString(language),
+  ].filter(Boolean).join(" · ");
+  return value;
+}
+
+const set = (id, value) => {
+  const el = byId(id);
+  if (el.textContent !== value) el.textContent = value;
+};
+
+// The Claude line is the answer most people open the app for, so it sits in the status card.
+function renderVerdict(active, checks, translate, language) {
+  const verdict = byId("verdict");
+  const reading = active ? checks?.readings?.claude || { state: "pending" } : null;
+  const status = reading?.http_status;
+  let tone = "idle", key = "claude_after_connect";
+  if (reading?.state === "pending" || (active && checks?.measuring && !checks?.readings?.claude)) {
+    tone = "pending"; key = "claude_checking";
+  } else if (reading?.state === "ok") {
+    tone = status >= 400 ? "warn" : "ok";
+    key = status >= 400 ? "claude_http" : "claude_reachable";
+  } else if (reading?.state === "timeout") {
+    tone = "bad"; key = "claude_timeout";
+  } else if (reading) {
+    tone = "bad"; key = "claude_unreachable";
+  }
+  verdict.dataset.tone = tone;
+  set("verdict-text", translate(key).replace("{status}", String(status ?? "")));
+  const output = byId("service-claude");
+  if (tone === "ok" || tone === "warn") datedReading(output, reading, translate, language);
+  else { set("service-claude", ""); output.title = ""; }
+}
+
+function rememberServices(checks) {
+  const readings = {};
+  for (const service of ["claude", ...others]) {
+    const reading = checks?.readings?.[service];
+    if (reading?.state === "ok" && Number.isFinite(reading.ms)) readings[service] = Math.round(reading.ms);
+  }
+  if (!Object.keys(readings).length) return;
+  const at = Math.max(...Object.values(checks.readings).map((r) => r.at_ms || 0)) || Date.now();
+  try { localStorage.setItem(lastTestKey, JSON.stringify({ at, readings })); } catch { /* Storage may be unavailable. */ }
+}
+
+function lastTestText(translate, language) {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(lastTestKey) || "null"); } catch { return ""; }
+  if (!saved?.readings || !saved.at) return "";
+  const when = new Date(saved.at);
+  const today = new Date().toDateString() === when.toDateString();
+  const time = when.toLocaleString(language, today ? { hour: "2-digit", minute: "2-digit" }
+    : { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const parts = Object.entries(saved.readings).map(([service, ms]) => names[service] + " " + ms + " ms");
+  return translate("route_last_test") + " · " + parts.join(" · ") + " · " + time;
 }
 
 export function renderTopology(view, pending, stopping, translate, language) {
-  const route = view.route || {};
-  const switching = pending === "set_route_preference" || view.tunnel === "connecting" || view.tunnel === "starting";
+  const switching = pending === "set_route_preference" || pending === "connect" ||
+    view.tunnel === "connecting" || view.tunnel === "starting";
   const changing = Boolean(stopping || switching || pending === "disconnect" || pending === "logout");
-  const active = changing ? null : route.effective;
-  const requested = ["relay", "relay_chain"].includes(route.requested) ? route.requested : "direct";
-  const path = active || requested;
-  const chained = path === "relay_chain";
-  const relayed = path === "relay" || chained;
-  const hops = chained ? route.chain?.hops || [] : relayed ? [route.relay || {}] : [];
+  const active = Boolean(!changing && view.has_assignment && view.route?.effective);
   const plot = byId("route-plot");
-  plot.dataset.path = chained ? "chain" : relayed ? "relay" : "direct";
-  plot.dataset.active = String(Boolean(active));
-
-  const select = byId("route-choice");
-  const relayOption = byId("route-relay-option");
-  relayOption.textContent = route.relay?.name || translate("route_relay_unavailable");
-  relayOption.disabled = route.relay?.exit_state !== "ready";
-  const chainOption = byId("route-chain-option");
-  chainOption.textContent = translate("route_relay_chain");
-  chainOption.title = route.chain?.name || "";
-  chainOption.hidden = !route.chain && requested !== "relay_chain";
-  chainOption.disabled = route.chain?.exit_state !== "ready";
-  select.value = requested;
-  select.disabled = Boolean(pending || stopping || !view.has_assignment);
-  const labels = { direct: "route_public", p2p_direct: "route_p2p", relay: "route_relay", relay_chain: "route_relay_chain" };
-  const state = labels[active] || (switching ? "route_switching" : view.tunnel === "failed" ? "route_unavailable" :
-    view.want_connected ? "route_verifying" : "disconnected");
-  const badge = byId("route-mode");
-  badge.textContent = translate(state);
-  badge.dataset.active = String(Boolean(active));
-
-  const sample = changing || !view.want_connected ? null : view.latency;
+  plot.dataset.active = String(active);
+  plot.dataset.connecting = String(Boolean(switching && view.want_connected !== false));
+  const sample = active ? view.latency : null;
   const https = sample?.total_method === "https";
-  const totalLabel = translate(https ? "route_total_https" : sample?.total_method === "exit" ? "route_total_exit" : "route_total");
-  const totalHelp = translate(https ? "route_https_help" : "route_total_exit_help");
-  const ingress = relayed ? sample?.ingress : https ? null : sample?.total;
-  const first = byId("route-first");
-  first.hidden = !relayed;
-  setReading(first, ingress, translate(relayed ? "route_first_link" : "route_total_exit_help"), translate, language);
+  set("route-total-label", translate(https ? "route_total_https" : "route_total_exit"));
+  byId("route-total-label").title = translate(https ? "route_https_help" : "route_total_exit_help");
+  datedReading(byId("route-total"), sample?.total || (sample?.measuring ? { state: "pending" } : null), translate, language);
 
   const localCode = knownCode(view.topology_geo?.local);
-  const exitCode = changing ? null : knownCode(view.topology_geo?.exit);
-  const area = (code) => code ? countryName(code, language) : translate("route_unknown_area");
-  byId("route-local-name").textContent = view.device || translate("this_computer");
-  byId("route-local-area").textContent = area(localCode);
-  byId("route-exit-name").textContent = view.exit_name || "—";
-  byId("route-exit-area").textContent = area(exitCode);
-  for (const id of ["route-local-name", "route-exit-name"]) byId(id).title = byId(id).textContent;
+  const exitCode = active ? knownCode(view.topology_geo?.exit) : null;
+  drawRouteMap([{role: "local", code: localCode}, {role: "exit", code: exitCode}], [], translate, language);
 
-  const stops = [{role: "local", code: localCode}];
-  const edgeReadings = [ingress];
-  const exit = byId("route-exit-stop");
-  const template = byId("route-relay-stop");
-  const rows = [...exit.parentElement.querySelectorAll(".relay-hop")];
-  rows.slice(hops.length).forEach((row) => row.remove());
-  hops.forEach((hop, index) => {
-    const row = rows[index] || template.content.firstElementChild.cloneNode(true);
-    const code = relayCode(hop.region, language);
-    const name = row.querySelector(".node-name");
-    name.textContent = hop.name || "—";
-    name.title = name.textContent;
-    const role = chained ? translate("route_relay_hop").replace("{position}", String(index + 1)) : translate("route_relay");
-    row.querySelector(".node-role").textContent = role + " · " + area(code);
-    const last = index === hops.length - 1;
-    const reading = last ? sample?.backhaul : sample?.relay_links?.[index];
-    setReading(row.querySelector("output"), reading, translate(last ? "route_second_link" : "route_middle_link"), translate, language);
-    if (!row.parentElement) exit.before(row);
-    stops.push({role: "relay", code});
-    edgeReadings.push(reading);
-  });
-  stops.push({role: "exit", code: exitCode});
-  drawRouteMap(stops, edgeReadings.map((reading) => reading?.state === "ok" ? readingText(reading, translate) : ""), translate, language);
+  const exit = active ? view.public_exit : null;
+  const ip = byId("v-public-exit");
+  ip.dataset.verified = String(exit?.state === "verified");
+  ip.classList.toggle("num", exit?.state === "verified");
+  set("v-public-exit", exit?.state === "verified" ? exit.ip
+    : exit?.state === "checking" ? translate("exit_ip_checking")
+    : exit?.state === "unavailable" ? translate("exit_ip_unavailable") : "");
+  set("v-exit-area", exitCode ? countryName(exitCode, language) : translate("route_unknown_area"));
+  byId("route-stats").hidden = !active;
 
-  setReading(byId("route-total"), sample?.total, totalHelp, translate, language);
-  byId("route-total-label").textContent = totalLabel;
-  byId("route-total-label").title = totalHelp;
-  byId("route-retry").hidden = !(requested !== "direct" && view.want_connected && view.tunnel === "failed");
-  byId("route-retry").disabled = Boolean(pending || stopping);
-  const button = byId("route-test");
-  button.disabled = !sample || Boolean(sample.measuring) || changing;
-  button.setAttribute("aria-busy", String(Boolean(sample?.measuring)));
-  const time = sample?.total?.at_ms;
-  const tested = byId("route-tested");
-  if (sample?.measuring) {
-    tested.textContent = sample.total?.state === "ok" ? translate("route_measuring") : "";
-  } else {
-    tested.textContent = time ? translate("route_tested") + " " +
-      new Date(time).toLocaleTimeString(language, {hour:"2-digit",minute:"2-digit",second:"2-digit"}) : "";
+  const checks = active ? view.services : null;
+  renderVerdict(active, checks, translate, language);
+  for (const service of others) {
+    const reading = checks?.readings?.[service] || (checks?.measuring ? { state: "pending" } : null);
+    datedReading(byId("service-" + service), reading, translate, language);
+    byId("service-" + service).parentElement.dataset.state = reading?.state || "none";
   }
+  if (active && checks && !checks.measuring) rememberServices(checks);
+
+  const measuring = Boolean(sample?.measuring || checks?.measuring);
+  const button = byId("route-test");
+  button.hidden = !active;
+  button.disabled = measuring;
+  button.setAttribute("aria-busy", String(measuring));
+  const time = sample?.total?.at_ms;
+  set("route-tested", measuring ? translate("route_measuring") : time ?
+    new Date(time).toLocaleTimeString(language, {hour: "2-digit", minute: "2-digit"}) : "");
+  byId("route-services").hidden = !active;
+  const last = active ? "" : lastTestText(translate, language);
+  set("last-test", last);
+  byId("last-test").hidden = !last;
 }

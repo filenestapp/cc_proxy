@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>下载客户端 · aifree</title>
-<meta name="description" content="下载 aifree 桌面客户端，支持 macOS、Windows 和 Linux。">
+<meta name="description" content="下载 macOS、Windows 和 Linux 桌面客户端，或获取 Linux 服务器 CLI 和只读网络自检。">
 <link rel="canonical" href="https://aifree.sg/download/">
 <link rel="alternate" hreflang="zh-CN" href="https://aifree.sg/download/">
 <link rel="alternate" hreflang="en" href="https://aifree.sg/en/download/">
@@ -14,8 +14,10 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta name="theme-color" content="#14213D">
 <link rel="stylesheet" href="/assets/site.css?v=platform-downloads">
+<link rel="stylesheet" href="/assets/cli-downloads.css">
 <script defer src="/assets/site-session.js"></script>
 <script defer src="/assets/desktop-downloads.js?v=installer-retry"></script>
+<script defer src="/assets/cli-downloads.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">跳到正文</a>
@@ -73,6 +75,30 @@
   </details>
 </div>
 </div>
+<section class="cli-downloads" id="linux-cli" aria-labelledby="linux-cli-title">
+  <h2 id="linux-cli-title">Linux 服务器 CLI <span>0.2.13</span></h2>
+  <p>在无图形界面的 Linux 服务器上连接、切换线路和测速。连接需要 <code>/dev/net/tun</code> 和 <code>sudo</code>。</p>
+  <ul class="cli-archives">
+    <li>
+      <a class="btn btn-outline btn-sm" href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-x86_64/aifree-cli-0.2.13-linux-x86_64.tar.gz">下载 x86_64</a>
+      <a href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-x86_64/aifree-cli-0.2.13-linux-x86_64.tar.gz.sha256" aria-label="x86_64 SHA-256 校验文件">SHA-256</a>
+    </li>
+    <li>
+      <a class="btn btn-outline btn-sm" href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-arm64/aifree-cli-0.2.13-linux-arm64.tar.gz">下载 ARM64</a>
+      <a href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-arm64/aifree-cli-0.2.13-linux-arm64.tar.gz.sha256" aria-label="ARM64 SHA-256 校验文件">SHA-256</a>
+    </li>
+  </ul>
+  <p><a href="https://github.com/filenestapp/cc_proxy/blob/cli/v0.2.13/client/README.md#install-on-a-headless-linux-host">安装与命令说明</a></p>
+  <div class="cli-doctor">
+    <div class="cli-doctor-header">
+      <h3>一键自检</h3>
+      <button class="btn btn-outline btn-sm" type="button" data-cli-copy aria-controls="cli-doctor-command" aria-describedby="cli-copy-result" hidden>复制命令</button>
+    </div>
+    <p>复制到 Linux 终端执行。安装或登录前即可检查控制面网络、DNS、TLS 和 TUN 设备。</p>
+    <pre><code id="cli-doctor-command">(f=$(mktemp) || exit; trap 'rm -f "$f"' EXIT; curl -q --proto '=https' --max-time 30 -fsS 'https://downloads.aifree.sg/cli/releases/0.2.13/doctor.sh' -o "$f" &amp;&amp; bash "$f")</code></pre>
+    <p id="cli-copy-result" class="cli-copy-result" role="status" data-copied="已复制" data-copy-failed="请手动复制已选中的命令。"></p>
+  </div>
+</section>
 <h2>安装与首次连接</h2>
 <ol>
   <li>下载并安装与你系统对应的安装包。</li>

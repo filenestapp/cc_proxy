@@ -11,8 +11,8 @@
     "windows": [
       {
         "title": "aifree",
-        "width": 380,
-        "height": 600,
+        "width": 440,
+        "height": 680,
         "minWidth": 340,
         "minHeight": 520,
         "resizable": true

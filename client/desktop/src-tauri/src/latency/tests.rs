@@ -45,24 +45,20 @@ fn refreshing_hides_failed_and_expired_readings_and_retains_a_fresh_sample() {
         measuring: true,
         total: Reading { state: State::Timeout, ms: None, at_ms: Some(now - 100) },
         total_method: Some(TotalMethod::Https),
-        ingress: Reading { state: State::Ok, ms: Some(44.), at_ms: Some(now - 100) },
-        relay_links: vec![Reading { state: State::Timeout, ms: None, at_ms: Some(now - 100) }],
-        backhaul: Reading { state: State::Ok, ms: Some(47.), at_ms: Some(1) },
     };
 
     let view = last.snapshot(now);
     assert!(view.verified());
     assert_eq!(view.total.state, State::Pending);
     assert!(view.total_method.is_none());
-    assert_eq!(view.ingress.ms, Some(44.));
-    assert_eq!(view.relay_links[0].state, State::Pending);
-    assert_eq!(view.backhaul.state, State::Pending);
 
     last.measuring = false;
     let view = last.snapshot(now);
     assert_eq!(view.total.state, State::Timeout);
     assert!(matches!(view.total_method, Some(TotalMethod::Https)));
-    assert_eq!(view.backhaul.state, State::Stale);
+    last.total = Reading { state: State::Ok, ms: Some(44.), at_ms: Some(now - 100) };
+    assert_eq!(last.snapshot(now).total.ms, Some(44.));
+    assert_eq!(last.snapshot(now + 60_000).total.state, State::Stale);
 }
 
 fn required_path(name: &str) -> PathBuf {
@@ -143,21 +139,6 @@ fn total_selection_prefers_dedicated_exit_and_falls_back_on_failure() {
     );
     assert_eq!(reading.state, State::Timeout);
     assert!(matches!(method, TotalMethod::Https));
-}
-
-#[test]
-fn https_requires_complete_successful_headers_on_the_warmed_stream() {
-    use std::io::Cursor;
-    assert!(super::head_response(&mut Cursor::new(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n")).is_ok());
-    for input in [
-        b"HTTP/1.1 404 Not Found\r\n\r\n".as_slice(),
-        b"HTTP/1.1 200 OK\r\n",
-        b"HTTP/1.1 2000 Unexpected\r\n\r\n",
-    ] {
-        assert!(super::head_response(&mut Cursor::new(input)).is_err());
-    }
-    let long = format!("HTTP/1.1 200 OK\r\nField: {}\r\n\r\n", "x".repeat(16384));
-    assert!(super::head_response(&mut Cursor::new(long)).is_err());
 }
 
 #[test]

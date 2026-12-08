@@ -2,8 +2,104 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
+
+func TestMoveRelayCommitsBothRoutesOrNeither(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	hostToken := testHost(t, s, "exit", "192.0.2", 20440)
+	api := newAPI(s, testAdminToken, "", nil)
+	ca := testCertPEM(t, true)
+	register := func(address string, capable bool) relayInstallation {
+		t.Helper()
+		ticket := createRelayInstall(t, api, "exit", address)
+		path := "/relay-installations/" + itoa(ticket.ID)
+		key := "rn_" + randomToken(32)
+		installRequest(t, api, "POST", path+"/claim", ticket.Code, object{"node_key": key}, 204)
+		installRequest(t, api, "POST", path+"/ready", key, object{"ca_pem": ca, "chain_capable": capable, "chain_probe": capable}, 200)
+		node, err := findRelayInstallation(ctx, s.pool, ticket.ID)
+		require(t, err)
+		return node
+	}
+	lookup := func(id int64) relaySettings {
+		t.Helper()
+		line, found, err := getRelayLine(ctx, s.pool, "exit", id)
+		require(t, err)
+		if !found {
+			t.Fatal("relay line not found")
+		}
+		return line
+	}
+	version := func(line relaySettings, chainID int64) relayChainVersion {
+		return relayChainVersion{line.LineID, line.Revision, chainID}
+	}
+	rename := func(id int64, chain bool, name string) {
+		t.Helper()
+		path := "/admin/hosts/exit/relay-paths/" + itoa(id)
+		if chain {
+			path += "?route=chain"
+		}
+		installRequest(t, api, "PUT", path, testAdminToken, object{"name": name}, 204)
+	}
+	sourceEnd := register("source-end.example.net", false)
+	moved := register("moved.example.net", true)
+	targetEnd := register("target-end.example.net", false)
+	source := lookup(*sourceEnd.LineID)
+	orderPath := "/admin/hosts/exit/relay-chain"
+	order := func(against relayChainVersion, ids []int64) relayChainVersion {
+		t.Helper()
+		rec := installRequest(t, api, "PUT", orderPath, testAdminToken,
+			object{"current_line_id": against.LineID, "current_revision": against.Revision, "current_chain_id": against.ChainID, "relay_ids": ids}, 200)
+		var result struct {
+			Applied relayChainVersion `json:"applied"`
+		}
+		require(t, json.Unmarshal(rec.Body.Bytes(), &result))
+		if result.Applied.LineID == 0 {
+			t.Fatal("route edit did not return its applied version")
+		}
+		return result.Applied
+	}
+	sourceVersion := order(version(source, 0), []int64{moved.ID, sourceEnd.ID})
+	rename(sourceVersion.ChainID, true, "Source route")
+	installRequest(t, api, "POST", "/admin/hosts/exit/relay-installations/"+itoa(targetEnd.ID)+"/activate",
+		testAdminToken, object{"current_line_id": source.LineID, "current_revision": source.Revision}, 200)
+	targetEnd, err := findRelayInstallation(ctx, s.pool, targetEnd.ID)
+	require(t, err)
+	target := lookup(*targetEnd.LineID)
+	rename(target.LineID, false, "Destination route")
+	movePath := orderPath + "/move"
+	move := object{"relay_id": moved.ID, "source": sourceVersion, "destination": version(target, 0), "position": 1}
+	installRequest(t, api, "POST", movePath, hostToken, move, 401)
+	// Appending would make the destination's final-hop-only Agent forward traffic. The source edit must roll back.
+	installRequest(t, api, "POST", movePath, testAdminToken, move, 409)
+	chain, err := getRelayChain(ctx, s.pool, source.LineID)
+	require(t, err)
+	if chain.ID != sourceVersion.ChainID || chain.RouteName != "Source route" || !slices.Equal(chain.ids(), []int64{moved.ID, sourceEnd.ID}) {
+		t.Fatalf("failed move changed the source route: %+v", chain)
+	}
+
+	move["position"] = 0
+	installRequest(t, api, "POST", movePath, testAdminToken, move, 204)
+	installRequest(t, api, "POST", movePath, testAdminToken, move, 409)
+	chain, err = getRelayChain(ctx, s.pool, target.LineID)
+	require(t, err)
+	if chain.RouteName != "Destination route" || !slices.Equal(chain.ids(), []int64{moved.ID, targetEnd.ID}) {
+		t.Fatalf("successful move changed the destination name or order: %+v", chain)
+	}
+	source = lookup(source.LineID)
+	if source.RouteName != "Source route" {
+		t.Fatalf("collapsed route lost its display name: %q", source.RouteName)
+	}
+	installRequest(t, api, "POST", movePath, testAdminToken,
+		object{"relay_id": moved.ID, "source": version(target, chain.ID)}, 204)
+	node, err := findRelayInstallation(ctx, s.pool, moved.ID)
+	require(t, err)
+	if node.LineID == nil || !lookup(*node.LineID).Enabled {
+		t.Fatal("moving to a new route did not activate the relay")
+	}
+}
 
 func TestTwoHopRelayKeepsSingleHopAndRequiresFreshForwarding(t *testing.T) {
 	s := testStore(t)

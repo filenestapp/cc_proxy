@@ -116,8 +116,9 @@ type Agent struct {
 	usage     *usageCollector // nil with --once or when usage collection could not be set up
 	stopUsage context.CancelFunc
 
-	xtcp  *xtcpSync  // nil unless --frpc-config is set
-	relay *relaySync // nil unless --relay-frpc-config is set
+	xtcp         *xtcpSync  // nil unless --frpc-config is set
+	relay        *relaySync // nil unless --relay-frpc-config is set
+	relayWorkers map[int64]*relayWorker
 
 	update   *updater     // nil in tests that do not set one up
 	download *http.Client // control-plane downloads (agent updates): like cp, with a longer timeout
@@ -275,11 +276,15 @@ func (a *Agent) get(path, etag string) (int, string, []byte, error) {
 }
 
 func (a *Agent) post(path string, obj any) error {
+	return a.postContext(context.Background(), path, obj)
+}
+
+func (a *Agent) postContext(ctx context.Context, path string, obj any) error {
 	data, err := json.Marshal(obj)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest("POST", a.opt.CP+path, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, "POST", a.opt.CP+path, bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
@@ -1038,6 +1043,11 @@ func (a *Agent) Cycle() error {
 		if err := a.relay.Sync(); err != nil {
 			a.logf("relay sync failed: %v", err)
 		}
+		if !a.opt.Once {
+			if err := a.syncRelayWorkers(); err != nil {
+				a.logf("parallel relay sync failed: %v", err)
+			}
+		}
 	}
 	err := a.report()
 	if err != nil {
@@ -1118,6 +1128,9 @@ func (a *Agent) startUsage() {
 
 // Close stops a --run child (tests; the service keeps it until the agent exits).
 func (a *Agent) Close() {
+	for id := range a.relayWorkers {
+		a.stopRelayWorker(id)
+	}
 	if a.relay != nil && a.relay.probe != nil {
 		a.relay.probe.Close()
 	}

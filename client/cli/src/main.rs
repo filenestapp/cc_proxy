@@ -5,7 +5,7 @@ use ccproxy_core::api::Api;
 use ccproxy_core::commands::{self, Connected, Effects, LoggedOut, Tunnel, HEARTBEAT_TIMEOUT_SECS};
 use ccproxy_core::session::{self, Paths, Session};
 use ccproxy_core::supervisor::{self, Status};
-use ccproxy_core::sync::{sync_once, sync_with_route, SyncOutcome};
+use ccproxy_core::sync::{route_selection, sync_once, sync_with_route, RoutePreference, SyncOutcome};
 use ccproxy_core::visitor::{self, Launcher, VisitorProcess};
 use ccproxy_core::{
     control_plane_url, default_device_name, elevate, platform, runtime, DEFAULT_MODE,
@@ -18,6 +18,9 @@ use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+mod doctor;
+mod routes;
 
 const POLL: Duration = Duration::from_millis(250);
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
@@ -62,6 +65,18 @@ enum Cmd {
     Disconnect,
     /// Show the current account, assignment, and connection state.
     Status,
+    /// Run read-only network, session, and exit checks.
+    Doctor {
+        #[arg(long)]
+        server: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List, select, or measure the routes assigned to this device.
+    Routes {
+        #[command(subcommand)]
+        command: routes::RouteCommand,
+    },
     /// Sign out and revoke this device.
     Logout,
     /// Fetch configuration once for troubleshooting.
@@ -311,6 +326,12 @@ fn wait_for_stop(paths: &Paths, wait_for_controller: bool) -> Result<()> {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let state_dir = cli.state_dir.map(std::path::absolute).transpose()?;
+    if let Cmd::Doctor { server, json } = cli.cmd {
+        return doctor::run(&Paths::resolve(state_dir)?, server, json);
+    }
+    if let Cmd::Routes { command } = cli.cmd {
+        return routes::run(&Paths::resolve(state_dir)?, command);
+    }
     let paths = Paths::new(state_dir)?;
     match cli.cmd {
         Cmd::Login {
@@ -319,6 +340,8 @@ fn main() -> Result<()> {
             device,
         } => login(&paths, server, &user, device),
         Cmd::Status => show_status(&paths),
+        Cmd::Doctor { .. } => unreachable!("doctor resolves its state directory without creating it"),
+        Cmd::Routes { .. } => unreachable!("routes resolves its state directory without creating it"),
         Cmd::Disconnect => {
             Tunnel::default().request_stop(&paths)?;
             wait_for_stop(&paths, true)?;
@@ -397,6 +420,7 @@ fn run_client(
     };
     let tunnel = Tunnel::default();
     supervisor::install_signal_handlers();
+    let selected_route = Session::load(paths).map(|session| route_selection(paths, &session));
     if commands::connect(paths, &tunnel, &fx)? == Connected::Superseded {
         bail!("The session changed while connecting.");
     }
@@ -406,6 +430,7 @@ fn run_client(
         &launcher,
         &fx,
         Duration::from_secs(interval),
+        selected_route,
     );
     let cleanup = tunnel
         .request_stop(paths)
@@ -425,12 +450,14 @@ fn monitor(
     launcher: &Launcher,
     fx: &CliEffects,
     interval: Duration,
+    mut selected_route: Option<(RoutePreference, Option<u64>)>,
 ) -> Result<()> {
     let started = Instant::now();
     let mut visitor = VisitorProcess::default();
     let mut shown = String::new();
     let mut was_connected = false;
     let mut next_sync = started + interval;
+    let mut route_pending = false;
     let mut last_beat = started;
     loop {
         std::thread::sleep(POLL);
@@ -458,6 +485,50 @@ fn monitor(
             commands::touch(&paths.heartbeat())?;
             last_beat = Instant::now();
         }
+        let session = tunnel.session(paths).context("the device session ended")?;
+        let requested = Some(route_selection(paths, &session));
+        let changed = selected_route != requested;
+        if changed {
+            visitor.stop();
+            // Pick up a later selection on the next poll, even if it was written during a fetch.
+            selected_route = requested;
+            route_pending = true;
+        }
+        if changed || Instant::now() >= next_sync {
+            match sync_with_route(paths, &session, DEFAULT_MODE) {
+                Ok(outcome @ (SyncOutcome::Updated | SyncOutcome::Unchanged)) => {
+                    next_sync = Instant::now() + interval;
+                    if outcome == SyncOutcome::Updated {
+                        println!("config updated");
+                    }
+                    if route_pending {
+                        route_pending = false;
+                        // Let the supervisor publish the new generation before starting a visitor.
+                        continue;
+                    }
+                }
+                Ok(SyncOutcome::SignedOut) => {
+                    println!("signed out by the server; stopping");
+                    return Ok(());
+                }
+                Ok(SyncOutcome::Superseded) => return Ok(()),
+                Ok(SyncOutcome::Unassigned(message) | SyncOutcome::XtcpUnavailable(message) | SyncOutcome::RelayUnavailable(message)) => {
+                    bail!("{message}")
+                }
+                Err(error) => {
+                    eprintln!("config check failed: {error:#}");
+                    let delay = if route_pending {
+                        interval.min(HEARTBEAT_EVERY)
+                    } else {
+                        interval
+                    };
+                    next_sync = Instant::now() + delay;
+                }
+            }
+        }
+        if route_pending {
+            continue;
+        }
         visitor.ensure(paths, launcher, status.as_ref())?;
         if let Some(status) = status
             .as_ref()
@@ -481,25 +552,6 @@ fn monitor(
             }
         } else if started.elapsed() >= commands::STARTUP_TIMEOUT {
             bail!("the tunnel supervisor did not start before the timeout");
-        }
-        if Instant::now() >= next_sync {
-            next_sync = Instant::now() + interval;
-            let session = tunnel.session(paths).context("the device session ended")?;
-            match sync_with_route(paths, &session, DEFAULT_MODE) {
-                Ok(SyncOutcome::Updated) => println!("config updated"),
-                Ok(SyncOutcome::Unchanged) => {}
-                Ok(SyncOutcome::SignedOut) => {
-                    println!("signed out by the server; stopping");
-                    return Ok(());
-                }
-                Ok(SyncOutcome::Superseded) => return Ok(()),
-                Ok(SyncOutcome::Unassigned(message) | SyncOutcome::XtcpUnavailable(message) | SyncOutcome::RelayUnavailable(message)) => {
-                    bail!("{message}")
-                }
-                Err(error) => {
-                    eprintln!("config check failed (keeping the current config): {error:#}")
-                }
-            }
         }
     }
 }

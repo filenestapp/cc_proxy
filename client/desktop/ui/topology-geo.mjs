@@ -1,7 +1,7 @@
 import { regionPoints } from "./region-points.mjs";
 
-const width = 360;
-const height = 164;
+const defaultWidth = 360;
+const defaultHeight = 164;
 const labels = new Map();
 const aliases = new Map();
 
@@ -64,7 +64,8 @@ function longitudeOrigin(points) {
   return origin;
 }
 
-export function mapLayout(stops) {
+// size lets the map fill a frame of any shape; the default is the original 360 × 164 strip.
+export function mapLayout(stops, { width = defaultWidth, height = defaultHeight } = {}) {
   const groups = new Map();
   for (const stop of stops) {
     if (!stop.code || !Object.prototype.hasOwnProperty.call(regionPoints, stop.code)) continue;

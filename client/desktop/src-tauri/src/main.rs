@@ -10,6 +10,7 @@
 // sign-out, exit and when the app dies (the guard sees its stdin close).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod dashboard;
 mod exit_probe;
 mod geography;
 mod latency;
@@ -22,7 +23,7 @@ use ccproxy_core::api::{Api, LoginError, RelaySummary as RelayView};
 use ccproxy_core::commands::{self, touch, ConnectError, Connected, Effects, LoggedOut, Tunnel, HEARTBEAT_TIMEOUT_SECS};
 use ccproxy_core::session::{Paths, Session};
 use ccproxy_core::supervisor::Status;
-use ccproxy_core::sync::{route_preference, set_route_preference as save_route_preference, sync_with_route, RoutePreference, SyncOutcome};
+use ccproxy_core::sync::{pinned_relay_id, route_preference, select_route, sync_with_route, RoutePreference, SyncOutcome};
 use ccproxy_core::visitor::{self, Launcher, VisitorProcess};
 use ccproxy_core::{control_plane_url, default_device_name, elevate, platform, DEFAULT_MODE};
 use exit_probe::{Observation, PublicExit};
@@ -42,15 +43,15 @@ struct App {
     tunnel: Tunnel,
     message: Mutex<Option<AppMessage>>,
     /// Last assignment check from the control plane, keyed by session id.
-    assignment: Mutex<Option<(String, bool)>>,
-    exit_name: Mutex<Option<(String, String)>>,
+    assignment: Mutex<Option<(String, Option<String>)>>,
     expected_exit: Mutex<Option<(String, std::net::Ipv4Addr)>>,
     latency_device: Mutex<Option<latency::Capability>>,
-    relay: Mutex<Option<(String, RelayView)>>,
-    relay_chain: Mutex<Option<(String, RelayView)>>,
+    relay_catalog: Mutex<Option<(String, RelayCatalog)>>,
     exit_observation: Mutex<Option<Observation>>,
     geography: Mutex<Option<geography::Observation>>,
     latency: Mutex<latency::Cache>,
+    service_checks: Mutex<dashboard::ServiceChecks>,
+    comparing_routes: Mutex<()>,
     tray_language: Mutex<tray::Language>,
     /// The XTCP visitor guard, when the exit host needs one.
     visitor: Mutex<VisitorProcess>,
@@ -124,23 +125,41 @@ impl From<ConnectError> for AppMessage {
     }
 }
 
-#[derive(Serialize)]
-struct RouteView {
-    requested: RoutePreference,
-    effective: Option<String>,
-    generation: Option<String>,
+#[derive(Clone, Default, Serialize)]
+struct RelayCatalog {
+    paths: Option<Vec<RelayView>>,
     relay: Option<RelayView>,
     chain: Option<RelayView>,
+}
+
+impl RelayCatalog {
+    fn fetch(api: &Api, token: &str) -> Result<Self> {
+        if let Some(paths) = api.relay_paths(token)? {
+            return Ok(Self { paths: Some(paths), ..Self::default() });
+        }
+        Ok(Self { paths: None, relay: api.relay_summary(token, false)?, chain: api.relay_summary(token, true)? })
+    }
+}
+
+#[derive(Default, Serialize)]
+struct RouteView {
+    requested: RoutePreference,
+    requested_id: Option<u64>,
+    effective: Option<String>,
+    generation: Option<String>,
+    #[serde(flatten)]
+    catalog: RelayCatalog,
 }
 #[derive(Serialize)]
 struct View {
     signed_in: bool,
     login_username: Option<String>,
     device: String,
-    exit_name: Option<String>,
+    route_assignment: Option<String>,
     has_assignment: bool,
     public_exit: PublicExit,
     latency: Option<latency::Display>,
+    services: Option<dashboard::Services>,
     /// idle | connecting | running | stopped | failed
     tunnel: String,
     tunnel_message: String,
@@ -169,6 +188,11 @@ fn sidecar(name: &str) -> PathBuf {
 }
 
 impl App {
+    fn route_assignment(&self, session: &str) -> Option<String> {
+        self.assignment.lock().unwrap().as_ref().filter(|(id, _)| id == session)
+            .and_then(|(_, assignment)| assignment.clone())
+    }
+
     fn set_message(&self, message: Option<AppMessage>) {
         *self.message.lock().unwrap() = message;
     }
@@ -190,15 +214,17 @@ impl App {
             signed_in: session.is_some(),
             login_username: session.as_ref().map(|s| s.login_username.as_ref().unwrap_or(&s.user).clone()),
             device: session.as_ref().map(|s| s.device.clone()).unwrap_or_else(default_device_name),
-            exit_name: session.as_ref().and_then(|s| self.exit_name.lock().unwrap().as_ref().filter(|(id, _)| id == &s.id).map(|(_, name)| name.clone())),
+            route_assignment: None,
             has_assignment: false,
             public_exit: PublicExit::NotConnected,
             latency: latency::display(self),
+            services: dashboard::display_services(self),
             tunnel: "idle".into(),
             tunnel_message: String::new(),
             want_connected: false,
             route: RouteView { requested: session.as_ref().map(|session| route_preference(&self.paths, session)).unwrap_or_default(),
-                effective: None, generation: None, relay: None, chain: None },
+                requested_id: session.as_ref().and_then(|session| pinned_relay_id(&self.paths, session)),
+                ..RouteView::default() },
             topology_geo: geography::display(self, session.as_ref()),
             message: self.message.lock().unwrap().clone(),
         };
@@ -209,8 +235,9 @@ impl App {
         if online {
             if let Ok(api) = Api::new(&session.server) {
                 let reply = api.me(&session.token);
-                let relay = api.relay_summary(&session.token, false);
-                let chain = api.relay_summary(&session.token, true);
+                let catalog = if matches!(&reply, Ok(Some(_))) {
+                    RelayCatalog::fetch(&api, &session.token).ok()
+                } else { None };
                 let enroll = self.latency_device.lock().unwrap().as_ref().is_none_or(|c| c.needs_refresh(&session.id));
                 let capability = if enroll && matches!(&reply, Ok(Some(_))) {
                     api.enable_exit_latency(&session.token).ok()
@@ -228,18 +255,15 @@ impl App {
                     }
                     match reply {
                         Ok(Some(me)) => {
-                            *self.assignment.lock().unwrap() = Some((session.id.clone(), me.entry.is_some()));
-                            v.exit_name = me.host;
+                            let assignment = me.entry.as_ref().map(|entry| format!(
+                                "{}/{}/{}/{}", session.id, entry.host, entry.port,
+                                me.egress_ip.as_deref().unwrap_or_default()
+                            ));
+                            *self.assignment.lock().unwrap() = Some((session.id.clone(), assignment));
                             *self.expected_exit.lock().unwrap() = me.egress_ip.as_deref().and_then(exit_probe::public_ipv4)
                                 .map(|ip| (session.id.clone(), ip));
-                            *self.exit_name.lock().unwrap() = v.exit_name.clone().map(|name| (session.id.clone(), name));
-                            if let Ok(summary) = relay {
-                                *self.relay.lock().unwrap() = summary.clone().map(|line| (session.id.clone(), line));
-                                v.route.relay = summary;
-                            }
-                            if let Ok(summary) = chain {
-                                *self.relay_chain.lock().unwrap() = summary.clone().map(|line| (session.id.clone(), line));
-                                v.route.chain = summary;
+                            if let Some(catalog) = catalog {
+                                *self.relay_catalog.lock().unwrap() = Some((session.id.clone(), catalog));
                             }
                             if let Some(username) = me.login_username.filter(|_| session.login_username.is_none()) {
                                 if let Err(error) = session.save_login_username_locked(&self.paths, username.clone()) {
@@ -260,15 +284,10 @@ impl App {
                 }
             }
         }
-        v.has_assignment = self.assignment.lock().unwrap().as_ref()
-            .is_some_and(|(id, assigned)| id == &session.id && *assigned);
-        if v.route.relay.is_none() {
-            v.route.relay = self.relay.lock().unwrap().as_ref().filter(|(id, _)| id == &session.id).map(|(_, relay)| relay.clone());
-        }
-        if v.route.chain.is_none() {
-            v.route.chain = self.relay_chain.lock().unwrap().as_ref()
-                .filter(|(id, _)| id == &session.id).map(|(_, route)| route.clone());
-        }
+        v.route_assignment = self.route_assignment(&session.id);
+        v.has_assignment = v.route_assignment.is_some();
+        v.route.catalog = self.relay_catalog.lock().unwrap().as_ref()
+            .filter(|(id, _)| id == &session.id).map(|(_, catalog)| catalog.clone()).unwrap_or_default();
         let status = self.current_status();
         v.want_connected = commands::connection_requested(&self.paths, status.as_ref());
         if let Some(status) = status {
@@ -295,7 +314,9 @@ impl App {
                 if mismatch {
                     v.tunnel = "failed".into();
                     v.tunnel_message = "The observed public exit differs from the assigned address.".into();
-                } else if v.route.requested != active {
+                } else if v.route.requested != active
+                    || v.route.requested_id.is_some_and(|id| info.as_ref().is_none_or(|route| route.route_id != id))
+                {
                     v.tunnel = if matches!(v.message, Some(AppMessage::RelayUnavailable(_))) { "failed" } else { "connecting" }.into();
                 } else if active.uses_relay() && !verified {
                     v.tunnel = "connecting".into();
@@ -318,6 +339,17 @@ impl App {
         }
         v
     }
+}
+
+#[derive(Serialize)]
+struct DesktopInfo {
+    version: String,
+    updates_enabled: bool,
+}
+
+#[tauri::command]
+fn desktop_info(app: tauri::AppHandle) -> DesktopInfo {
+    DesktopInfo { version: app.package_info().version.to_string(), updates_enabled: updates::configured(app.config()) }
 }
 
 #[tauri::command]
@@ -400,11 +432,12 @@ async fn connect(app: tauri::State<'_, Arc<App>>) -> Result<View, AppMessage> {
 async fn set_route_preference(
     app: tauri::State<'_, Arc<App>>,
     preference: RoutePreference,
+    route_id: Option<u64>,
 ) -> Result<View, AppMessage> {
     let app = app.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let session = Session::load(&app.paths).ok_or(AppMessage::SignInRequired)?;
-        save_route_preference(&app.paths, &session, preference)
+        select_route(&app.paths, &session, preference, route_id)
             .map_err(|error| AppMessage::OperationFailed(error.to_string()))?;
         *app.exit_observation.lock().unwrap() = None;
         if app.tunnel.owns_connection()
@@ -515,14 +548,14 @@ fn main() {
         tunnel: Tunnel::default(),
         message: Mutex::new(None),
         assignment: Mutex::new(None),
-        exit_name: Mutex::new(None),
         expected_exit: Mutex::new(None),
         latency_device: Mutex::new(None),
-        relay: Mutex::new(None),
-        relay_chain: Mutex::new(None),
+        relay_catalog: Mutex::new(None),
         exit_observation: Mutex::new(None),
         geography: Mutex::new(None),
         latency: Mutex::new(latency::Cache::default()),
+        service_checks: Mutex::new(dashboard::ServiceChecks::default()),
+        comparing_routes: Mutex::new(()),
         tray_language: Mutex::new(tray::Language::preferred()),
         visitor: Mutex::new(VisitorProcess::default()),
     });
@@ -545,10 +578,12 @@ fn main() {
             let exit = state.inner().clone();
             let timings = state.inner().clone();
             let regions = state.inner().clone();
+            let services = state.inner().clone();
             std::thread::spawn(move || background(heartbeat));
             std::thread::spawn(move || exit_probe::monitor(exit));
             std::thread::spawn(move || latency::monitor(timings));
             std::thread::spawn(move || geography::monitor(regions));
+            std::thread::spawn(move || dashboard::monitor_services(services));
             updates::start_automatic_updates(app.handle().clone());
             if let Err(error) = tray::install(app.handle(), state.inner().clone()) {
                 eprintln!("Could not create the system tray: {error}");
@@ -557,7 +592,8 @@ fn main() {
         })
         .on_window_event(tray::window_event)
         .invoke_handler(tauri::generate_handler![
-            system_languages, set_tray_language, get_state, login, logout, connect, disconnect, set_route_preference,
+            desktop_info, system_languages, set_tray_language, get_state, login, logout, connect, disconnect, set_route_preference,
+            dashboard::test_all_routes,
             latency::test_route_latency, netcheck::run_environment_check, updates::check_for_update, updates::install_update,
             updates::defer_update, updates::update_state,
         ])

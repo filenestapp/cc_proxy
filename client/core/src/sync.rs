@@ -32,19 +32,44 @@ struct StoredRoutePreference {
     preference: RoutePreference,
     #[serde(default)]
     relay_id: u64,
+    #[serde(default)]
+    explicit: bool,
 }
-pub fn route_preference(paths: &Paths, session: &Session) -> RoutePreference {
-    let Ok(data) = fs::read(paths.route_preference(session)) else {
-        return RoutePreference::Direct;
-    };
-    let Ok(stored) = serde_json::from_slice::<StoredRoutePreference>(&data) else {
-        return RoutePreference::Direct;
-    };
+
+fn stored_route(paths: &Paths, session: &Session) -> Option<StoredRoutePreference> {
+    let data = fs::read(paths.route_preference(session)).ok()?;
+    let stored: StoredRoutePreference = serde_json::from_slice(&data).ok()?;
     (stored.server == session.server && stored.user == session.user && stored.device == session.device)
-        .then_some(stored.preference)
-        .unwrap_or(RoutePreference::Direct)
+        .then_some(stored)
 }
+
+pub fn route_preference(paths: &Paths, session: &Session) -> RoutePreference {
+    stored_route(paths, session).map(|route| route.preference).unwrap_or_default()
+}
+
+pub fn route_selection(paths: &Paths, session: &Session) -> (RoutePreference, Option<u64>) {
+    stored_route(paths, session).map(|route| {
+        let id = (route.preference.uses_relay() && route.relay_id != 0).then_some(route.relay_id);
+        (route.preference, id)
+    }).unwrap_or_default()
+}
+
+pub fn pinned_relay_id(paths: &Paths, session: &Session) -> Option<u64> {
+    stored_route(paths, session).filter(|route| route.preference.uses_relay() && route.relay_id != 0)
+        .map(|route| route.relay_id)
+}
+
+pub(crate) fn explicit_relay_id(paths: &Paths, session: &Session) -> Option<u64> {
+    stored_route(paths, session).filter(|route| route.explicit && route.preference.uses_relay() && route.relay_id != 0)
+        .map(|route| route.relay_id)
+}
+
 pub fn set_route_preference(paths: &Paths, session: &Session, preference: RoutePreference) -> Result<()> {
+    select_route(paths, session, preference, None)
+}
+
+pub fn select_route(paths: &Paths, session: &Session, preference: RoutePreference, route_id: Option<u64>) -> Result<()> {
+    anyhow::ensure!(route_id.is_none_or(|id| id > 0 && preference.uses_relay()), "invalid relay route selection");
     let _route = session::route_lock(paths)?;
     let _g = session::lock(paths)?;
     anyhow::ensure!(Session::is_current(paths, &session.id), "the signed-in session changed");
@@ -55,6 +80,7 @@ pub fn set_route_preference(paths: &Paths, session: &Session, preference: RouteP
             }
         }
     }
+    let previous = stored_route(paths, session);
     write_atomic(
         &paths.route_preference(session),
         &serde_json::to_vec(&StoredRoutePreference {
@@ -62,10 +88,15 @@ pub fn set_route_preference(paths: &Paths, session: &Session, preference: RouteP
             user: session.user.clone(),
             device: session.device.clone(),
             preference,
-            relay_id: 0,
+            relay_id: route_id.unwrap_or(0),
+            explicit: route_id.is_some(),
         })?,
         true,
-    )
+    )?;
+    if previous.is_none_or(|route| route.preference != preference || route.relay_id != route_id.unwrap_or(0)) {
+        visitor::remove_config_files(paths);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -269,4 +300,40 @@ pub fn sync_with_route(paths: &Paths, session: &Session, mode: &str) -> Result<S
         RoutePreference::Direct => sync_with_visitor(paths, session, mode),
         RoutePreference::Relay | RoutePreference::RelayChain => sync_with_relay(paths, session, mode),
     }
+}
+
+/// Fetch one real route into a fresh scratch directory for an unprivileged
+/// measurement. Its visitor binds a different loopback port from the live app.
+pub fn prepare_route_probe(
+    paths: &Paths,
+    session: &Session,
+    preference: RoutePreference,
+    route_id: Option<u64>,
+    port: u16,
+) -> Result<()> {
+    anyhow::ensure!(port != 0 && !paths.session().exists() && !paths.config().exists(), "a route probe requires fresh state");
+    session.save(paths)?;
+    select_route(paths, session, preference, route_id)?;
+    let outcome = sync_with_route(paths, session, crate::DEFAULT_MODE)?;
+    anyhow::ensure!(matches!(outcome, SyncOutcome::Updated | SyncOutcome::Unchanged), "the selected route could not be synchronized");
+    let config = fs::read(paths.config())?;
+    if let Some(mut info) = visitor::read_info(paths) {
+        visitor::check_entry(paths)?;
+        let toml = fs::read_to_string(paths.visitor_toml())?;
+        let original = format!("bindPort = {}\n", info.bind_port);
+        anyhow::ensure!(toml.split_inclusive('\n').filter(|line| *line == original).count() == 1, "the visitor has no matching bind port");
+        let toml = toml.replacen(&original, &format!("bindPort = {port}\n"), 1);
+        info.bind_port = port;
+        write_atomic(&paths.visitor_toml(), toml.as_bytes(), true)?;
+        write_atomic(&paths.visitor_info(), &serde_json::to_vec(&info)?, true)?;
+        write_atomic(&paths.config(), &relay_config(&config, port)?, true)?;
+        visitor::check_entry(paths)?;
+    } else {
+        let outbound: serde_json::Value = serde_json::from_slice(&config)?;
+        let server = outbound.pointer("/outbounds/0/server").and_then(|value| value.as_str()).unwrap_or_default();
+        let loopback = server.eq_ignore_ascii_case("localhost") ||
+            server.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        anyhow::ensure!(!loopback && !preference.uses_relay(), "the selected route requires its own visitor");
+    }
+    Ok(())
 }

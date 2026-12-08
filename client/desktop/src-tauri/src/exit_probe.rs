@@ -1,10 +1,9 @@
 use crate::{geography, latency::EXIT_SETUP_BUDGET, sidecar, visitor_route, App};
-use ccproxy_core::{runtime, session::{Paths, Session}, supervisor::Status, sync::route_preference, visitor};
+use ccproxy_core::{runtime, session::{Paths, Session}, supervisor::Status, sync::{pinned_relay_id, route_preference}, visitor};
+pub(super) use ccproxy_core::probe::{fetch_text, public_ipv4};
 use serde::Serialize;
-use std::io::Read;
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -42,11 +41,13 @@ impl Target {
         let route = status.running_route()?;
         let info = visitor::read_info(paths);
         let active = visitor_route(info.as_ref());
-        if active != route_preference(paths, session) {
+        if active != route_preference(paths, session)
+            || pinned_relay_id(paths, session).is_some_and(|id| info.as_ref().is_none_or(|route| route.route_id != id))
+        {
             return None;
         }
         let relay = info.filter(|_| active.uses_relay());
-        let visitor_guard = if visitor::required(paths) {
+        let visitor_guard = if active.uses_relay() || visitor::required(paths) {
             let guard = visitor::guard_for_route(paths, status)?;
             let (state, _) = visitor::tunnel_view(paths, Some(guard))?;
             if state != "running" {
@@ -167,62 +168,20 @@ fn lookup(binary: &Path, config_path: &Path, fingerprint: &str) -> Option<(Ipv4A
         .find_map(|url| public_ipv4(&fetch_text(binary, &outbound, "egress", url, EXIT_SETUP_BUDGET)?).map(|ip| (ip, None)))
 }
 
-pub(super) fn fetch_text(binary: &Path, probe: &serde_json::Value, outbound: &str, url: &str, timeout: Duration) -> Option<String> {
-    let mut command = Command::new(binary);
-    command
-        .args(["-c", "stdin", "tools", "fetch", "--outbound", outbound, url])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    let mut child = command.spawn().ok()?;
-    if serde_json::to_writer(child.stdin.take().expect("piped stdin"), probe).is_ok() {
-        let start = Instant::now();
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => {
-                    let mut body = String::new();
-                    child.stdout.take()?.take(2049).read_to_string(&mut body).ok()?;
-                    return (body.len() <= 2048).then_some(body);
-                }
-                Ok(Some(_)) => return None,
-                Ok(None) if start.elapsed() < timeout => std::thread::sleep(Duration::from_millis(50)),
-                _ => break,
-            }
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    None
-}
-
-pub(super) fn public_ipv4(reply: &str) -> Option<Ipv4Addr> {
-    let ip: Ipv4Addr = reply.trim().parse().ok()?;
-    let reserved = matches!(
-        ip.octets(),
-        [0 | 224..=255, ..] | [100, 64..=127, ..] | [192, 0, 0, ..] | [198, 18..=19, ..]
-    );
-    (!reserved && !ip.is_private() && !ip.is_loopback() && !ip.is_link_local() && !ip.is_documentation()).then_some(ip)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_ready_multihop_visitor_can_verify_its_exit() {
-        use ccproxy_core::sync::{set_route_preference, RoutePreference};
+        use ccproxy_core::sync::{select_route, RoutePreference};
         use std::fs;
 
         let directory = tempfile::tempdir().unwrap();
         let paths = Paths::new(Some(directory.path().to_owned())).unwrap();
         let session = Session::new("https://cp.example".into(), "test-user".into(), "test-desktop".into(), "test-token".into());
         session.save(&paths).unwrap();
-        set_route_preference(&paths, &session, RoutePreference::RelayChain).unwrap();
+        select_route(&paths, &session, RoutePreference::RelayChain, Some(5)).unwrap();
 
         let pid = std::process::id();
         let mut status = Status {
@@ -235,9 +194,12 @@ mod tests {
             route_generation: 3,
             egress_fingerprint: Some("test-outbound".into()),
         };
-        for path in [paths.visitor_toml(), paths.visitor_ca(), paths.visitor_token()] {
-            fs::write(path, "test fixture").unwrap();
-        }
+        let write_visitor_files = || {
+            for path in [paths.visitor_toml(), paths.visitor_ca(), paths.visitor_token()] {
+                fs::write(path, "test fixture").unwrap();
+            }
+        };
+        write_visitor_files();
         let mut visitor_info = serde_json::json!({
             "proxy_name": "test-proxy",
             "bind_port": 20000,
@@ -262,9 +224,14 @@ mod tests {
         assert_eq!(target.relay, Some((5, 1)));
         assert_eq!(target.visitor_guard, Some(pid));
 
-        set_route_preference(&paths, &session, RoutePreference::Relay).unwrap();
+        select_route(&paths, &session, RoutePreference::Relay, Some(9)).unwrap();
         assert!(Target::new(&paths, &session, &status).is_none(), "a pending switch must not probe the previous route");
+        write_visitor_files();
         visitor_info["hops"] = serde_json::json!([]);
+        fs::write(paths.visitor_info(), visitor_info.to_string()).unwrap();
+        assert!(Target::new(&paths, &session, &status).is_none(), "a visitor for a different relay ID cannot verify the selected route");
+
+        visitor_info["route_id"] = serde_json::json!(9);
         fs::write(paths.visitor_info(), visitor_info.to_string()).unwrap();
         assert!(Target::new(&paths, &session, &status).is_some(), "a ready single hop still supports verification");
 
