@@ -294,3 +294,39 @@ pub fn sync_with_route(paths: &Paths, session: &Session, mode: &str) -> Result<S
         RoutePreference::Relay | RoutePreference::RelayChain => sync_with_relay(paths, session, mode),
     }
 }
+
+/// Fetch one real route into a fresh scratch directory for an unprivileged
+/// measurement. Its visitor binds a different loopback port from the live app.
+pub fn prepare_route_probe(
+    paths: &Paths,
+    session: &Session,
+    preference: RoutePreference,
+    route_id: Option<u64>,
+    port: u16,
+) -> Result<()> {
+    anyhow::ensure!(port != 0 && !paths.session().exists() && !paths.config().exists(), "a route probe requires fresh state");
+    session.save(paths)?;
+    select_route(paths, session, preference, route_id)?;
+    let outcome = sync_with_route(paths, session, crate::DEFAULT_MODE)?;
+    anyhow::ensure!(matches!(outcome, SyncOutcome::Updated | SyncOutcome::Unchanged), "the selected route could not be synchronized");
+    let config = fs::read(paths.config())?;
+    if let Some(mut info) = visitor::read_info(paths) {
+        visitor::check_entry(paths)?;
+        let toml = fs::read_to_string(paths.visitor_toml())?;
+        let original = format!("bindPort = {}\n", info.bind_port);
+        anyhow::ensure!(toml.split_inclusive('\n').filter(|line| *line == original).count() == 1, "the visitor has no matching bind port");
+        let toml = toml.replacen(&original, &format!("bindPort = {port}\n"), 1);
+        info.bind_port = port;
+        write_atomic(&paths.visitor_toml(), toml.as_bytes(), true)?;
+        write_atomic(&paths.visitor_info(), &serde_json::to_vec(&info)?, true)?;
+        write_atomic(&paths.config(), &relay_config(&config, port)?, true)?;
+        visitor::check_entry(paths)?;
+    } else {
+        let outbound: serde_json::Value = serde_json::from_slice(&config)?;
+        let server = outbound.pointer("/outbounds/0/server").and_then(|value| value.as_str()).unwrap_or_default();
+        let loopback = server.eq_ignore_ascii_case("localhost") ||
+            server.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+        anyhow::ensure!(!loopback && !preference.uses_relay(), "the selected route requires its own visitor");
+    }
+    Ok(())
+}

@@ -45,24 +45,20 @@ fn refreshing_hides_failed_and_expired_readings_and_retains_a_fresh_sample() {
         measuring: true,
         total: Reading { state: State::Timeout, ms: None, at_ms: Some(now - 100) },
         total_method: Some(TotalMethod::Https),
-        ingress: Reading { state: State::Ok, ms: Some(44.), at_ms: Some(now - 100) },
-        relay_links: vec![Reading { state: State::Timeout, ms: None, at_ms: Some(now - 100) }],
-        backhaul: Reading { state: State::Ok, ms: Some(47.), at_ms: Some(1) },
     };
 
     let view = last.snapshot(now);
     assert!(view.verified());
     assert_eq!(view.total.state, State::Pending);
     assert!(view.total_method.is_none());
-    assert_eq!(view.ingress.ms, Some(44.));
-    assert_eq!(view.relay_links[0].state, State::Pending);
-    assert_eq!(view.backhaul.state, State::Pending);
 
     last.measuring = false;
     let view = last.snapshot(now);
     assert_eq!(view.total.state, State::Timeout);
     assert!(matches!(view.total_method, Some(TotalMethod::Https)));
-    assert_eq!(view.backhaul.state, State::Stale);
+    last.total = Reading { state: State::Ok, ms: Some(44.), at_ms: Some(now - 100) };
+    assert_eq!(last.snapshot(now).total.ms, Some(44.));
+    assert_eq!(last.snapshot(now + 60_000).total.state, State::Stale);
 }
 
 fn required_path(name: &str) -> PathBuf {
@@ -173,4 +169,11 @@ fn old_controller_capabilities_are_rechecked_after_upgrade_or_sign_in() {
     assert!(entry.needs_refresh("second"));
     entry.checked -= Duration::from_secs(601);
     assert!(entry.needs_refresh("first"));
+}
+
+#[test]
+fn a_service_response_keeps_the_http_status_and_requires_complete_headers() {
+    use std::io::Cursor;
+    assert_eq!(super::response_status(&mut Cursor::new(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")).unwrap(), 403);
+    assert!(super::response_status(&mut Cursor::new(b"HTTP/1.1 403 Forbidden\r\n")).is_err());
 }
