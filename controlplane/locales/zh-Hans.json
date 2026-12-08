@@ -902,7 +902,13 @@
     "hosts": "台主机",
     "{count} banned": "{count} 个被封禁",
     "{count} need attention": "{count} 台需要处理",
-    "{count} syncing": "{count} 台同步中"
+    "{count} syncing": "{count} 台同步中",
+    "Danger zone": "危险操作",
+    "Heartbeat {time}": "心跳 {time}",
+    "Host sections": "主机分区",
+    "Overview": "概览",
+    "Rotating the token stops the agent until the install command runs again. Deleting removes the host and its egress IPs.": "轮换令牌后，Agent 会停止工作，直到重新运行安装命令。删除会移除主机及其出口 IP。",
+    "entry ports in use": "入口端口已用"
   },
   "serverMessages": {
     "a route name must have at most 64 characters and no control characters": "线路名称最多 64 个字符，且不能包含控制字符。",

@@ -401,6 +401,8 @@
   .dev-main { flex: 1; min-width: 0; display: grid; }
   .dev-main b { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dev-main .line { margin: 0; }
+  .tab-panel > .section:first-child, .tab-panel > .grid2:first-child { margin-top: 0; }
+  .host-tabs { margin: 0; }
   .danger-zone { margin-top: 10px; border: 1px solid color-mix(in srgb, var(--bad) 35%, transparent); border-radius: 10px; padding: 12px 14px; display: grid; gap: 8px; justify-items: start; }
   .drawer-body .toolbar { margin: 4px 0 0; }
   .drawer-head .avatar { width: 32px; height: 32px; font-size: 14px; }
@@ -2350,14 +2352,23 @@
     const probes = new Map(topo.ips.map((ip) => [ip.ip, ip.probes]));
     const onHost = users.filter((u) => u.host === name);
     updateAlertCount(topo.alerts || []);
+    const tabs = [["overview", tr("Overview")], ["ips", tr("Egress IPs") + " " + ips.length], ["users", tr("Users") + " " + onHost.length], ["routes", tr("Routes")]];
+    let tab = focus.get("section") === "relay" ? "routes" : tabs.some(([key]) => key === focus.get("tab")) ? focus.get("tab") : "overview";
+    const sync = agentHealth(agent);
+    setHealth(`<span class="${(node?.health || sync).tone}">● ${esc((node?.health || sync).label)}</span>
+      <span class="mono">${node?.p2p ? trHTML("P2P direct (XTCP)") : esc(publicEntryLabel(h))}</span>
+      <span><b>${h.users} / ${h.port_capacity}</b>${trHTML("entry ports in use")}</span>
+      <span><b>${ips.length}</b>${trHTML("egress IPs")}</span>
+      <span class="upd">${agent ? trHTML("Heartbeat {time}", { time: ago(agent.age) }) : trHTML("No heartbeat")} · ${esc(agent?.agent_version || tr("Unavailable"))}</span>`);
     $("#view").innerHTML = `
-      <div class="toolbar"><a href="#/hosts">${trHTML("All hosts")}</a>
-        ${node ? statusBadge(node.health) : ""}<span class="spacer"></span>
-        <button class="primary" id="edit" type="button">${trHTML("Edit host")}</button>
+      <div class="toolbar"><a class="link-button" href="#/hosts">← ${trHTML("All hosts")}</a>
+        <div class="seg-tabs host-tabs" role="tablist" aria-label="${trHTML("Host sections")}">${tabs.map(([key, label]) =>
+          `<button type="button" role="tab" data-host-tab="${key}" aria-selected="${tab === key}">${esc(label)}</button>`).join("")}</div>
+        <span class="spacer"></span>
         <button id="install" type="button">${trHTML("Install command")}</button>
-        <button id="rotate" type="button">${trHTML("Rotate agent token")}</button>
-        <button class="danger" id="del" type="button">${trHTML("Delete host")}</button>
+        <button class="primary" id="edit" type="button">${trHTML("Edit host")}</button>
       </div>
+      <div class="tab-panel" data-panel="overview">
       <div class="grid2 section">
         <section class="card"><h2>${trHTML(node?.p2p ? "Client entry" : "Public entry")}</h2><dl class="kv">
           ${node?.p2p ? `<dt>${trHTML("Mode")}</dt><dd>${trHTML("P2P direct (XTCP)")}</dd>
@@ -2378,19 +2389,30 @@
           <dt>${trHTML("Current config")}</dt><dd class="mono small">${esc(topo.server_config_etags[name] || "—")}</dd>
         </dl>${agent?.apply_error && !agent.in_sync ? '<p class="line">' + esc(agent.apply_error) + "</p>" : ""}</section>
       </div>
-      <section class="section" id="transport"><h2>${trHTML("Transport")}<span class="spacer"></span>
-          <button id="xtcp-edit" type="button">${xtcp.transport === "xtcp" ? tr("Edit XTCP") : tr("Configure XTCP")}</button>
-          ${xtcp.transport === "xtcp" ? `<button class="danger" id="xtcp-off" type="button">${trHTML("Use public entry")}</button>` : ""}</h2>
-        <div class="card">${xtcp.transport === "xtcp" ? `<dl class="kv">
-          <dt>${trHTML("Mode")}</dt><dd>${trHTML("XTCP through frps (direct connections only, no relay fallback)")}</dd>
-          <dt>frps</dt><dd class="mono">${trHTML("{server} (TLS name {name})", { server: endpoint(xtcp.server_addr, xtcp.server_port), name: xtcp.tls_server_name })}</dd>
-          <dt>${trHTML("CA")}</dt><dd class="small">${trHTML("{subject}, until {expiry}", { subject: xtcp.ca_subject || "—", expiry: xtcp.ca_not_after || "—" })}<br><span class="mono">SHA-256 ${esc(xtcp.ca_sha256 || "")}</span></dd>
-          <dt>${trHTML("Proxies")}</dt><dd>${xtcpMappingList(xtcp)}</dd>
-          <dt>${trHTML("Sync")}</dt><dd>${xtcpSync(xtcp)}</dd>
-          <dt>${trHTML("Exit host frpc")}</dt><dd>${xtcpState(xtcp)}</dd>
-          <dt>${trHTML("Credentials")}</dt><dd>${xtcp.has_auth_token ? tr("frps token set") : tr("no frps token")}, ${xtcp.has_secret_key ? tr("secret key set") : tr("no secret key")} ${trHTML("(never shown again)")}</dd>
-        </dl><p class="small muted">${trHTML(xtcp.sync?.agent_capable ? "The exit Agent applies XTCP changes on its next sync." : "The install command sets up frpc too. Run it again on the host after a change here.")}</p>`
-          : `<p class="muted">${trHTML("Public entry: clients connect to the public address above. Configure XTCP for a host behind NAT; the install command then also installs frpc.")}</p>`}</div></section>
+      <section class="section"><h2>${trHTML(node?.p2p ? "Direct latency" : "Entry probes")}</h2><div class="card">${hostEntry(node, topo.now)}</div></section>
+      <section class="section"><div class="danger-zone">
+          <b>${trHTML("Danger zone")}</b>
+          <div class="toolbar" style="margin:0"><button id="rotate" type="button">${trHTML("Rotate agent token")}</button>
+          <button class="danger" id="del" type="button">${trHTML("Delete host")}</button></div>
+          <span class="small muted">${trHTML("Rotating the token stops the agent until the install command runs again. Deleting removes the host and its egress IPs.")}</span>
+        </div></section>
+      </div>
+      <div class="tab-panel" data-panel="ips">
+      <section class="section"><h2>${trHTML("Egress IPs ({count})", { count: ips.length })}<span class="spacer"></span><button class="primary" id="add-ips" type="button">${trHTML("Add IPs")}</button></h2>
+        ${ipTable(ips, probes, topo.now, false)}</section>
+      </div>
+      <div class="tab-panel" data-panel="users">
+      <section class="section"><h2>${trHTML("Assigned users ({count})", { count: onHost.length })}</h2><div class="table-wrap">
+        <table><thead><tr><th>${trHTML("User")}</th><th>${trHTML("Mode")}</th><th>${trHTML("Egress IP")}</th><th>${trHTML("Entry port")}</th><th>${trHTML("Devices")}</th>${xtcp.transport === "xtcp" ? "<th></th>" : ""}</tr></thead><tbody>
+        ${onHost.sort((a, b) => a.port - b.port).map((u) => `<tr><td><a href="#/users/${enc(u.name)}">${esc(u.name)}</a></td>
+          <td>${u.mode === "shared" ? tr("Shared") : tr("Exclusive")}</td>
+          <td class="mono">${esc(u.egress_ip)}${onHost.filter((o) => o.egress_ip === u.egress_ip).length > 1 ? ` <span class="badge info">${trHTML("Shared")}</span>` : ""}</td><td class="mono">${u.port}</td>
+          <td>${u.devices.filter((device) => !device.revoked).length} / ${u.max_devices}</td>
+          ${xtcp.transport === "xtcp" ? `<td class="actions"><button class="link" data-visitor="${esc(u.name)}">${trHTML("Visitor config")}</button></td>` : ""}</tr>`).join("") ||
+          `<tr><td colspan="${xtcp.transport === "xtcp" ? 6 : 5}" class="empty">${trHTML("No users are assigned to this host.")}</td></tr>`}
+        </tbody></table></div></section>
+      </div>
+      <div class="tab-panel" data-panel="routes">
       <section class="section" id="relay"><h2 id="relay-title" tabindex="-1">${trHTML("Relay route")}<span class="spacer"></span>
           <button class="primary" id="relay-install" type="button">${trHTML("Install relay Agent")}</button>
           <button id="relay-refresh" type="button">${trHTML("Refresh")}</button>
@@ -2418,18 +2440,34 @@
           ${statusBadge(relayState({enabled: true, state: chain.state}))}` :
           trHTML("Use the topology to insert relays in forwarding order.")}</div>
       </section>
-      <section class="section"><h2>${trHTML(node?.p2p ? "Direct latency" : "Entry probes")}</h2><div class="card">${hostEntry(node, topo.now)}</div></section>
-      <section class="section"><h2>${trHTML("Egress IPs ({count})", { count: ips.length })}<span class="spacer"></span><button class="primary" id="add-ips" type="button">${trHTML("Add IPs")}</button></h2>
-        ${ipTable(ips, probes, topo.now, false)}</section>
-      <section class="section"><h2>${trHTML("Assigned users ({count})", { count: onHost.length })}</h2><div class="table-wrap">
-        <table><thead><tr><th>${trHTML("User")}</th><th>${trHTML("Mode")}</th><th>${trHTML("Egress IP")}</th><th>${trHTML("Entry port")}</th><th>${trHTML("Devices")}</th>${xtcp.transport === "xtcp" ? "<th></th>" : ""}</tr></thead><tbody>
-        ${onHost.sort((a, b) => a.port - b.port).map((u) => `<tr><td><a href="#/users/${enc(u.name)}">${esc(u.name)}</a></td>
-          <td>${u.mode === "shared" ? tr("Shared") : tr("Exclusive")}</td>
-          <td class="mono">${esc(u.egress_ip)}${onHost.filter((o) => o.egress_ip === u.egress_ip).length > 1 ? ` <span class="badge info">${trHTML("Shared")}</span>` : ""}</td><td class="mono">${u.port}</td>
-          <td>${u.devices.filter((device) => !device.revoked).length} / ${u.max_devices}</td>
-          ${xtcp.transport === "xtcp" ? `<td class="actions"><button class="link" data-visitor="${esc(u.name)}">${trHTML("Visitor config")}</button></td>` : ""}</tr>`).join("") ||
-          `<tr><td colspan="${xtcp.transport === "xtcp" ? 6 : 5}" class="empty">${trHTML("No users are assigned to this host.")}</td></tr>`}
-        </tbody></table></div></section>`;
+      <section class="section" id="transport"><h2>${trHTML("Transport")}<span class="spacer"></span>
+          <button id="xtcp-edit" type="button">${xtcp.transport === "xtcp" ? tr("Edit XTCP") : tr("Configure XTCP")}</button>
+          ${xtcp.transport === "xtcp" ? `<button class="danger" id="xtcp-off" type="button">${trHTML("Use public entry")}</button>` : ""}</h2>
+        <div class="card">${xtcp.transport === "xtcp" ? `<dl class="kv">
+          <dt>${trHTML("Mode")}</dt><dd>${trHTML("XTCP through frps (direct connections only, no relay fallback)")}</dd>
+          <dt>frps</dt><dd class="mono">${trHTML("{server} (TLS name {name})", { server: endpoint(xtcp.server_addr, xtcp.server_port), name: xtcp.tls_server_name })}</dd>
+          <dt>${trHTML("CA")}</dt><dd class="small">${trHTML("{subject}, until {expiry}", { subject: xtcp.ca_subject || "—", expiry: xtcp.ca_not_after || "—" })}<br><span class="mono">SHA-256 ${esc(xtcp.ca_sha256 || "")}</span></dd>
+          <dt>${trHTML("Proxies")}</dt><dd>${xtcpMappingList(xtcp)}</dd>
+          <dt>${trHTML("Sync")}</dt><dd>${xtcpSync(xtcp)}</dd>
+          <dt>${trHTML("Exit host frpc")}</dt><dd>${xtcpState(xtcp)}</dd>
+          <dt>${trHTML("Credentials")}</dt><dd>${xtcp.has_auth_token ? tr("frps token set") : tr("no frps token")}, ${xtcp.has_secret_key ? tr("secret key set") : tr("no secret key")} ${trHTML("(never shown again)")}</dd>
+        </dl><p class="small muted">${trHTML(xtcp.sync?.agent_capable ? "The exit Agent applies XTCP changes on its next sync." : "The install command sets up frpc too. Run it again on the host after a change here.")}</p>`
+          : `<p class="muted">${trHTML("Public entry: clients connect to the public address above. Configure XTCP for a host behind NAT; the install command then also installs frpc.")}</p>`}</div></section>
+      </div>`;
+    const showTab = (next) => {
+      tab = next;
+      $$("[data-host-tab]").forEach((button) => button.setAttribute("aria-selected", String(button.dataset.hostTab === tab)));
+      $$(".tab-panel").forEach((panel) => { panel.hidden = panel.dataset.panel !== tab; });
+      const query = new URLSearchParams(location.hash.split("?")[1] || "");
+      if (tab === "overview") query.delete("tab"); else query.set("tab", tab);
+      if (tab !== "routes") { query.delete("section"); query.delete("installation"); }
+      history.replaceState(null, "", "#/hosts/" + enc(name) + (query.toString() ? "?" + query : ""));
+    };
+    $(".host-tabs").addEventListener("click", (event) => {
+      const button = event.target.closest("[data-host-tab]");
+      if (button) showTab(button.dataset.hostTab);
+    });
+    showTab(tab);
     $("#edit").onclick = async () => {
       if (await form(tr("Edit host {host}", { host: name }), hostFields(h), (v) => api("PUT", "/admin/hosts/" + enc(name), hostBody(v)))) { toast(tr("Saved. The agent will apply the change on its next sync.")); route(); }
     };
