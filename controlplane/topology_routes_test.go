@@ -78,6 +78,34 @@ func TestTopologySeparatesPublicEntriesAndRelayRoutes(t *testing.T) {
 	if routes == nil || routes.P2P == nil || routes.P2P.ServerAddr != "coordinator.example.com" || routes.P2P.ServerPort != 7003 {
 		t.Fatalf("private exit direct route: %+v", routes)
 	}
+	if routes.P2P.RouteName != "" {
+		t.Fatalf("an unnamed direct route has a label: %+v", routes.P2P)
+	}
+
+	// The direct route's name is a console label: it survives a settings save and leaves frpc alone.
+	generation := func() (g int64) {
+		t.Helper()
+		require(t, s.pool.QueryRow(ctx, "SELECT desired_generation FROM host_xtcp WHERE host=$1", "private-exit").Scan(&g))
+		return g
+	}
+	before := generation()
+	installRequest(t, handler, "PUT", "/admin/hosts/private-exit/xtcp/name", testAdminToken, object{"name": "  Home broadband  "}, 204)
+	if after := generation(); after != before {
+		t.Fatalf("renaming the direct route changed the frpc generation from %d to %d", before, after)
+	}
+	installRequest(t, handler, "PUT", "/admin/hosts/private-exit/xtcp", testAdminToken,
+		object{"server_addr": "coordinator.example.com", "local_port": 20440, "ca_pem": ca, "auth_token": xtcpToken}, 200)
+	if p2p := read().Routes["private-exit"].P2P; p2p.RouteName != "Home broadband" {
+		t.Fatalf("direct route name after a settings save: %+v", p2p)
+	}
+	installRequest(t, handler, "PUT", "/admin/hosts/private-exit/xtcp/name", testAdminToken, object{"name": strings.Repeat("x", 65)}, 400)
+	installRequest(t, handler, "PUT", "/admin/hosts/private-exit/xtcp/name", testAdminToken, object{"name": "a\nb"}, 400)
+	installRequest(t, handler, "PUT", "/admin/hosts/missing-exit/xtcp/name", testAdminToken, object{"name": "x"}, 404)
+	installRequest(t, handler, "PUT", "/admin/hosts/private-exit/xtcp/name", testAdminToken, object{"name": ""}, 204)
+	if p2p := read().Routes["private-exit"].P2P; p2p.RouteName != "" {
+		t.Fatalf("an empty name did not clear the label: %+v", p2p)
+	}
+
 	if r := routes.Relay; r == nil || r.LineID != line.LineID || r.State != "ready" ||
 		r.Latency == nil || r.Latency.RTT == nil || *r.Latency.RTT != 14.5 {
 		t.Fatalf("private exit relay: %+v", r)

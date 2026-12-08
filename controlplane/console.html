@@ -301,6 +301,8 @@
   .direct { flex: 1; display: flex; justify-content: center; }
   .direct span { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 2px 10px; font-size: 12px; color: var(--muted); }
   .direct span b { color: var(--ink); font-weight: 600; margin-right: 6px; }
+  .direct .nm { border-radius: 4px; padding: 0 3px; outline: none; cursor: text; }
+  .direct .nm[contenteditable="true"] { background: var(--panel); box-shadow: 0 0 0 1.5px var(--accent); }
   .direct span.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent); }
   .route.off .rlabel .nm { color: var(--muted); text-decoration: line-through; }
   .route.off .track { height: 34px; padding-left: 56px; }
@@ -1367,7 +1369,7 @@
       const enabled = lines.filter((line) => line.enabled);
       const isSelected = selected?.host === host.name;
       const direct = p2p
-        ? `<span><b>${trHTML("P2P direct")}</b>${trHTML("frps")} <span class="mono">${esc(endpoint(p2p.server_addr, p2p.server_port))}</span>${directNow.label ? " " + statusBadge(directNow) : ""}</span>`
+        ? `<span><b class="nm" data-rename-direct title="${trHTML("Double-click to rename")}">${p2p.display_name ? esc(p2p.display_name) : trHTML("P2P direct")}</b>${p2p.display_name ? trHTML("P2P direct") + " · " : ""}${trHTML("frps")} <span class="mono">${esc(endpoint(p2p.server_addr, p2p.server_port))}</span>${directNow.label ? " " + statusBadge(directNow) : ""}</span>`
         : `<span class="${entry ? "" : "warn"}"><b>${trHTML("Public direct")}</b><span class="mono">${esc(publicEntryLabel(host, entry?.port))}</span>${entry ? "" : " · " + trHTML("No assigned entry port")}</span>`;
       const standby = standbyOf(node).map((relay) => `<button type="button" class="chip" draggable="true" data-drag="standby" data-id="${esc(relay.installation_id)}" data-host="${esc(host.name)}"
           title="${trHTML("Drag onto a route, or onto the exit to start a new route")}"><span class="grip">${icon("grip")}</span><b>${esc(relay.name)}</b>
@@ -1435,7 +1437,7 @@
 
     // Focus survives a redraw: find the same control again by its data attributes.
     const focusKey = (el) => {
-      const item = el.closest("button, [data-rename]");
+      const item = el.closest("button, [data-rename], [data-rename-direct]");
       if (!item) return null;
       return Array.from(item.attributes).filter((attr) => attr.name.startsWith("data-") && !["data-tone"].includes(attr.name))
         .map((attr) => `[${attr.name}="${CSS.escape(attr.value)}"]`).join("");
@@ -1771,9 +1773,22 @@
       };
     }
 
+    // What a name label renames: a relay route, or the host's P2P direct route.
+    function renameTarget(label) {
+      const host = label.closest(".band").dataset.host;
+      if (label.hasAttribute("data-rename-direct")) {
+        const p2p = nodeOf(host)?.p2p;
+        return p2p && { key: host + ":direct", name: p2p.display_name || tr("P2P direct"), path: "/admin/hosts/" + enc(host) + "/xtcp/name" };
+      }
+      const line = lineOf(host, label.dataset.rename);
+      if (!line) return null;
+      const id = line.chain?.id || line.relay.line_id;
+      return { key: line.key, name: line.name, path: "/admin/hosts/" + enc(line.host) + "/relay-paths/" + enc(id) + (line.chain?.id ? "?route=chain" : "") };
+    }
+
     function startRename(label) {
       if (!label) return;
-      const line = lineOf(label.closest(".band").dataset.host, label.dataset.rename);
+      const line = renameTarget(label);
       if (!line) return;
       editing = true;
       label.contentEditable = "true";
@@ -1790,9 +1805,7 @@
         editing = false;
         const value = label.textContent.trim();
         if (cancelled || value === line.name) { label.textContent = line.name; if (pending) draw(); return; }
-        const id = line.chain?.id || line.relay.line_id;
-        const path = "/admin/hosts/" + enc(line.host) + "/relay-paths/" + enc(id) + (line.chain?.id ? "?route=chain" : "");
-        await change([line.key], () => api("PUT", path, {name: value}),
+        await change([line.key], () => api("PUT", line.path, {name: value}),
           value ? tr("Route renamed to {route}.", {route: value}) : tr("Route name reset."));
       };
     }
@@ -1868,7 +1881,7 @@
       if (exit) select({kind: "host", host: exit.dataset.host});
     });
     bands.addEventListener("dblclick", (event) => {
-      const label = event.target.closest("[data-rename]");
+      const label = event.target.closest("[data-rename], [data-rename-direct]");
       if (label && label.contentEditable !== "true") startRename(label);
     });
     const outside = (event) => { if (!event.target.closest(".pop, [data-insert], [data-route-menu]")) closePop(); };

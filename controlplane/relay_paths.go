@@ -121,6 +121,38 @@ func (a *api) deviceRelayPaths(req *apiRequest) (response, error) {
 	return ok(paths, err)
 }
 
+// routeNameOf reads the {name} body shared by the route rename endpoints. An empty name clears the label.
+func routeNameOf(req *apiRequest) (string, error) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := req.decode(&body, "name"); err != nil {
+		return "", err
+	}
+	name := strings.TrimSpace(body.Name)
+	if utf8.RuneCountInString(name) > 64 || strings.ContainsFunc(name, unicode.IsControl) {
+		return "", failure(400, "a route name must have at most 64 characters and no control characters")
+	}
+	return name, nil
+}
+
+// The direct route's name is a console label only, like a relay route's: the frpc
+// configuration and its generation do not change.
+func (a *api) xtcpRename(req *apiRequest) (response, error) {
+	name, err := routeNameOf(req)
+	if err != nil {
+		return response{}, err
+	}
+	err = a.store.write(req.Context(), func(tx pgx.Tx) error {
+		tag, err := tx.Exec(req.Context(), "UPDATE host_xtcp SET route_name=$2 WHERE host=$1", req.PathValue("name"), name)
+		if err == nil && tag.RowsAffected() == 0 {
+			return failure(404, "direct route not found")
+		}
+		return err
+	})
+	return noContent, err
+}
+
 // A display name does not participate in the transport revision, proxy credentials,
 // or the fingerprints used by the exit and visitor.
 func (a *api) relayPathRename(req *apiRequest) (response, error) {
@@ -128,15 +160,9 @@ func (a *api) relayPathRename(req *apiRequest) (response, error) {
 	if err != nil || id < 1 {
 		return response{}, failure(404, "relay route not found")
 	}
-	var body struct {
-		Name string `json:"name"`
-	}
-	if err := req.decode(&body, "name"); err != nil {
+	name, err := routeNameOf(req)
+	if err != nil {
 		return response{}, err
-	}
-	name := strings.TrimSpace(body.Name)
-	if utf8.RuneCountInString(name) > 64 || strings.ContainsFunc(name, unicode.IsControl) {
-		return response{}, failure(400, "a route name must have at most 64 characters and no control characters")
 	}
 
 	query := "UPDATE host_relay SET route_name=$3 WHERE host=$1 AND line_id=$2"
