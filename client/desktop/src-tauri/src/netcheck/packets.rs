@@ -3,7 +3,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket}
 use std::time::{Duration, Instant};
 
 const UDP_TIMEOUT: Duration = Duration::from_millis(1800);
-const STUN_COOKIE: [u8; 4] = 0x2112_A442_u32.to_be_bytes();
+use ccproxy_core::probe::stun::{stun_address, STUN_COOKIE};
 const GOOGLE_DNS: [u8; 4] = [8, 8, 8, 8];
 const CLOUDFLARE_DNS: [u8; 4] = [1, 1, 1, 1];
 
@@ -63,57 +63,6 @@ pub(super) fn stun(host: &'static str, port: u16, family: u8) -> NetworkReading 
     })();
     row.error = result.err();
     row
-}
-
-fn stun_address(packet: &[u8], transaction: &[u8]) -> Option<IpAddr> {
-    if packet.get(..2)? != [1, 1]
-        || packet.get(4..8)? != STUN_COOKIE
-        || packet.get(8..20)? != transaction
-    {
-        return None;
-    }
-    let end = 20 + usize::from(word(packet, 2)?);
-    let packet = packet.get(..end)?;
-    let mut cursor = 20;
-    let mut mapped = None;
-    while cursor < end {
-        let kind = word(packet, cursor)?;
-        let length = usize::from(word(packet, cursor + 2)?);
-        let body = packet.get(cursor + 4..cursor + 4 + length)?;
-        cursor += 4 + length.next_multiple_of(4);
-        if cursor > end {
-            return None;
-        }
-        let xor = matches!(kind, 0x0020 | 0x8020);
-        if !xor && kind != 0x0001 {
-            continue;
-        }
-        let size = match body.get(1)? {
-            1 => 4,
-            2 => 16,
-            _ => continue,
-        };
-        let mut address = [0; 16];
-        address[..size].copy_from_slice(body.get(4..size + 4)?);
-        if xor {
-            for (byte, mask) in address[..size]
-                .iter_mut()
-                .zip(STUN_COOKIE.iter().chain(transaction))
-            {
-                *byte ^= mask;
-            }
-        }
-        let ip = if size == 4 {
-            IpAddr::V4(Ipv4Addr::from(<[u8; 4]>::try_from(&address[..4]).ok()?))
-        } else {
-            IpAddr::V6(Ipv6Addr::from(address))
-        };
-        if xor {
-            return Some(ip);
-        }
-        mapped = Some(ip);
-    }
-    mapped
 }
 
 enum Answer {

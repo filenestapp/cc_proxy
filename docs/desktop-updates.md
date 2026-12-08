@@ -62,10 +62,12 @@ For a Windows packaging correction before the version is published, the `windows
 rebuilds both signed NSIS installers. Reuse the other platforms' artifacts only if their
 source and build configuration match, and regenerate the manifest with the verified replacement files.
 
-The same workflow produces separate `aifree-cli-<version>-linux-x86_64` and `aifree-cli-<version>-linux-arm64`
-artifacts. Publish their archives and checksum files together at versioned HTTPS URLs under `/cli/`. Link those
-URLs from the server CLI download entry. The [client instructions](../client/README.md) describe the SSH install
-and service setup.
+The desktop workflow also builds standalone Linux CLI archives using `cli-release.yml`. For a CLI-only release,
+dispatch that workflow on `main`, then publish the two verified archives and their checksums at
+`/cli/releases/<version>/linux-<arch>/` on the download host. Publish the tagged read-only script at
+`/cli/releases/<version>/doctor.sh` and point both marketing download pages to the new files. Publish a GitHub
+release tagged `cli/v<version>` and keep the desktop release as GitHub's latest by passing `--latest=false`.
+The [client instructions](../client/README.md) describe the SSH install and service setup.
 
 On Linux, Tauri selects the updater payload that matches the installed bundle type. An AppImage
 replaces the AppImage. A Debian installation uses `pkexec` to run `dpkg`, so the desktop user may

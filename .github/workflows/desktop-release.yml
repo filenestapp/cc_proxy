@@ -302,49 +302,9 @@ jobs:
 
   cli:
     if: ${{ github.ref == 'refs/heads/main' && !inputs.windows_only }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-musl
-            arch: x86_64
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-            arch: arm64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    env:
-      RUSTUP_TOOLCHAIN: stable
-      RELEASE_VERSION: ${{ inputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Linux musl toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup target add ${{ matrix.target }}
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
-      - name: Package the standalone CLI
-        run: client/cli/package-linux.sh "$RELEASE_VERSION" ${{ matrix.target }} dist
-      - name: Verify the archive and version
-        working-directory: dist
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          package="aifree-cli-$RELEASE_VERSION-linux-$ARCH"
-          sha256sum -c "$package.tar.gz.sha256"
-          tar -xzf "$package.tar.gz"
-          "$package/aifree" --version | grep -Fx "aifree $RELEASE_VERSION"
-          "$package/aifree" --help
-          "$package/sing-box" version
-          "$package/frpc" --version
-      - uses: actions/upload-artifact@v4
-        with:
-          name: aifree-cli-${{ inputs.version }}-linux-${{ matrix.arch }}
-          path: dist/*.tar.gz*
-          if-no-files-found: error
-          retention-days: 30
+    uses: ./.github/workflows/cli-release.yml
+    with:
+      version: ${{ inputs.version }}
 
   manifest:
     if: ${{ github.ref == 'refs/heads/main' && !inputs.windows_only }}

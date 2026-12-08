@@ -6,6 +6,8 @@ Default: the public Direct/Relay regression (exit on a shared network, Direct, r
 --nat: the exit sits behind an explicit test-owned NAT gateway on a home bridge without Docker masquerade. It
 reaches the control plane and the relay only by outbound connections through the gateway; inbound forwarding stays
 closed for the whole run. The destination must observe the gateway's public IPv4 for relayed application requests.
+
+--headless-cli: run the Linux CLI on the default lab with a real TUN and a separate unprivileged client user.
 """
 
 import argparse
@@ -395,10 +397,157 @@ class Lab:
             for interface in ("eth0", "eth1"):
                 self.exec(frps, "tc", "qdisc", "del", "dev", interface, "root", check=False)
 
-    def run(self, native_frpc, native_singbox, delay_check):
+    def headless_cli(self, bins, front, back, exit_ip, image, route_name):
+        doctor = ROOT / "client/cli/doctor.sh"
+        client = self.start(
+            "headless",
+            front,
+            ["sleep", "infinity"],
+            [
+                "--init", "--cap-add", "NET_ADMIN", "--device", "/dev/net/tun",
+                "-v", f"{bins}:/bin/lab:ro",
+                "-v", f"{doctor}:/doctor.sh:ro",
+            ],
+            image=image,
+        )
+        command("docker", "network", "connect", back, client)
+        # Use an off-link resolver so application lookups enter the real TUN. Keep the fixture
+        # control plane and FRP endpoint resolvable while the TUN is being replaced.
+        cp_ip = self.address(self.prefix + "-local-cp", back)
+        relay_ip = self.address(self.prefix + "-frps", front)
+        self.exec(
+            client, "sh", "-ec",
+            'printf "%s local-cp\n%s frps\n" "$1" "$2" >> /etc/hosts; '
+            'printf "nameserver 192.0.2.53\noptions timeout:1 attempts:1\n" > /etc/resolv.conf',
+            "sh", cp_ip, relay_ip,
+        )
+        endpoint = "http://local-cp:8080"
+        self.exec(client, "install", "-d", "-m", "0755", "/opt/aifree")
+        self.exec(client, "install", "-m", "0755", "/bin/lab/aifree", "/bin/lab/sing-box", "/bin/lab/frpc", "/opt/aifree")
+        self.exec(client, "useradd", "-m", "routeqa")
+        state = "/home/routeqa/aifree"
+        sudoers = (
+            "routeqa ALL=(root) NOPASSWD: /opt/aifree/aifree "
+            f"^--state-dir {state} tunnel --singbox /opt/aifree/sing-box "
+            "--heartbeat-timeout 60 --connection-id [0-9a-f]{32}$\n"
+        )
+        self.exec(client, "sh", "-ec", 'umask 022; printf "%s" "$1" > /etc/sudoers.d/aifree-routeqa; chmod 0440 /etc/sudoers.d/aifree-routeqa', "sh", sudoers)
+
+        def cli(*args):
+            return self.exec(client, "runuser", "-u", "routeqa", "--", "/opt/aifree/aifree", "--state-dir", state, *args).stdout
+
+        report = self.exec(client, "bash", "/doctor.sh", "--server", endpoint).stdout
+        assert "Control plane: HTTP 200" in report and "TUN device: present" in report
+        first = json.loads(cli("doctor", "--server", endpoint, "--json"))
+        assert any(row["name"] == "session" and row["outcome"] == "skipped" for row in first["checks"])
+        self.exec(client, "test", "!", "-e", state)
+        print("PASS standalone doctor and signed-out JSON report on headless Linux", flush=True)
+
+        command("docker", "exec", "-i", client, "runuser", "-u", "routeqa", "--",
+                "/opt/aifree/aifree", "--state-dir", state, "login", "--server", endpoint,
+                "--user", "fixture", "--device", "headless-cli", input="fixture-only-password\n")
+        routes = json.loads(cli("routes", "list", "--json"))
+        direct = next(route for route in routes if route["key"] == "direct")
+        relay = next(route for route in routes if route["name"] == route_name)
+        assert direct["selected"] and direct["ready"] and relay["ready"]
+        command("docker", "exec", "-d", client,
+                "sh", "-c", 'exec "$@" > /tmp/aifree-headless.log 2>&1', "sh", "runuser", "-u", "routeqa", "--",
+                "/opt/aifree/aifree", "--state-dir", state, "connect", "--interval", "600")
+
+        def current():
+            return json.loads(self.exec(client, "cat", "/var/lib/ccproxy/status.json").stdout)
+
+        def reaches_exit(path):
+            lookup = self.exec(client, "getent", "ahostsv4", "target.test", check=False)
+            candidates = lookup.stdout.split()
+            assert candidates and ipaddress.ip_address(candidates[0]) in ipaddress.ip_network("198.18.0.0/15"), (
+                f"Rule DNS did not return a FakeIP: {lookup.stdout.strip() or lookup.stderr.strip()}"
+            )
+            result = self.exec(client, "curl", "-q", "--noproxy", "*", "-fsS", "--max-time", "5",
+                               "http://target.test:8080" + path, check=False)
+            assert result.returncode == 0 and result.stdout.strip() == exit_ip, (
+                f"Unexpected application source: {result.stdout.strip() or result.stderr.strip()}"
+            )
+            logs = command("docker", "logs", self.prefix + "-destination").stdout
+            return set(destination_saw(logs, path)) == {exit_ip}
+
+        try:
+            wait_for("CLI direct tunnel", lambda: "tunnel: running" in cli("status") and reaches_exit("/cli-direct"))
+        except RuntimeError as error:
+            log = self.exec(client, "tail", "-20", "/tmp/aifree-headless.log", check=False).stdout
+            status = cli("status")
+            raise RuntimeError(f"Headless application traffic was not verified.\n{status}\n{log}") from error
+        initial = current()
+        self.exec(client, "ip", "link", "show", "dev", "tun-aifree")
+        print("PASS direct application traffic through the real TUN with the assigned exit", flush=True)
+
+        cli("routes", "select", relay["name"])
+        try:
+            wait_for("relay hot switch", lambda: "tunnel: running" in cli("status")
+                     and current()["route_generation"] > initial["route_generation"] and reaches_exit("/cli-relay"))
+        except RuntimeError as error:
+            status = cli("status")
+            visitor = self.exec(client, "cat", f"{state}/visitor-status.json", check=False).stdout
+            raise RuntimeError(f"Headless relay traffic was not verified.\n{status}\n{visitor}") from error
+        via_relay = current()
+        assert via_relay["connection_id"] == initial["connection_id"]
+        assert via_relay["egress_fingerprint"] != initial["egress_fingerprint"]
+        assert any(row["selected"] and row["key"] == relay["key"] for row in json.loads(cli("routes", "list", "--json")))
+        peering = self.exec(self.prefix + "-frps", "ss", "-tnH").stdout
+        assert self.address(client, front) in established_peers(peering, 7003)
+        print(f"PASS live switch to the named relay and independent application exit {exit_ip}", flush=True)
+
+        def measure():
+            result = json.loads(cli("routes", "test", "--json"))
+            readings = result["readings"]
+            if not all(row["state"] == "ok" and row["ms"] > 0 for row in readings) or len(readings) != len(routes):
+                raise RuntimeError(f"Unexpected route readings: {result}")
+            return result
+
+        timings = wait_for("independent direct and relay latency", measure, 30)
+        assert timings["method"] == "exit"
+        samples = [row["ms"] for row in timings["readings"]]
+        assert samples == sorted(samples)
+        single = json.loads(cli("routes", "test", relay["name"], "--json"))
+        assert len(single["readings"]) == 1 and single["readings"][0]["state"] == "ok"
+        assert single["readings"][0]["route"]["key"] == relay["key"]
+        assert current()["route_generation"] == via_relay["route_generation"]
+        assert any(row["selected"] and row["key"] == relay["key"] for row in json.loads(cli("routes", "list", "--json")))
+        readings = ", ".join(f"{row['route']['name']} {row['ms']:.2f} ms" for row in timings["readings"])
+        print(f"PASS independent exit RTT while retaining the live connection ({readings})", flush=True)
+
+        assigned = json.loads(cli("doctor", "--json"))
+        for check in ("session", "tunnel", "control_plane"):
+            assert any(row["name"] == check and row["outcome"] == "pass" for row in assigned["checks"])
+        print("PASS authenticated doctor with a running tunnel", flush=True)
+        blocked = f"{cp_ip}/32"
+        self.exec(client, "ip", "route", "add", "unreachable", blocked)
+        try:
+            cli("routes", "select", "direct")
+            wait_for(
+                "CLI observes a temporary control-plane outage while switching",
+                lambda: "config check failed:" in self.exec(client, "cat", "/tmp/aifree-headless.log").stdout,
+                15,
+            )
+        finally:
+            self.exec(client, "ip", "route", "del", "unreachable", blocked)
+        wait_for("direct hot switch", lambda: "tunnel: running" in cli("status")
+                 and current()["route_generation"] > via_relay["route_generation"] and reaches_exit("/cli-direct-again"))
+        assert current()["connection_id"] == initial["connection_id"]
+        assert current()["egress_fingerprint"] == initial["egress_fingerprint"]
+        cli("disconnect")
+        wait_for("headless disconnect", lambda: self.exec(client, "ip", "link", "show", "dev", "tun-aifree", check=False).returncode != 0)
+        print("PASS live switch back to Direct after control-plane recovery and clean TUN removal", flush=True)
+
+    def run(self, native_frpc, native_singbox, delay_check, headless_image=None):
         d = self.directory
         bins, tls = d / "bin", d / "tls"
-        front, back = self.network("front"), self.network("back")
+        if headless_image:
+            # Docker's default IPAM can use 172.19.0.0/16, which overlaps the client's 172.19.0.0/30 TUN.
+            front = self.network("front", "--subnet", "10.203.22.0/24")
+            back = self.network("back", "--subnet", "10.203.23.0/24")
+        else:
+            front, back = self.network("front"), self.network("back")
         pg = self.start(
             "pg",
             back,
@@ -641,6 +790,12 @@ class Lab:
         summary = self.request("/v1/relay-route?view=summary", token)
         assert summary["exit_state"] == "ready" and "secret_key" not in summary
         print("PASS authenticated exit registration and scoped desktop discovery", flush=True)
+
+        if headless_image:
+            route_name = "Lab transit"
+            self.request(f"/admin/hosts/exit/relay-paths/{summary['id']}", self.admin,
+                         {"name": route_name}, "PUT")
+            return self.headless_cli(bins, front, back, exit_ip, headless_image, route_name)
 
         cfg = str(client_dir / "probe.json")
 
@@ -1369,6 +1524,9 @@ def main():
     )
     parser.add_argument("--native-frpc", type=Path, help="also test the native desktop probe implementation")
     parser.add_argument("--native-sing-box", type=Path, help="native sing-box paired with --native-frpc")
+    parser.add_argument("--headless-cli", type=Path, help="exercise a rebuilt Linux CLI instead of the desktop fixture")
+    parser.add_argument("--headless-image", default="ccx-desktop:latest",
+                        help="Debian CLI test image with bash, curl, iproute2, procps, sudo and useradd")
     parser.add_argument(
         "--delay-check",
         action="store_true",
@@ -1386,6 +1544,8 @@ def main():
         parser.error("pass both native binaries together")
     if args.nat and (args.native_frpc or args.delay_check):
         parser.error("the timing options run on the default public baseline, not with --nat")
+    if args.headless_cli and (args.nat or args.native_frpc or args.delay_check):
+        parser.error("--headless-cli runs on the plain relay lab")
     if not args.nat and (args.nat_image or args.evidence or args.managed):
         parser.error("--nat-image, --evidence and --managed require --nat")
     arch = command("docker", "info", "--format", "{{.Architecture}}").stdout.strip()
@@ -1397,6 +1557,8 @@ def main():
         tls.mkdir()
         extract_pinned(args.assets, bins, "frpc.json", arch, ["frpc", "frps"])
         extract_pinned(args.assets, bins, "sing-box.json", arch, ["sing-box"])
+        if args.headless_cli:
+            shutil.copy2(args.headless_cli, bins / "aifree")
         certificates(tls)
         env = {**os.environ, "CGO_ENABLED": "0", "GOOS": "linux", "GOARCH": arch}
         for name, module in (("cp", "controlplane"), ("agent", "egress/agent")):
@@ -1412,7 +1574,8 @@ def main():
             if args.nat:
                 lab.run_nat()
             else:
-                lab.run(args.native_frpc, args.native_sing_box, args.delay_check)
+                lab.run(args.native_frpc, args.native_sing_box, args.delay_check,
+                        args.headless_image if args.headless_cli else None)
             outcome = "passed"
         except Exception:
             # Restrict diagnostics to generated lab services and redact disposable credentials.

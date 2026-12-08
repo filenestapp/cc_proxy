@@ -107,13 +107,18 @@ pub struct Paths {
 }
 
 impl Paths {
-    pub fn new(dir: Option<PathBuf>) -> Result<Self> {
+    pub fn resolve(dir: Option<PathBuf>) -> Result<Self> {
         let dir = match dir {
             Some(d) => d,
             None => dirs::config_dir().context("no config directory on this system")?.join("cc-proxy"),
         };
-        fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         Ok(Paths { dir })
+    }
+
+    pub fn new(dir: Option<PathBuf>) -> Result<Self> {
+        let paths = Self::resolve(dir)?;
+        fs::create_dir_all(&paths.dir).with_context(|| format!("creating {}", paths.dir.display()))?;
+        Ok(paths)
     }
     pub fn session(&self) -> PathBuf { self.dir.join("session.json") }
     pub fn config(&self) -> PathBuf { self.dir.join("sing-box.json") }

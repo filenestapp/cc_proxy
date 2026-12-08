@@ -41,6 +41,51 @@ The login command prompts without echoing the password. In a script, pipe the pa
 
 `connect` runs in the foreground and supports both public and XTCP exits. Stop it with Ctrl-C or `aifree disconnect` from another terminal. An XTCP connection reports running after its visitor establishes the direct path. A revoked device loses its session and the tunnel stops. Existing scripts can switch to the `aifree` executable and retain `login --server`, `up`, `sync`, `status`, and `logout` syntax. `up` retains the legacy privileged, manually managed tunnel behavior. `CCPROXY_PASSWORD` remains an accepted login environment variable.
 
+### Collect a read-only report
+
+The Linux archive includes `doctor.sh`. It also runs on a machine without aifree when Bash and curl are available.
+
+```sh
+bash ./doctor.sh
+aifree doctor
+aifree doctor --json
+```
+
+The script checks the TUN device, proxy environment, control-plane route, and DNS, TCP, TLS, and HTTP timing. The
+command also reads the saved device session and live tunnel status. With an active connection, it compares the assigned
+and observed exit, reports IPv4 STUN, and checks the system HTTPS path to Claude, ChatGPT, Gemini, and Grok. Public exit
+addresses in the report are masked. An HTTP status proves the host replied. Traces with a verified address also show
+whether the domain followed the configured route.
+
+Both entries accept `--server URL` to test another control plane. Use the service user and its `--state-dir` with
+`aifree doctor` to include that session in the report. The JSON report marks completed, failed, and skipped checks.
+
+### Manage routes from the terminal
+
+```sh
+aifree routes list
+aifree routes select direct
+aifree routes select 17
+aifree routes test
+aifree routes test 17 --json
+```
+
+Use a route ID from the list or an exact, unique display name. A running CLI controller applies a new selection in
+the foreground connection. The selected route is saved for the next connection when the client is idle. Check
+`aifree status` or `aifree doctor` for the applied path.
+
+`routes test` compares ready routes through separate temporary visitors and leaves the selected route in place.
+The report identifies the method used for the comparison. It uses the exit-local round trip when the control plane
+supports the responder and HTTPS through the exit otherwise. Failed measurements identify the stage that failed.
+
+To exercise the CLI against the isolated relay lab, use a Linux binary for Docker's architecture and stage the
+official pinned relay and sing-box archives. The lab uses the `ccx-tools` and `ccx-desktop` images from the XTCP
+suite and needs Docker to expose `/dev/net/tun` to the test client.
+
+```sh
+controlplane/test/relay/run-e2e.sh --assets "$RELAY_LINUX_ARCHIVES" --headless-cli "$AIFREE_LINUX_BINARY"
+```
+
 ### Run with systemd
 
 Use a dedicated, unprivileged service account and a state directory owned by that account. Use the same state directory for login and service commands.

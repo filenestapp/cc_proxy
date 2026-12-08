@@ -26,6 +26,7 @@ AIFREE_RELEASE_VERSION="$version" AIFREE_SIDECAR_DIR="$work/sidecars" \
 for executable in aifree sing-box frpc; do
   install -m 755 "$work/sidecars/$executable-$target" "$work/$package/$executable"
 done
+install -m 755 "$here/doctor.sh" "$work/$package/doctor.sh"
 archive="$package.tar.gz"
 python3 - "$work/$package" "$out/$archive" <<'PYTHON'
 from pathlib import Path

@@ -1,0 +1,76 @@
+.cli-downloads {
+  margin: 32px 0;
+  padding: clamp(16px, 3vw, 28px);
+  border: 1px solid var(--line, var(--mist));
+  border-radius: var(--radius, var(--r));
+  background: var(--white, #fff);
+  scroll-margin-top: 80px;
+}
+
+.cli-downloads h2,
+.cli-downloads h3 {
+  margin: 0 0 8px;
+  font-size: 1.3rem;
+}
+
+.cli-downloads h2 span {
+  margin-inline-start: 8px;
+  color: var(--muted, var(--slate));
+  font-size: .88rem;
+  font-weight: 500;
+}
+
+.cli-downloads .cli-archives {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin: 16px 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.cli-archives li,
+.cli-doctor-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.cli-doctor {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line, var(--mist));
+}
+
+.cli-doctor-header {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.cli-doctor-header h3 { margin: 0; }
+.cli-doctor button { background: transparent; cursor: pointer; }
+
+.cli-doctor pre {
+  margin: 12px 0 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--wash, var(--paper));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cli-doctor pre code {
+  padding: 0;
+  background: transparent;
+  font-family: ui-monospace, monospace;
+  font-size: .9rem;
+}
+
+.cli-copy-result {
+  margin: 0;
+  color: var(--muted, var(--slate));
+  font-size: .9rem;
+}
+
+.cli-copy-result:not(:empty) { margin-top: 6px; }
