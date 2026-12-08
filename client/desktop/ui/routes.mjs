@@ -12,11 +12,12 @@ export function routeSelection(value) {
 function routeOptions(route, translate) {
   const explicit = Array.isArray(route.paths);
   const available = explicit ? route.paths : [route.relay, route.chain].filter(Boolean);
-  const options = [{ value: "direct", title: translate("route_direct"), ready: true, revision: null }];
+  const options = [{ value: "direct", kind: "direct", title: translate("route_direct"), ready: true, revision: null }];
   for (const line of available) {
     const kind = routeKind(line);
     options.push({
       value: explicit ? kind + ":" + line.id : kind,
+      kind,
       title: line.display_name || line.name || translate(kind === "relay_chain" ? "route_relay_chain" : "route_relay"),
       ready: line.exit_state === "ready",
       revision: line.revision,
@@ -27,7 +28,7 @@ function routeOptions(route, translate) {
   const selected = requested === "direct" || !explicit ? requested
     : requested + ":" + (route.requested_id ?? defaultLine?.id ?? "");
   if (!options.some((option) => option.value === selected)) {
-    options.push({ value: selected, title: translate("route_relay_unavailable"), ready: false, revision: null });
+    options.push({ value: selected, kind: selected.split(":")[0], title: translate("route_relay_unavailable"), ready: false, revision: null });
   }
   return { options, selected };
 }
@@ -78,9 +79,14 @@ export function createRouteDrawer({ invoke, translate, select }) {
 
     const routes = routeOptions(view?.route || {}, translate);
     selected = routes.selected;
-    const current = routes.options.find(({value}) => value === selected).title;
+    const choice = routes.options.find(({value}) => value === selected);
+    const current = choice.title;
     byId("route-choice-name").textContent = current;
     trigger.title = current;
+    // A direct route is already named "Direct"; relays carry their own names and get a kind tag.
+    const kind = byId("route-kind");
+    kind.hidden = choice.kind === "direct" || current === translate("route_" + choice.kind);
+    kind.textContent = choice.kind === "direct" ? "" : translate("route_" + choice.kind);
 
     if (drawer.hidden) return;
     const recent = fresh() ? comparison : null;
@@ -95,6 +101,8 @@ export function createRouteDrawer({ invoke, translate, select }) {
       return { ...option, ms, reading: value };
     }).sort((a, b) => (a.ms - b.ms) || (Number(b.ready) - Number(a.ready)));
 
+    const measured = items.filter((item) => item.ready && Number.isFinite(item.ms));
+    const fastest = measured.length > 1 ? measured[0].value : null;
     const method = recent?.method === "https" ? "route_sort_https" : "route_sort_exit";
     byId("route-sort").textContent = translate(method);
     byId("route-compare-error").textContent = failed ? translate("route_comparison_failed") : "";
@@ -102,7 +110,7 @@ export function createRouteDrawer({ invoke, translate, select }) {
     test.setAttribute("aria-busy", String(checking));
     byId("route-test-all-label").textContent = translate(checking ? "route_measuring" : "route_test_all");
 
-    const signature = JSON.stringify([items, selected, disabled]);
+    const signature = JSON.stringify([items, selected, disabled, fastest]);
     if (signature === rendered) return;
     rendered = signature;
     const focused = list.contains(document.activeElement) ? document.activeElement.dataset.route : null;
@@ -114,15 +122,32 @@ export function createRouteDrawer({ invoke, translate, select }) {
       button.dataset.route = option.value;
       button.disabled = disabled || !option.ready;
       button.setAttribute("aria-pressed", String(option.value === selected));
-      const marker = document.createElement("span");
-      marker.className = "route-radio";
-      marker.setAttribute("aria-hidden", "true");
       const name = document.createElement("strong");
       name.textContent = option.title;
+      const tags = document.createElement("span");
+      tags.className = "route-option-tags";
+      if (option.kind !== "direct" && option.title !== translate("route_" + option.kind)) {
+        const kind = document.createElement("span");
+        kind.className = "tag";
+        kind.textContent = translate("route_" + option.kind);
+        tags.append(kind);
+      }
+      if (option.value === fastest) {
+        const best = document.createElement("span");
+        best.className = "tag tag-best";
+        best.textContent = translate("route_fastest");
+        tags.append(best);
+      }
       const reading = document.createElement("span");
       reading.className = Number.isFinite(option.ms) ? "route-option-ms" : "route-option-note";
       reading.textContent = option.reading;
-      button.append(marker, name, reading);
+      const check = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      check.setAttribute("class", "ui-icon route-check");
+      check.setAttribute("aria-hidden", "true");
+      const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+      use.setAttribute("href", "#dashboard-check");
+      check.append(use);
+      button.append(name, tags, reading, check);
       row.append(button);
       return row;
     }));

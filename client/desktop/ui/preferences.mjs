@@ -1,61 +1,31 @@
-export function createPreferenceMenu(details, onSelect) {
-  const trigger = details.querySelector("summary");
-  const choices = [...details.querySelectorAll("button[data-value]")];
-  let selected = choices[0];
+// A row of radio buttons drawn as a segmented control. Arrow keys move and select,
+// as in a native radio group; only the selected option is in the tab order.
+export function createSegmented(group, onSelect) {
+  const choices = [...group.querySelectorAll("button[data-value]")];
 
-  function close(returnFocus) {
-    details.open = false;
-    if (returnFocus) trigger.focus();
-  }
-
-  details.addEventListener("toggle", () => {
-    trigger.setAttribute("aria-expanded", String(details.open));
-    if (details.open) selected.focus();
+  group.addEventListener("click", (event) => {
+    const choice = event.target.closest("button[data-value]");
+    if (choice) onSelect(choice.dataset.value);
   });
 
-  for (const choice of choices) {
-    choice.addEventListener("click", () => {
-      onSelect(choice.dataset.value);
-      close(true);
-    });
-  }
-
-  function closeOutside(event) {
-    if (details.open && !details.contains(event.target)) close(false);
-  }
-  document.addEventListener("pointerdown", closeOutside);
-  document.addEventListener("focusin", closeOutside);
-
-  details.addEventListener("keydown", (event) => {
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      if (!details.open) {
-        details.open = true;
-        return;
-      }
-      const index = choices.indexOf(document.activeElement);
-      const step = event.key === "ArrowDown" ? 1 : -1;
-      choices[(index + step + choices.length) % choices.length].focus();
-    } else if (details.open && (event.key === "Home" || event.key === "End")) {
-      event.preventDefault();
-      (event.key === "Home" ? choices[0] : choices.at(-1)).focus();
-    } else if (details.open && event.key === "Escape") {
-      event.preventDefault();
-      close(true);
-    } else if (details.open && event.key === "Tab") {
-      close(true);
-    }
+  group.addEventListener("keydown", (event) => {
+    const keys = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+    if (!(event.key in keys)) return;
+    event.preventDefault();
+    const index = choices.indexOf(document.activeElement);
+    const next = choices[(Math.max(index, 0) + keys[event.key] + choices.length) % choices.length];
+    next.focus();
+    onSelect(next.dataset.value);
   });
 
   return {
-    update(value, name) {
-      selected = choices.find((choice) => choice.dataset.value === value) ?? choices[0];
+    update(value) {
+      const selected = choices.find((choice) => choice.dataset.value === value) ?? choices[0];
       for (const choice of choices) {
-        choice.setAttribute("aria-checked", String(choice === selected));
+        const checked = choice === selected;
+        choice.setAttribute("aria-checked", String(checked));
+        choice.tabIndex = checked ? 0 : -1;
       }
-      const label = name + " · " + selected.textContent.trim();
-      trigger.setAttribute("aria-label", label);
-      trigger.title = label;
     },
   };
 }
