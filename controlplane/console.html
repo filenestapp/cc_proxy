@@ -186,10 +186,25 @@
   .probe-table td:last-child { min-width: 130px; }
   .table-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
   .table-toolbar input, .table-toolbar select { width: auto; max-width: 100%; }
-  .pool-stats { display: flex; flex-wrap: wrap; }
-  .pool-stats .stat { flex: 1 0 115px; }
-  .pool-stats .stat + .stat { border-left: 0; }
-  .pool-stats .stat:not(:last-child) { border-right: 1px solid var(--line); }
+  table.alert-table td { vertical-align: top; }
+  .avatar.host { color: var(--muted); }
+  .avatar.host .icon { width: 14px; height: 14px; }
+  .avatar .dot.bad { background: var(--bad); }
+  .avatar .dot.warn { background: var(--warn); }
+  .avatar .dot:not(.ok):not(.bad):not(.warn) { background: var(--line2); }
+  td.num { font-variant-numeric: tabular-nums; }
+  a.link-button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px; border-radius: 8px; color: var(--muted); }
+  a.link-button:hover { background: var(--hover, rgba(0,0,0,.04)); color: var(--ink); text-decoration: none; }
+  a.link-button .icon { width: 15px; height: 15px; }
+  .sev { display: inline-flex; align-items: center; gap: 7px; font-weight: 500; white-space: nowrap; }
+  .sev::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+  .sev.critical { color: var(--bad); }
+  .sev.critical::before { background: var(--bad); }
+  .sev.resolved, .sev.resolved.critical { color: var(--muted); }
+  .sev.resolved::before { background: var(--line2); }
+  .alert-rule b { display: block; font-weight: 600; }
+  .alert-rule .mono { color: var(--muted); font-size: 12px; }
+  .notify-error { color: var(--bad); font-size: 12px; margin-top: 3px; }
   .tcard { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; min-width: 0; }
   .tcard.bad { border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
   .tcard.warn { border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
@@ -1976,14 +1991,42 @@
     if (!current(token)) return;
     updateAlertCount(topo.alerts || []);
     const agents = Object.fromEntries(topo.agents.map((a) => [a.name, a]));
-    $("#view").innerHTML = `<div class="toolbar"><span class="muted">${trHTML("{count} hosts", { count: hosts.length })}</span><span class="spacer"></span><button class="primary" id="add-host">${trHTML("Add host")}</button></div>` +
-      `<div class="table-wrap"><table><thead><tr><th>${trHTML("Name")}</th><th>${trHTML("Client entry")}</th><th>${trHTML("Port range")}</th><th>${trHTML("Egress IPs")}</th><th>${trHTML("Users")}</th><th>${trHTML("Agent")}</th><th>${trHTML("Agent version")}</th><th>${trHTML("TLS server name")}</th></tr></thead><tbody>` +
-      (hosts.map((h) => `<tr><td><a href="#/hosts/${enc(h.name)}"><b>${esc(h.name)}</b></a></td>
-        <td>${topo.routes?.[h.name]?.p2p ? trHTML("P2P direct (XTCP)") : `<span class="mono">${esc(publicEntryLabel(h))}</span>`}</td>
-        <td class="mono">${h.port_range[0]}–${h.port_range[1]}</td><td>${h.ips}</td><td>${h.users}</td>
-        <td>${statusBadge(agentHealth(agents[h.name]))}</td><td class="mono small">${esc(agents[h.name]?.agent_version || tr("Unavailable"))}</td>
-        <td class="mono small">${esc(h.server_name)}</td></tr>`).join("") ||
-        `<tr><td colspan="8" class="empty">${trHTML("No egress hosts yet.")}</td></tr>`) + "</tbody></table></div>";
+    const health = Object.fromEntries(hosts.map((h) => [h.name, agentHealth(agents[h.name])]));
+    const problems = hosts.filter((h) => health[h.name].tone === "bad").length;
+    const pending = hosts.filter((h) => health[h.name].tone === "warn").length;
+    setHealth(`<span><b>${hosts.length}</b>${trHTML("hosts")}</span>
+      <span><b>${hosts.reduce((total, h) => total + h.ips, 0)}</b>${trHTML("egress IPs")}</span>
+      <span><b>${hosts.reduce((total, h) => total + h.users, 0)}</b>${trHTML("users")}</span>
+      ${problems ? `<span class="bad">● ${trHTML("{count} need attention", { count: problems })}</span>` : ""}
+      ${pending ? `<span class="warn">● ${trHTML("{count} syncing", { count: pending })}</span>` : ""}
+      ${hosts.length && !problems && !pending ? `<span class="ok">● ${trHTML("All hosts synced")}</span>` : ""}`);
+    $("#view").innerHTML = `<div class="toolbar">
+        <input id="h-search" type="search" placeholder="${trHTML("Find a host")}" aria-label="${trHTML("Find a host")}">
+        <span class="spacer"></span><button class="primary" id="add-host">${icon("plus")} ${trHTML("Add host")}</button></div><div id="h-table"></div>`;
+    const draw = () => {
+      const query = $("#h-search").value.trim().toLowerCase();
+      const shown = hosts.filter((h) => !query || [h.name, h.server_name, publicEntryLabel(h)].some((x) => String(x || "").toLowerCase().includes(query)));
+      $("#h-table").innerHTML = `<div class="table-wrap"><table class="hosts"><thead><tr><th>${trHTML("Name")}</th><th>${trHTML("Status")}</th><th>${trHTML("Client entry")}</th>
+        <th>${trHTML("Port range")}</th><th>${trHTML("Egress IPs")}</th><th>${trHTML("Users")}</th><th class="opt">${trHTML("Agent version")}</th><th class="opt">${trHTML("TLS server name")}</th></tr></thead><tbody>` +
+        (shown.map((h) => `<tr class="row-link" data-host="${esc(h.name)}" tabindex="0">
+          <td><span class="who"><span class="avatar host">${icon("server")}<i class="dot ${health[h.name].tone}"></i></span><a href="#/hosts/${enc(h.name)}"><b>${esc(h.name)}</b></a></span></td>
+          <td>${statusBadge(health[h.name])}</td>
+          <td>${topo.routes?.[h.name]?.p2p ? trHTML("P2P direct (XTCP)") : `<span class="mono">${esc(publicEntryLabel(h))}</span>`}</td>
+          <td class="mono">${h.port_range[0]}–${h.port_range[1]}</td><td class="num">${h.ips}</td><td class="num">${h.users}</td>
+          <td class="mono small muted opt">${esc(agents[h.name]?.agent_version || tr("Unavailable"))}</td>
+          <td class="mono small muted opt">${esc(h.server_name)}</td></tr>`).join("") ||
+          `<tr><td colspan="8" class="empty">${trHTML(hosts.length ? "No hosts match." : "No egress hosts yet.")}</td></tr>`) + "</tbody></table></div>";
+    };
+    $("#h-search").addEventListener("input", draw);
+    $("#h-table").addEventListener("click", (event) => {
+      const row = event.target.closest("tr[data-host]");
+      if (row && !event.target.closest("a")) location.hash = "#/hosts/" + enc(row.dataset.host);
+    });
+    $("#h-table").addEventListener("keydown", (event) => {
+      const row = event.target.closest("tr[data-host]");
+      if (row && event.key === "Enter") location.hash = "#/hosts/" + enc(row.dataset.host);
+    });
+    draw();
     $("#add-host").onclick = async () => {
       if (await addEgressHost()) route();
     };
@@ -2539,28 +2582,36 @@
     let refreshToken = 0;
     updateAlertCount(topology.alerts || []);
     const params = new URLSearchParams(location.hash.split("?")[1] || "");
+    let state = "";
     $("#view").innerHTML = `
-      <div id="pool-stats" class="summary pool-stats" aria-label="${trHTML("IP inventory summary")}"></div>
-      <div class="table-toolbar">
+      <div class="toolbar">
         <input id="ip-search" type="search" placeholder="${trHTML("Find an IP or user")}" aria-label="${trHTML("Find an IP or user")}">
-        <select id="f-host" aria-label="${trHTML("Egress host")}"><option value="">${trHTML("All hosts")}</option>
+        <span id="ip-chips" role="group" aria-label="${trHTML("Allocation state")}"></span>
+        <select id="f-host" aria-label="${trHTML("Egress host")}" style="width:auto"><option value="">${trHTML("All hosts")}</option>
           ${hosts.map((host) => `<option>${esc(host.name)}</option>`).join("")}</select>
-        <select id="f-status" aria-label="${trHTML("Allocation state")}"><option value="">${trHTML("All states")}</option>
-          ${Object.entries(IP_STATUS).map(([key, [label]]) => `<option value="${key}">${trHTML(label)}</option>`).join("")}</select>
-        <span class="muted small" id="ip-count"></span>
+        <span class="spacer"></span><span class="muted small" id="ip-count"></span>
       </div><div id="ip-table"></div>`;
-    const hostFilter = $("#f-host"), stateFilter = $("#f-status"), search = $("#ip-search");
+    const hostFilter = $("#f-host"), search = $("#ip-search");
+    $("#ip-chips").addEventListener("click", (event) => {
+      const chip = event.target.closest("[data-state]");
+      if (chip) { state = chip.dataset.state; draw(); }
+    });
     const draw = () => {
       const query = search.value.trim().toLowerCase();
       const scoped = ips.filter((ip) => !hostFilter.value || ip.host === hostFilter.value);
-      const shown = scoped.filter((ip) => (!stateFilter.value || ip.status === stateFilter.value) &&
+      const shown = scoped.filter((ip) => (!state || ip.status === state) &&
         (!query || ip.ip.includes(query) || ip.users.some((user) => user.toLowerCase().includes(query))));
       const counts = scoped.reduce((totals, ip) => {
         totals[ip.status] = (totals[ip.status] || 0) + 1;
         return totals;
       }, {});
-      $("#pool-stats").innerHTML = [metric(tr("Total"), scoped.length), ...Object.entries(IP_STATUS).map(([key, [label]]) =>
-        metric(tr(label), counts[key] || 0, "", key === "banned" && counts[key] ? "metric-bad" : ""))].join("");
+      const all = ips.reduce((totals, ip) => { totals[ip.status] = (totals[ip.status] || 0) + 1; return totals; }, {});
+      setHealth(`<span><b>${ips.length}</b>${trHTML("IPs")}</span>
+        <span><b>${all.assigned || 0}</b>${trHTML("assigned")}</span><span><b>${all.available || 0}</b>${trHTML("available")}</span>
+        ${all.cooldown ? `<span><b>${all.cooldown}</b>${trHTML("cooling down")}</span>` : ""}
+        ${all.banned ? `<span class="bad">● ${trHTML("{count} banned", { count: all.banned })}</span>` : `<span class="ok">● ${trHTML("None banned")}</span>`}`);
+      $("#ip-chips").innerHTML = [["", "All", scoped.length], ...Object.entries(IP_STATUS).map(([key, [label]]) => [key, label, counts[key] || 0])]
+        .map(([key, label, count]) => `<button type="button" class="fchip${state === key ? " on" : ""}" data-state="${key}" aria-pressed="${state === key}">${trHTML(label)} <span class="n">${count}</span></button>`).join(" ");
       $("#ip-count").textContent = tr("{visible} of {total} IPs", { visible: shown.length, total: scoped.length });
       const probes = new Map(topology.ips.map((ip) => [ip.ip, ip.probes]));
       $("#ip-table").innerHTML = ipTable(shown, probes, topology.now, true);
@@ -2579,7 +2630,6 @@
     const host = params.get("host");
     if (hosts.some((item) => item.name === host)) hostFilter.value = host;
     hostFilter.addEventListener("change", draw);
-    stateFilter.addEventListener("change", draw);
     search.addEventListener("input", draw);
     draw();
   };
@@ -2884,16 +2934,39 @@
   const RULES = { egress_probe_failing: "Egress probe failed", entry_unreachable: "Entry unreachable", agent_stale: "Egress host offline", singbox_down: "sing-box stopped", agent_out_of_sync: "Config out of sync", subscription_waiting_ip: "Paid customer waiting for an IP" };
   PAGES.alerts = async (_, token) => {
     setTitle(tr("Alerts"));
-    const all = await api("GET", "/admin/alerts?all=1");
+    let all = await api("GET", "/admin/alerts?all=1");
     if (!current(token)) return;
-    updateAlertCount(all);
-    const firing = all.filter((a) => a.state === "firing");
-    const row = (a) => "<tr><td>" + (a.severity === "critical" ? `<span class="badge bad">${trHTML("Critical")}</span>` : `<span class="badge warn">${trHTML("Warning")}</span>`) + "</td><td>" + trHTML(RULES[a.rule] || a.rule) + '</td><td class="mono">' + esc(a.subject) + "</td><td>" + esc(consoleMessage(a.summary)) +
-      (a.notify_error ? `<div class="line" style="color:var(--bad)">${trHTML("Notification failed: {detail}", { detail: consoleMessage(a.notify_error) })}</div>` : "") + "</td><td>" + fmtTime(a.fired_at || a.started_at) + "</td><td>" + (a.state === "resolved" ? fmtTime(a.resolved_at) : a.state === "pending" ? `<span class="badge">${trHTML("Pending")}</span>` : `<span class="badge bad">${trHTML("Firing")}</span>`) + "</td></tr>";
-    const head = `<thead><tr><th>${trHTML("Severity")}</th><th>${trHTML("Rule")}</th><th>${trHTML("Subject")}</th><th>${trHTML("Details")}</th><th>${trHTML("Started")}</th><th>${trHTML("Resolved")}</th></tr></thead>`;
-    $("#view").innerHTML = `<div class="toolbar"><span class="muted">${trHTML("{count} active alerts", { count: firing.length })}</span><span class="spacer"></span><a href="#/settings">${trHTML("Alert settings")}</a><button id="test">${trHTML("Send test notification")}</button></div>` +
-      `<div class="section"><h2>${trHTML("Active alerts")}</h2><div class="table-wrap"><table>` + head + "<tbody>" + (firing.map(row).join("") || `<tr><td colspan="6" class="empty">${trHTML("No active alerts.")}</td></tr>`) + "</tbody></table></div></div>" +
-      `<div class="section"><h2>${trHTML("History (30 days)")}</h2><div class="table-wrap"><table>` + head + "<tbody>" + (all.filter((a) => a.state !== "firing").map(row).join("") || `<tr><td colspan="6" class="empty">${trHTML("No records.")}</td></tr>`) + "</tbody></table></div></div>";
+    let view = "active";
+    $("#view").innerHTML = `<div class="toolbar"><span id="a-chips" role="group" aria-label="${trHTML("Filter alerts")}"></span>
+        <span class="spacer"></span><a class="link-button" href="#/settings">${icon("settings")} ${trHTML("Alert settings")}</a>
+        <button id="test">${trHTML("Send test notification")}</button></div><div id="a-table"></div>`;
+    const active = () => all.filter((a) => a.state !== "resolved");
+    const row = (a) => {
+      const resolved = a.state === "resolved";
+      return `<tr><td><span class="sev${a.severity === "critical" ? " critical" : ""}${resolved ? " resolved" : ""}">${trHTML(a.severity === "critical" ? "Critical" : "Warning")}</span></td>
+        <td class="alert-rule"><b>${trHTML(RULES[a.rule] || a.rule)}</b><span class="mono">${esc(a.subject)}</span></td>
+        <td>${esc(consoleMessage(a.summary))}${a.notify_error ? `<div class="notify-error">${trHTML("Notification failed: {detail}", { detail: consoleMessage(a.notify_error) })}</div>` : ""}</td>
+        <td class="nowrap muted">${fmtTime(a.fired_at || a.started_at)}</td>
+        <td class="nowrap">${resolved ? `<span class="muted">${fmtTime(a.resolved_at)}</span>` : a.state === "pending" ? `<span class="badge">${trHTML("Pending")}</span>` : `<span class="badge bad">${trHTML("Firing")}</span>`}</td></tr>`;
+    };
+    function draw() {
+      updateAlertCount(all);
+      const open = active(), firing = all.filter((a) => a.state === "firing");
+      const critical = firing.filter((a) => a.severity === "critical").length;
+      setHealth(firing.length
+        ? `<span class="${critical ? "bad" : "warn"}">● ${trHTML("{count} active alerts", { count: firing.length })}</span>${critical ? `<span><b>${critical}</b>${trHTML("critical")}</span>` : ""}`
+        : `<span class="ok">● ${trHTML("No active alerts.")}</span>`);
+      $("#a-chips").innerHTML = [["active", "Active alerts", open.length], ["history", "History (30 days)", all.length - open.length]]
+        .map(([key, label, count]) => `<button type="button" class="fchip${view === key ? " on" : ""}" data-view="${key}" aria-pressed="${view === key}">${trHTML(label)} <span class="n">${count}</span></button>`).join(" ");
+      const shown = view === "active" ? open : all.filter((a) => a.state === "resolved");
+      $("#a-table").innerHTML = `<div class="table-wrap"><table class="alert-table"><thead><tr><th>${trHTML("Severity")}</th><th>${trHTML("Rule")}</th><th>${trHTML("Details")}</th>
+        <th>${trHTML("Started")}</th><th>${trHTML(view === "active" ? "State" : "Resolved")}</th></tr></thead><tbody>` +
+        (shown.map(row).join("") || `<tr><td colspan="5" class="empty">${trHTML(view === "active" ? "No active alerts." : "No records.")}</td></tr>`) + "</tbody></table></div>";
+    }
+    $("#a-chips").addEventListener("click", (event) => {
+      const chip = event.target.closest("[data-view]");
+      if (chip) { view = chip.dataset.view; draw(); }
+    });
     $("#test").onclick = async () => {
       const r = await act(() => api("POST", "/admin/alerts/test"));
       if (!r) return;
@@ -2903,7 +2976,8 @@
         count: bad.length, details: bad.map((w) => consoleMessage(w.error)).join(", "),
       }) : tr("Sent to {count} webhooks", { count: r.webhooks.length }), !!bad.length);
     };
-    refreshEvery(15, () => { if (current(token)) api("GET", "/admin/alerts?all=1").then(updateAlertCount).catch(() => {}); }, token);
+    draw();
+    refreshEvery(15, () => api("GET", "/admin/alerts?all=1").then((latest) => { if (current(token)) { all = latest; draw(); } }).catch(() => {}), token);
   };
 
   // ---- settings -------------------------------------------------------------------------------------------

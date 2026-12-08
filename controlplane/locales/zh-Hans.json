@@ -889,7 +889,20 @@
     ", ": "、",
     "Changes discarded.": "已放弃更改。",
     "Fix the invalid domains first: {domains}": "请先修正无效的域名：{domains}",
-    "Settings saved. Clients apply routing changes within 30 seconds.": "设置已保存。客户端会在 30 秒内应用分流变更。"
+    "Settings saved. Clients apply routing changes within 30 seconds.": "设置已保存。客户端会在 30 秒内应用分流变更。",
+    "All hosts synced": "所有主机已同步",
+    "Filter alerts": "筛选告警",
+    "No hosts match.": "没有匹配的主机。",
+    "None banned": "无被封禁 IP",
+    "assigned": "已分配",
+    "available": "可用",
+    "cooling down": "冷却中",
+    "critical": "严重",
+    "egress IPs": "个出口 IP",
+    "hosts": "台主机",
+    "{count} banned": "{count} 个被封禁",
+    "{count} need attention": "{count} 台需要处理",
+    "{count} syncing": "{count} 台同步中"
   },
   "serverMessages": {
     "a route name must have at most 64 characters and no control characters": "线路名称最多 64 个字符，且不能包含控制字符。",
