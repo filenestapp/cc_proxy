@@ -826,7 +826,7 @@
       el.append(button);
     }
     $("#toasts").appendChild(el);
-    setTimeout(() => el.remove(), bad ? 6000 : undo ? 8000 : 3000);
+    setTimeout(() => el.remove(), bad ? 6000 : undo ? 12000 : 3000);
   }
 
   class ApiError extends Error {}
@@ -1259,7 +1259,7 @@
       <section id="other-entries" class="section extra" aria-labelledby="extra-title" hidden><h2 id="extra-title">${trHTML("Other entries")}</h2><div class="tgrid"></div></section>`;
     const bands = $("#bands"), search = $("#host-search"), chips = $("#health-chips"), refresh = $("#refresh-map"), empty = $("#map-empty");
     search.value = new URLSearchParams(location.hash.split("?")[1]).get("host") || "";
-    let topology, hosts = [], installs = {}, filter = "all", selected = null, rendered = "", lastUpdate = "", loading = false;
+    let topology, hosts = [], installs = {}, xtcps = {}, filter = "all", selected = null, rendered = "", lastUpdate = "", loading = false;
     let drag = null, editing = false, pending = false;
     const busy = new Set();
     const observer = new ResizeObserver(() => requestAnimationFrame(drawEdges));
@@ -1346,13 +1346,28 @@
         <div class="track">${cells.join("")}</div></div>`;
     }
 
+    // The direct path: P2P follows the XTCP sync and its proxies; a public entry follows its probes.
+    function directState(node) {
+      if (node.p2p) {
+        const x = xtcps[node.host.name];
+        if (!x?.sync) return { tone: "direct", label: "" };
+        const mappings = x.mappings || [];
+        if (x.sync.state === "error" || mappings.some((m) => m.status === "error")) return { tone: "bad", label: tr("Error") };
+        if (x.sync.state === "ready" && mappings.every((m) => m.status === "ready")) return { tone: "ok", label: tr("Ready") };
+        return { tone: "warn", label: tr("Syncing") };
+      }
+      if (!node.entry) return { tone: "warn", label: "" };
+      return ["ok", "warn", "bad"].includes(node.entryState.tone) ? node.entryState : { tone: "direct", label: "" };
+    }
+
     function band(node) {
       const {host, p2p, entry, health, agent} = node;
+      const directNow = directState(node);
       const lines = linesOf(node);
       const enabled = lines.filter((line) => line.enabled);
       const isSelected = selected?.host === host.name;
       const direct = p2p
-        ? `<span><b>${trHTML("P2P direct")}</b>${trHTML("frps")} <span class="mono">${esc(endpoint(p2p.server_addr, p2p.server_port))}</span></span>`
+        ? `<span><b>${trHTML("P2P direct")}</b>${trHTML("frps")} <span class="mono">${esc(endpoint(p2p.server_addr, p2p.server_port))}</span>${directNow.label ? " " + statusBadge(directNow) : ""}</span>`
         : `<span class="${entry ? "" : "warn"}"><b>${trHTML("Public direct")}</b><span class="mono">${esc(publicEntryLabel(host, entry?.port))}</span>${entry ? "" : " · " + trHTML("No assigned entry port")}</span>`;
       const standby = standbyOf(node).map((relay) => `<button type="button" class="chip" draggable="true" data-drag="standby" data-id="${esc(relay.installation_id)}" data-host="${esc(host.name)}"
           title="${trHTML("Drag onto a route, or onto the exit to start a new route")}"><span class="grip">${icon("grip")}</span><b>${esc(relay.name)}</b>
@@ -1372,7 +1387,7 @@
           <svg class="edges" aria-hidden="true"></svg>
           <div class="col-client"><div class="client" data-anchor="client">${icon("laptop")}<b>${trHTML("Clients")}</b>${trHTML(devices === 1 ? "{count} device" : "{count} devices", {count: devices})}</div></div>
           <div class="rows">${lines.map(routeRow).join("")}
-            <div class="route" data-direct><div class="track"><div class="direct">${direct}</div></div></div>
+            <div class="route" data-direct data-tone="${esc(directNow.tone)}"><div class="track"><div class="direct">${direct}</div></div></div>
             <div class="newroute drop" data-drop="new" data-host="${esc(host.name)}">${icon("plus")} ${trHTML("Drop a relay here to start a new route")}</div></div>
           <div class="col-exit"><button type="button" class="exit drop ${health.tone || "idle"}${selected?.kind === "host" && isSelected ? " selected" : ""}" data-drop="exit" data-host="${esc(host.name)}" data-anchor="exit"
             aria-label="${trHTML("Show details for {host}", {host: host.name})}">
@@ -1445,8 +1460,10 @@
           if (row.hasAttribute("data-direct")) {
             const pill = $(".direct > span", row).getBoundingClientRect();
             const y = pill.top + pill.height / 2 - base.top;
-            if (clientVisible) out += `<path class="base direct" d="${curve(point(client, "r"), {x: pill.left - base.left, y})}"/>`;
-            out += `<path class="base direct" d="${curve({x: pill.right - base.left, y}, point(exit, "l"))}"/>`;
+            const tone = row.dataset.tone || "direct";
+            const path = (d) => `<path class="base ${tone}" d="${d}"/>` + (tone === "ok" ? `<path class="flow ok" d="${d}"/>` : "");
+            if (clientVisible) out += path(curve(point(client, "r"), {x: pill.left - base.left, y}));
+            out += path(curve({x: pill.right - base.left, y}, point(exit, "l")));
             continue;
           }
           const nodes = $$(".relay", row);
@@ -1574,10 +1591,23 @@
     }
     // After a change the line may carry a new id (its final relay changed). Find it by any relay it now holds.
     const lineHolding = (host, id) => linesOf(nodeOf(host)).find((line) => line.enabled && line.ids.includes(Number(id)));
+    // The name the page shows: a chained route's own name, otherwise the line's.
+    const routeName = (line) => (line?.chain ? line.chain.display_name : line?.relay?.display_name) || "";
+    // Changing the hops gives a route a new chain record, which starts without a name. Carry the name over.
+    async function saveKeepingName(line, ids) {
+      const name = routeName(line);
+      await saveOrder(line, ids);
+      if (!name || !ids.length) return;
+      await load();
+      const fresh = lineHolding(line.host, ids.at(-1));
+      if (!fresh || routeName(fresh) === name) return;
+      const id = fresh.chain?.id || fresh.relay.line_id;
+      await api("PUT", "/admin/hosts/" + enc(line.host) + "/relay-paths/" + enc(id) + (fresh.chain?.id ? "?route=chain" : ""), { name });
+    }
     const restoreOrder = (host, anchor, ids, keys) => () => change(keys, async () => {
       const line = lineHolding(host, anchor);
       if (!line) throw new ApiError(tr("The route changed. Refresh and try again."));
-      await saveOrder(line, ids);
+      await saveKeepingName(line, ids);
     }, tr("Undone."));
 
     function activate(host, id) {
@@ -1614,19 +1644,19 @@
         const ids = placeInLine(target, id, Number(dst.pos));
         if (source && source.key === target.key) {
           if (ids.join() === target.ids.join()) return;
-          await change([target.key], () => saveOrder(target, ids), tr("{relay} moved to hop {position} of {route}. The exit Agent applies it on its next sync.",
+          await change([target.key], () => saveKeepingName(target, ids), tr("{relay} moved to hop {position} of {route}. The exit Agent applies it on its next sync.",
             {relay: name, position: ids.indexOf(id) + 1, route: target.name}), restoreOrder(src.host, ids.at(-1), target.ids, [target.key]));
         } else if (source) {
           // Leave the old route first, then join the new one.
           await change([source.key, target.key], async () => {
-            await saveOrder(source, source.ids.filter((item) => item !== id));
+            await saveKeepingName(source, source.ids.filter((item) => item !== id));
             await load();
             const fresh = lineHolding(dst.host, target.ids.at(-1));
             if (!fresh) throw new ApiError(tr("The route changed. Refresh and try again."));
-            await saveOrder(fresh, placeInLine(fresh, id, Number(dst.pos)));
+            await saveKeepingName(fresh, placeInLine(fresh, id, Number(dst.pos)));
           }, tr("{relay} moved to {route}.", {relay: name, route: target.name}));
         } else {
-          await change([target.key], () => saveOrder(target, ids), tr("{relay} added to {route} at hop {position}. The exit Agent applies it on its next sync.",
+          await change([target.key], () => saveKeepingName(target, ids), tr("{relay} added to {route} at hop {position}. The exit Agent applies it on its next sync.",
             {relay: name, route: target.name, position: ids.indexOf(id) + 1}), restoreOrder(src.host, ids.at(-1), target.ids, [target.key]));
         }
       } else if (dst.drop === "exit" || dst.drop === "new") {
@@ -1638,7 +1668,7 @@
         }, tr("Undone."));
         await change(keys, async () => {
           if (source) {
-            await saveOrder(source, source.ids.filter((item) => item !== id));
+            await saveKeepingName(source, source.ids.filter((item) => item !== id));
             await load();
           }
           await activate(src.host, id);
@@ -1650,7 +1680,7 @@
             () => change([source.key], () => activate(src.host, id), tr("Undone.")));
         } else {
           const ids = source.ids.filter((item) => item !== id);
-          await change([source.key], () => saveOrder(source, ids), tr("{relay} left {route} and is on standby.", {relay: name, route: source.name}),
+          await change([source.key], () => saveKeepingName(source, ids), tr("{relay} left {route} and is on standby.", {relay: name, route: source.name}),
             restoreOrder(src.host, ids.at(-1), source.ids, [source.key]));
         }
       }
@@ -1884,9 +1914,14 @@
         const nextHosts = topologyHosts(data);
         // Agent capabilities decide which positions accept a relay. Only hosts with relays need them.
         const withRelays = nextHosts.filter((node) => node.lines.length || node.prepared.length);
-        const lists = await Promise.all(withRelays.map((node) =>
-          api("GET", "/admin/hosts/" + enc(node.host.name) + "/relay-installations").catch(() => null)));
+        // P2P hosts report their XTCP sync separately; it decides how the direct path is drawn.
+        const p2pHosts = nextHosts.filter((node) => node.p2p);
+        const [lists, xtcpLists] = await Promise.all([
+          Promise.all(withRelays.map((node) => api("GET", "/admin/hosts/" + enc(node.host.name) + "/relay-installations").catch(() => null))),
+          Promise.all(p2pHosts.map((node) => api("GET", "/admin/hosts/" + enc(node.host.name) + "/xtcp").catch(() => null))),
+        ]);
         if (!current(token)) return;
+        xtcps = Object.fromEntries(p2pHosts.map((node, index) => [node.host.name, xtcpLists[index] || xtcps[node.host.name] || null]));
         installs = Object.fromEntries(withRelays.map((node, index) => [node.host.name, lists[index] || installs[node.host.name] || []]));
         topology = data;
         hosts = nextHosts;
