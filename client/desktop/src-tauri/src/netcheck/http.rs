@@ -60,7 +60,7 @@ pub(super) fn agent(ipv6: bool, proxy: Option<ureq::Proxy>) -> ureq::Agent {
     builder.build()
 }
 
-fn transport_error(error: ureq::Error) -> Failure {
+pub(super) fn transport_error(error: ureq::Error) -> Failure {
     match error {
         ureq::Error::Status(_, _) => Failure::Http,
         ureq::Error::Transport(error) if error.kind() == ureq::ErrorKind::Dns => Failure::Dns,
@@ -78,7 +78,7 @@ fn transport_error(error: ureq::Error) -> Failure {
     }
 }
 
-fn read_body(response: ureq::Response, limit: usize) -> Result<Vec<u8>, Failure> {
+pub(super) fn read_body(response: ureq::Response, limit: usize) -> Result<Vec<u8>, Failure> {
     let mut body = Vec::new();
     response
         .into_reader()
@@ -123,6 +123,7 @@ pub(super) fn trace(
         Err(error) => {
             if let ureq::Error::Status(status, _) = &error {
                 result.status = Some(*status);
+                result.ms = Some(elapsed(start));
             }
             result.error = Some(transport_error(error));
             return result;
@@ -131,6 +132,7 @@ pub(super) fn trace(
     result.status = Some(response.status());
     if response.status() != 200 {
         result.error = Some(Failure::Http);
+        result.ms = Some(elapsed(start));
         return result;
     }
     if via == "direct" {

@@ -25,13 +25,13 @@ function regionLabel(svg, pin, layout, occupied, translate, language) {
   const label = countryName(pin.code, language);
   const roles = pin.roles.map((role) => translate("route_" + role)).join(" · ");
   const group = element("g", { class: "area-label" });
-  const name = element("text", { y: 12 }, label);
+  const name = element("text", { y: 12 }, pin.roles.length === 1 ? roles + " · " + label : label);
   group.append(name);
   if (pin.roles.length > 1) group.append(element("text", { y: 25, class: "area-roles" }, roles));
   svg.append(group);
   let boxWidth = Math.max(...[...group.children].map((el) => el.getComputedTextLength())) + 8;
   if (boxWidth > 116) {
-    name.textContent = pin.code;
+    name.textContent = pin.roles.length === 1 ? roles + " · " + pin.code : pin.code;
     boxWidth = Math.max(...[...group.children].map((el) => el.getComputedTextLength())) + 8;
   }
   const position = (w, h) => [[10,-h/2],[-w-9,-h/2],[-w/2,-h-8],[-w/2,8],[-w,-h-8],[7,7],
@@ -58,7 +58,7 @@ function latencyLabel(svg, arc, layout, occupied) {
   const bounds = text.getBBox();
   const w = bounds.width + 8, h = bounds.height + 2;
   const side = w / 2 + 8, rise = h / 2 + 9;
-  const offsets = [[0,0], [-side,0], [side,0], [0,-rise], [0,rise],
+  const offsets = [[side,0], [-side,0], [0,-rise], [0,rise], [0,0],
     [-side,-rise], [side,-rise], [-side,rise], [side,rise]];
   const candidates = offsets.map(([dx, dy]) => ({
     x: clamp(arc.x + dx - w / 2, 3, layout.width - w - 3),
@@ -81,24 +81,44 @@ function latencyLabel(svg, arc, layout, occupied) {
 export function drawRouteMap(stops, readings, translate, language) {
   const frame = document.getElementById("route-map-frame");
   const svg = document.getElementById("route-map");
+  if (!frame.dataset.motionBound) {
+    frame.dataset.motionBound = "true";
+    let intersecting = true;
+    const updateMotion = () => { frame.dataset.motion = String(intersecting && !document.hidden); };
+    if (typeof IntersectionObserver === "function") {
+      const observer = new IntersectionObserver(([entry]) => { intersecting = entry.isIntersecting; updateMotion(); });
+      observer.observe(frame);
+    }
+    document.addEventListener("visibilitychange", updateMotion);
+    updateMotion();
+  }
   const key = JSON.stringify([stops, readings, language]);
-  if (svg.dataset.signature === key) return;
+  if (svg.dataset.signature === key) return Boolean(svg.querySelector(".map-time"));
   const layout = mapLayout(stops);
   frame.hidden = !layout;
   svg.replaceChildren();
-  if (!layout) { svg.dataset.signature = key; return; }
+  if (!layout) { svg.dataset.signature = key; return false; }
   // Hidden parent screens have no measurable text. Recompute when shown.
   const visible = svg.getBoundingClientRect().width > 0;
   svg.dataset.signature = visible ? key : "";
   svg.setAttribute("viewBox", `0 0 ${layout.width} ${layout.height}`);
+  const defs = element("defs");
+  const gradient = element("linearGradient", { id: "route-gradient", x1: "0", y1: "0", x2: "0", y2: "1" });
+  gradient.append(element("stop", { offset: "0", "stop-color": "#73bfff" }), element("stop", { offset: "1", "stop-color": "#77e1b1" }));
+  const pattern = element("pattern", { id: "route-map-grid", width: 12, height: 12, patternUnits: "userSpaceOnUse" });
+  pattern.append(element("circle", { cx: 6, cy: 6, r: .58, fill: "#819aab" }));
+  defs.append(gradient, pattern);
+  svg.append(defs);
   const land = element("g", { class: "route-land" });
   for (const tile of layout.tiles) land.append(element("image", { ...tile, href: "./topology-map.svg" }));
   svg.append(land);
+  svg.append(element("rect", { class: "route-grid", width: layout.width, height: layout.height, fill: "url(#route-map-grid)" }));
   const curves = [];
   for (const leg of layout.legs) {
     for (const copy of leg.copies) {
       const arc = curve(copy.x1, leg.y1, copy.x2, leg.y2);
       svg.append(element("path", { d: arc.d, class: "map-edge edge-" + leg.index }));
+      svg.append(element("path", { d: arc.d, pathLength: 100, class: "map-flow", "aria-hidden": "true" }));
       if (leg.copies.length === 1 && readings[leg.index]) {
         curves.push({ ...arc, index: leg.index, value: readings[leg.index] });
       }
@@ -122,4 +142,5 @@ export function drawRouteMap(stops, readings, translate, language) {
   }
   for (const arc of curves) latencyLabel(svg, arc, layout, occupied);
   for (const pin of layout.pins) regionLabel(svg, pin, layout, occupied, translate, language);
+  return Boolean(svg.querySelector(".map-time"));
 }

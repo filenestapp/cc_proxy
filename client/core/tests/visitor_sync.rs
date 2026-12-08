@@ -2,7 +2,7 @@
 //! config: written privately, replaced on rotation, removed for a public-entry host, a 409, a 401 and sign-out.
 
 use ccproxy_core::session::{Paths, Session};
-use ccproxy_core::sync::{select_route, set_route_preference, sync_with_relay, sync_with_route, sync_with_visitor, RoutePreference, SyncOutcome};
+use ccproxy_core::sync::{prepare_route_probe, select_route, set_route_preference, sync_with_relay, sync_with_route, sync_with_visitor, RoutePreference, SyncOutcome};
 use ccproxy_core::visitor::{self, sync_visitor, VisitorSync};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -240,6 +240,35 @@ fn a_relay_selection_rewrites_the_egress_to_its_local_stcp_visitor() {
     assert_eq!(sync_with_relay(&paths, &session, "app").unwrap(), SyncOutcome::RelayUnavailable("The selected relay is not available for this exit.".into()));
     assert!(!visitor::required(&paths));
     fs::remove_dir_all(&paths.dir).unwrap();
+}
+
+#[test]
+fn a_probe_rebinds_its_visitor_without_altering_the_selected_route() {
+    let active = state("active-probe-route");
+    let scratch = state("isolated-probe-route");
+    let srv = server();
+    let session = signed_in(&active, &srv.url);
+    srv.route("/v1/config", ok("c1", &singbox_json("203.0.113.5", 20440)));
+    srv.route("/v1/relay-route?route_id=17", ok("r1", &relay_json(20440)));
+    let mut alternative: serde_json::Value = serde_json::from_str(&relay_json(20440)).unwrap();
+    alternative["id"] = 25.into();
+    srv.route("/v1/relay-route?route_id=25", ok("r2", &alternative.to_string()));
+    select_route(&active, &session, RoutePreference::Relay, Some(17)).unwrap();
+    assert_eq!(sync_with_route(&active, &session, "app").unwrap(), SyncOutcome::Updated);
+    let live_config = fs::read(active.config()).unwrap();
+    let live_visitor = fs::read(active.visitor_toml()).unwrap();
+
+    prepare_route_probe(&scratch, &session, RoutePreference::Relay, Some(25), 31001).unwrap();
+    assert_eq!(visitor::relay_target(&scratch).unwrap().route_id, 25);
+    assert_eq!(visitor::read_info(&scratch).unwrap().bind_port, 31001);
+    assert!(fs::read_to_string(scratch.visitor_toml()).unwrap().contains("bindPort = 31001\n"));
+    visitor::check_entry(&scratch).unwrap();
+    assert!(prepare_route_probe(&active, &session, RoutePreference::Relay, Some(25), 31001).is_err());
+    assert_eq!(visitor::relay_target(&active).unwrap().route_id, 17);
+    assert_eq!(fs::read(active.config()).unwrap(), live_config);
+    assert_eq!(fs::read(active.visitor_toml()).unwrap(), live_visitor);
+    fs::remove_dir_all(active.dir).unwrap();
+    fs::remove_dir_all(scratch.dir).unwrap();
 }
 
 #[test]

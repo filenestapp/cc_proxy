@@ -32,7 +32,9 @@ const present = (value) => typeof value === "string" && value.length > 0;
 const milliseconds = (value) => Number.isFinite(value) ? value.toFixed(1) + " ms" : "";
 const family = (value) => value.includes(":") ? "IPv6" : "IPv4";
 const join = (values) => values.filter(present).join(" · ");
-const literal = (host) => /^[0-9.]+$/.test(host) || host.includes(":");
+const claudeHost = "claude.ai";
+const anthropicHost = "www.anthropic.com";
+const cloudflareHost = "1.1.1.1";
 
 function element(tag, classes, value) {
   const node = document.createElement(tag);
@@ -53,7 +55,7 @@ function facts(entries) {
 
 function details(label, content, options = {}) {
   const disclosure = element("details", "environment-section");
-  disclosure.open = options.open ?? false;
+  disclosure.dataset.section = options.id;
   const summary = element("summary", "", label);
   if (options.count !== undefined) summary.append(element("span", "environment-count", options.count));
   disclosure.append(summary, content);
@@ -68,6 +70,7 @@ function rowList(rows) {
       element("strong", "environment-key", row.label),
       element(row.code ? "code" : "span", "environment-value", row.value),
     );
+    if (row.tone) item.dataset.tone = row.tone;
     if (row.note) {
       const note = element("span", "environment-secondary", row.note);
       if (row.lang) note.lang = row.lang;
@@ -122,41 +125,171 @@ function hasStunLeak(report) {
   return list(report?.udp).some((probe) => probe.method === "stun" && probe.verdict === "leak");
 }
 
-function compare(exits) {
-  const ipv4 = [];
-  const ipv6 = [];
-  for (const exit of exits) {
-    if (!exit.ip || !exit.host || literal(exit.host)) continue;
-    (family(exit.ip) === "IPv4" ? ipv4 : ipv6).push(exit.ip);
+function nativeTrace(report, host) {
+  return list(report?.exits).find((reading) => reading.host === host && reading.via === "direct" && reading.family == null);
+}
+
+function region(reading, geo) {
+  const location = geo?.[reading?.ip];
+  return join([...new Set([location?.country || reading?.cc, location?.region, location?.city])]);
+}
+
+function probePanel(kind, title, rows) {
+  const panel = element("section", "environment-panel");
+  panel.dataset.panel = kind;
+  panel.append(element("h2", "", title));
+  if (rows) panel.append(rowList(rows));
+  return panel;
+}
+
+function exitSummary(report, t, empty) {
+  const geo = report?.claude?.geo;
+  const paths = [
+    ["environment_domestic_exit", report?.claude?.domestic, ""],
+    ["environment_cloudflare_exit", nativeTrace(report, cloudflareHost), cloudflareHost],
+    ["environment_claude_exit", nativeTrace(report, claudeHost), claudeHost],
+  ];
+  const group = element("div", "environment-egress");
+  group.dataset.panel = "exits";
+  group.setAttribute("role", "group");
+  group.setAttribute("aria-label", t("environment_observed_exit"));
+  for (const [label, reading, host] of paths) {
+    const card = element("section", "environment-egress-card");
+    const address = reading?.ip;
+    card.append(
+      element("h2", "", t(label)),
+      element(address ? "code" : "span", "environment-egress-address",
+        address ?? (reading ? probeFailure(reading, t) : empty)),
+      element("p", "environment-egress-location", join([
+        region(reading, geo), geo?.[address]?.isp,
+      ]) || reading?.host || host || "—"),
+    );
+    group.append(card);
   }
-  if ([ipv4, ipv6].some((addresses) => new Set(addresses).size > 1)) return "environment_different_exits";
-  return [ipv4, ipv6].some((addresses) => addresses.length > 1) ? "environment_same_exit" : "environment_limited";
+  return group;
 }
 
-function quality(report, t) {
-  const level = report.server?.groups?.ip?.level;
-  return t(["low", "some", "elevated", "high"].includes(level) ? "environment_" + level : "environment_unavailable");
+function availability(report, t, empty) {
+  const rows = [claudeHost, anthropicHost].map((host) => {
+    const reading = nativeTrace(report, host);
+    const status = reading?.status;
+    return {
+      label: host,
+      value: status ? join(["HTTP " + status, milliseconds(reading.ms)]) : reading ? probeFailure(reading, t) : empty,
+      tone: status === 200 ? "ok" : (reading ? "warning" : ""),
+    };
+  });
+  const service = report?.claude?.service;
+  const label = { none: "environment_service_ok", maintenance: "environment_service_maintenance",
+    minor: "environment_service_minor", major: "environment_service_major", critical: "environment_service_critical" }[service];
+  rows.push({
+    label: t("environment_service_status"),
+    value: label ? t(label) : empty,
+    tone: service === "none" ? "ok" : (label ? "warning" : ""),
+  });
+  return probePanel("access", t("environment_https_checks"), rows);
 }
 
-function resultSummary(report, t) {
-  const ip = report.server?.ip;
-  const first = list(report.exits).find((value) => value.host === "claude.ai" && value.ip)
-    ?? list(report.exits).find((value) => value.ip);
-  const providerAddress = ip?.ip && !ip.private ? ip.ip : null;
-  const observed = providerAddress ?? first?.ip;
-  const meta = providerAddress
-    ? join([report.server.base_src || "netcheck.wenbo.io", ip?.country, ip?.asn ? "AS" + ip.asn : "", ip?.org])
-    : join([first?.host, first?.cc]);
-  const card = element("div", "environment-summary");
-  card.append(element("h2", "", t("environment_observed_exit")));
-  card.append(element(observed ? "code" : "p", observed ? "environment-address" : "environment-meta",
-    observed ?? t("environment_not_returned")));
-  if (meta) card.append(element("p", "environment-meta", meta));
-  card.append(facts([
-    [t("environment_route_comparison"), t(compare(list(report.exits)))],
-    [t("environment_quality"), quality(report, t)],
-  ]));
-  return card;
+function trustScore(risk, t, empty) {
+  const panel = probePanel("score", t("environment_trust_score"));
+  const score = risk?.trust_score;
+  const scored = Number.isInteger(score) && score >= 0 && score <= 100;
+  const levels = [
+    [95, "excellent", "good"],
+    [80, "trusted", "good"],
+    [50, "moderate", "fair"],
+    [25, "caution", "warning"],
+    [0, "high_risk", "danger"],
+  ];
+  const text = element("div", "environment-score-value");
+  const meter = element("div", "environment-score-meter");
+  meter.setAttribute("aria-hidden", "true");
+  if (scored) {
+    const [, rating, tone] = levels.find(([threshold]) => score >= threshold);
+    text.append(element("strong", "", score), element("span", "environment-score-total", "/ 100"),
+      element("span", "environment-score-rating", t("environment_score_" + rating)));
+    meter.dataset.tone = tone;
+    meter.style.setProperty("--score-width", score + "%");
+  } else {
+    text.append(element("span", "environment-score-missing", empty));
+  }
+  const scale = element("div", "environment-score-scale");
+  scale.setAttribute("aria-hidden", "true");
+  for (const tick of [0, 25, 50, 75, 100]) scale.append(element("span", "", tick));
+  panel.append(text, meter, scale, element("p", "environment-detail", t("environment_risk_source")));
+  return panel;
+}
+
+function claudeRisk(report, t, empty) {
+  const risk = report?.claude?.risk;
+  const geo = report?.claude?.geo;
+  const claude = nativeTrace(report, claudeHost);
+  const location = geo?.[claude?.ip];
+  const ipType = risk?.residential === true ? "environment_residential"
+    : risk?.is_datacenter === true ? "environment_datacenter"
+    : risk?.is_mobile === true ? "environment_mobile" : "environment_unavailable";
+  const attributes = [
+    { label: t("environment_region"), value: location?.country || risk?.country || risk?.countryCode || claude?.cc || empty },
+    { label: t("environment_city"), value: location?.city || risk?.city || empty },
+    { label: t("environment_network_type"), value: join([t(ipType), risk?.company_type]) },
+    { label: "ASN", value: risk?.asn ? "AS" + risk.asn : empty, code: Boolean(risk?.asn) },
+    { label: t("environment_isp"), value: risk?.asOrganization || location?.isp || risk?.company_name || empty },
+  ];
+  const flags = [
+    ["VPN", risk?.is_vpn], [t("environment_proxy"), risk?.is_proxy],
+    ["Tor", risk?.is_tor], [t("environment_crawler"), risk?.is_crawler],
+    [t("environment_abuse"), risk?.is_abuser],
+  ].map(([label, value]) => ({
+    label,
+    value: value === true ? t("environment_detected") : value === false ? t("environment_not_detected") : empty,
+    tone: value === true ? "warning" : value === false ? "ok" : "",
+  }));
+  return [
+    trustScore(risk, t, empty),
+    probePanel("properties", t("environment_ip_properties"), attributes),
+    probePanel("security", t("environment_claude_risk"), flags),
+  ];
+}
+
+function dnsAndUdp(report, t, empty) {
+  const data = report?.claude;
+  const geo = data?.geo;
+  const claude = nativeTrace(report, claudeHost);
+  const sameFamily = new Map();
+  for (const reading of list(report?.exits)) {
+    if (reading.host === claudeHost && reading.via === "direct" && reading.ip) {
+      sameFamily.set(family(reading.ip), reading.ip);
+    }
+  }
+  if (claude?.ip) sameFamily.set(family(claude.ip), claude.ip);
+  const country = (geo?.[claude?.ip]?.country_code ?? data?.risk?.countryCode ?? claude?.cc)?.toUpperCase();
+  const dns = list(data?.dns_resolvers).map((ip) => ({
+    label: t("environment_dns_exit"), value: ip, code: true,
+    note: join([region({ ip }, geo), geo?.[ip]?.isp]),
+    tone: !data.route_changed && country && country !== "CN" && geo?.[ip]?.country_code?.toUpperCase() === "CN"
+      ? "warning" : "",
+  }));
+  const udp = list(report?.udp).filter((probe) => probe.method === "stun").map((probe) => {
+    const expected = probe.ip && !data?.route_changed ? sameFamily.get(family(probe.ip)) : null;
+    const mismatch = expected && expected !== probe.ip;
+    return {
+      label: t("environment_udp_exit"),
+      value: probe.ip ?? probeFailure(probe, t),
+      code: Boolean(probe.ip),
+      note: join([probe.server, region(probe, geo), expected
+        ? t(mismatch ? "environment_udp_mismatch" : "environment_udp_match") : ""]),
+      tone: mismatch ? "warning" : "",
+    };
+  });
+  const dnsMismatch = dns.some(({ tone }) => tone === "warning");
+  if (!dns.length) dns.push({
+    label: t("environment_dns_exit"),
+    value: Array.isArray(data?.dns_resolvers) ? t("environment_dns_unobserved") : empty,
+  });
+  if (!udp.length) udp.push({ label: t("environment_udp_exit"), value: empty });
+  const dnsPanel = probePanel("dns", t("environment_dns_check"), dns);
+  if (dnsMismatch) dnsPanel.append(element("p", "environment-detail", t("environment_dns_mismatch")));
+  return [dnsPanel, probePanel("udp", t("environment_udp_check"), udp)];
 }
 
 function findingRows(server, t) {
@@ -222,8 +355,8 @@ function transportDetails(report, t) {
   ]);
 }
 
-function renderReport(report, t) {
-  const nodes = [resultSummary(report, t)];
+function advancedReport(report, t) {
+  const body = element("div", "environment-disclosure-body");
   const exits = exitRows(list(report.exits), t);
   const suggested = findingRows(report.server, t);
   const reputation = reputationRows(report.server, t);
@@ -233,16 +366,21 @@ function renderReport(report, t) {
     code: Boolean(list(entry.system).length),
     note: list(entry.public).length ? t("environment_public_dns") + " " + entry.public.join(", ") : "",
   }));
-  if (suggested.length) nodes.push(details(t("environment_findings"), rowList(suggested), { count: suggested.length, open: true }));
-  nodes.push(details(t("environment_exits"), rowList(exits), { count: exits.length, open: !suggested.length }));
-  nodes.push(details(t("environment_dns"), rowList(networkRows(list(report.dns), t))));
-  nodes.push(details(t("environment_udp"), rowList(networkRows(list(report.udp), t)), { open: hasStunLeak(report) }));
-  if (reputation.length) nodes.push(details(t("environment_quality"), rowList(reputation)));
-  if (comparison.length) nodes.push(details(t("environment_resolutions"), rowList(comparison)));
-  nodes.push(details(t("environment_local"), localDetails(report.local, t)));
-  nodes.push(details(t("environment_transport"), transportDetails(report, t)));
-  nodes.push(details(t("environment_raw"), element("pre", "environment-json", JSON.stringify(report, null, 2))));
-  return nodes;
+  if (report.server_error) body.append(element("p", "environment-detail", t("environment_partial")));
+  if (suggested.length) body.append(details(t("environment_findings"), rowList(suggested), { id: "findings", count: suggested.length }));
+  body.append(
+    details(t("environment_exits"), rowList(exits), { id: "exits", count: exits.length }),
+    details(t("environment_dns"), rowList(networkRows(list(report.dns), t)), { id: "dns" }),
+    details(t("environment_udp"), rowList(networkRows(list(report.udp), t)), { id: "udp" }),
+  );
+  if (reputation.length) body.append(details(t("environment_quality"), rowList(reputation), { id: "reputation" }));
+  if (comparison.length) body.append(details(t("environment_resolutions"), rowList(comparison), { id: "resolutions" }));
+  body.append(
+    details(t("environment_local"), localDetails(report.local, t), { id: "local" }),
+    details(t("environment_transport"), transportDetails(report, t), { id: "transport" }),
+    details(t("environment_raw"), element("pre", "environment-json", JSON.stringify(report, null, 2)), { id: "raw" }),
+  );
+  return details(t("environment_technical"), body, { id: "technical" });
 }
 
 export function createEnvironmentPage({ invoke, translate, onNavigate }) {
@@ -252,6 +390,7 @@ export function createEnvironmentPage({ invoke, translate, onNavigate }) {
   const retry = $("environment-run");
   const output = $("environment-results");
   const status = $("environment-status");
+  const sections = Array.from($("environment-views").querySelectorAll("button"));
   let active = false;
   let checking = false;
   let report;
@@ -260,7 +399,7 @@ export function createEnvironmentPage({ invoke, translate, onNavigate }) {
   function render() {
     retry.disabled = checking;
     output.setAttribute("aria-busy", String(checking));
-    const partial = report?.incomplete || report?.server_error;
+    const partial = report?.incomplete || report?.claude?.route_changed;
     const leak = hasStunLeak(report);
     status.dataset.tone = error ? "error" : (leak || partial) ? "warning" : "";
     let key;
@@ -268,15 +407,25 @@ export function createEnvironmentPage({ invoke, translate, onNavigate }) {
     else if (error) key = error;
     else if (leak) key = "environment_stun_leak_warning";
     else if (report?.incomplete) key = "environment_incomplete";
-    else if (report) key = partial ? "environment_partial" : "environment_complete";
+    else if (report) key = report.claude?.route_changed ? "environment_route_changed" : "environment_complete";
     status.textContent = key ? translate(key) : "";
-    output.replaceChildren(...(report ? renderReport(report, translate) : []));
+    const openSections = new Set(Array.from(output.querySelectorAll("details[open]"), (node) => node.dataset.section));
+    const focused = document.activeElement?.closest("#environment-results details")?.dataset.section;
+    const empty = translate(checking && !report ? "environment_pending" : "environment_unavailable");
+    const [score, properties, security] = claudeRisk(report, translate, empty);
+    const panels = [exitSummary(report, translate, empty), score, availability(report, translate, empty),
+      properties, security, ...dnsAndUdp(report, translate, empty)];
+    if (report) panels.push(advancedReport(report, translate));
+    output.replaceChildren(...panels);
+    for (const section of output.querySelectorAll("details")) {
+      section.open = openSections.has(section.dataset.section);
+      if (section.dataset.section === focused) section.querySelector("summary").focus({ preventScroll: true });
+    }
   }
 
   async function check() {
     if (checking) return;
     checking = true;
-    report = null;
     error = null;
     render();
     try {
@@ -295,20 +444,28 @@ export function createEnvironmentPage({ invoke, translate, onNavigate }) {
     active = false;
     page.hidden = true;
     onNavigate();
-    open.focus();
+    page.closest("main").scrollTop = 0;
+    open.focus({ preventScroll: true });
   }
 
   open.addEventListener("click", () => {
     active = true;
     page.hidden = false;
     onNavigate();
-    $("environment-title").focus();
+    page.closest("main").scrollTop = 0;
+    $("environment-title").focus({ preventScroll: true });
     if (!checking && !report && !error) void check();
   });
   retry.addEventListener("click", check);
+  for (const section of sections) {
+    section.addEventListener("click", () => {
+      output.dataset.view = section.dataset.view;
+      for (const option of sections) option.setAttribute("aria-pressed", String(option === section));
+    });
+  }
   $("environment-back").addEventListener("click", close);
-  page.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !event.defaultPrevented) close();
+  window.addEventListener("keydown", (event) => {
+    if (active && event.key === "Escape" && !event.defaultPrevented) close();
   });
   return { isOpen: () => active, render };
 }

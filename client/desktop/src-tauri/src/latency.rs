@@ -1,13 +1,23 @@
 use super::{exit_probe, sidecar, App};
-use ccproxy_core::{runtime, session::Session, visitor};
-use rustls::pki_types::{pem::PemObject, CertificateDer, ServerName};
-use serde::{Deserialize, Serialize};
+use ccproxy_core::runtime;
+#[cfg(test)]
+use ccproxy_core::visitor;
+#[cfg(test)]
+use rustls::pki_types::{pem::PemObject, CertificateDer};
+use rustls::pki_types::ServerName;
+use serde::Serialize;
+use serde_json::Value;
+#[cfg(test)]
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+#[cfg(test)]
+use std::net::{SocketAddr, ToSocketAddrs};
+#[cfg(any(test, windows))]
+use std::net::TcpStream;
 use std::path::Path;
 #[cfg(not(windows))]
 use std::process::{Command, Stdio};
+#[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -21,26 +31,9 @@ const QUESTION: &[u8] = b"\x03rtt\x06aifree\x07invalid\x00\x00\x01\x00\x01";
 const HTTPS_HOST: &str = "aifree.sg";
 const HTTPS_PATH: &str = "/robots.txt";
 
-#[derive(Clone, PartialEq, Eq)]
-struct Target {
-    exit: exit_probe::Target,
-    relay: Option<visitor::RelayTarget>,
-}
-
-impl Target {
-    fn active(app: &App) -> Option<Self> {
-        let exit = exit_probe::Target::active(app)?;
-        let relay = visitor::relay_target(&app.paths);
-        if visitor::read_info(&app.paths).is_some_and(|info| info.transport == "relay") && relay.is_none() {
-            return None;
-        }
-        Some(Self { exit, relay })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum State {
+pub(super) enum State {
     Pending,
     Ok,
     Timeout,
@@ -49,8 +42,8 @@ enum State {
 }
 
 #[derive(Clone, Serialize)]
-struct Reading {
-    state: State,
+pub(super) struct Reading {
+    pub(super) state: State,
     ms: Option<f64>,
     at_ms: Option<u64>,
 }
@@ -63,7 +56,7 @@ fn now_ms() -> u64 {
 }
 
 impl Reading {
-    fn empty(state: State) -> Self {
+    pub(super) fn empty(state: State) -> Self {
         Self {
             state,
             ms: None,
@@ -71,7 +64,7 @@ impl Reading {
         }
     }
 
-    fn from_result(result: io::Result<Duration>) -> Self {
+    pub(super) fn from_result(result: io::Result<Duration>) -> Self {
         let (state, ms) = match result {
             Ok(d) if d <= DEADLINE => (State::Ok, Some((d.as_secs_f64() * 1000.).max(0.001))),
             Ok(_) => (State::Timeout, None),
@@ -103,9 +96,6 @@ pub(super) struct Display {
     measuring: bool,
     total: Reading,
     total_method: Option<TotalMethod>,
-    ingress: Reading,
-    relay_links: Vec<Reading>,
-    backhaul: Reading,
 }
 
 impl Display {
@@ -115,12 +105,9 @@ impl Display {
 
     fn snapshot(&self, now: u64) -> Self {
         let mut view = self.clone();
-        let readings = [&mut view.total, &mut view.ingress, &mut view.backhaul];
-        for reading in readings.into_iter().chain(view.relay_links.iter_mut()) {
-            reading.expire(now);
-            if view.measuring && reading.state != State::Ok {
-                *reading = Reading::empty(State::Pending);
-            }
+        view.total.expire(now);
+        if view.measuring && view.total.state != State::Ok {
+            view.total = Reading::empty(State::Pending);
         }
         if view.total.state == State::Pending {
             view.total_method = None;
@@ -136,23 +123,20 @@ impl Default for Display {
             path_confirmed: false,
             total: Reading::empty(State::Pending),
             total_method: None,
-            ingress: Reading::empty(State::Pending),
-            relay_links: Vec::new(),
-            backhaul: Reading::empty(State::Pending),
         }
     }
 }
 
 #[derive(Default)]
 pub(super) struct Cache {
-    target: Option<Target>,
+    target: Option<exit_probe::Target>,
     result: Display,
     finished: Option<Instant>,
     force: bool,
 }
 
 pub(super) fn display(app: &App) -> Option<Display> {
-    let current = Target::active(app)?;
+    let current = exit_probe::Target::active(app)?;
     let cache = app.latency.lock().unwrap();
     if cache.target.as_ref() != Some(&current) {
         return Some(Display::default());
@@ -162,18 +146,21 @@ pub(super) fn display(app: &App) -> Option<Display> {
 
 #[tauri::command]
 pub(super) fn test_route_latency(app: tauri::State<'_, Arc<App>>) {
-    if Target::active(&app).is_some() {
-        let mut cache = app.latency.lock().unwrap();
-        if !cache.result.measuring {
-            cache.force = true;
+    if exit_probe::Target::active(&app).is_some() {
+        {
+            let mut cache = app.latency.lock().unwrap();
+            if !cache.result.measuring {
+                cache.force = true;
+            }
         }
+        super::dashboard::request_services(&app);
     }
 }
 
 pub(super) fn monitor(app: Arc<App>) {
     loop {
         std::thread::sleep(Duration::from_millis(300));
-        let Some(target) = Target::active(&app) else {
+        let Some(target) = exit_probe::Target::active(&app) else {
             *app.latency.lock().unwrap() = Cache::default();
             continue;
         };
@@ -191,42 +178,19 @@ pub(super) fn monitor(app: Arc<App>) {
             cache.force = false;
             cache.result.measuring = true;
         }
-        let mut result = std::thread::scope(|scope| {
-            let ingress = target
-                .relay
-                .as_ref()
-                .map(|line| scope.spawn(|| ingress_rtt(line, &app.paths.visitor_ca())));
-            let backhaul = target
-                .relay
-                .as_ref()
-                .map(|line| scope.spawn(|| reported_rtt(&app, line)));
-            let supported = app
-                .latency_device
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|entry| entry.session == target.exit.session_id() && entry.supported);
-            let (total, total_method) = choose_total(
-                supported,
-                || exit_rtt(&app.paths.config(), target.exit.fingerprint(), &sidecar("sing-box")),
-                || https_rtt(&app.paths.config(), target.exit.fingerprint(), &sidecar("sing-box")),
-            );
-            let (relay_links, backhaul) = backhaul.map(|handle| handle.join().unwrap())
-                .unwrap_or_else(missing_relay_readings);
-            Display {
-                measuring: false,
-                path_confirmed: matches!(total_method, TotalMethod::Exit) && total.state == State::Ok,
-                total,
-                total_method: Some(total_method),
-                ingress: ingress.map_or_else(
-                    || Reading::empty(State::Unavailable),
-                    |handle| Reading::from_result(handle.join().unwrap()),
-                ),
-                relay_links,
-                backhaul,
-            }
-        });
-        if Target::active(&app).as_ref() == Some(&target) {
+        let supported = comparison_method(&app, target.session_id()) == TotalMethod::Exit;
+        let (total, total_method) = choose_total(
+            supported,
+            || exit_rtt(&app.paths.config(), target.fingerprint(), &sidecar("sing-box")),
+            || https_rtt(&app.paths.config(), target.fingerprint(), &sidecar("sing-box")),
+        );
+        let mut result = Display {
+            measuring: false,
+            path_confirmed: matches!(total_method, TotalMethod::Exit) && total.state == State::Ok,
+            total,
+            total_method: Some(total_method),
+        };
+        if exit_probe::Target::active(&app).as_ref() == Some(&target) {
             let mut cache = app.latency.lock().unwrap();
             // Loss of a measurement alone does not invalidate a proven, unchanged transport.
             result.path_confirmed |= cache.result.path_confirmed;
@@ -236,9 +200,9 @@ pub(super) fn monitor(app: Arc<App>) {
     }
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum TotalMethod {
+pub(super) enum TotalMethod {
     Exit,
     Https,
 }
@@ -253,6 +217,16 @@ impl Capability {
     pub(super) fn needs_refresh(&self, session: &str) -> bool {
         self.session != session
             || self.checked.elapsed() >= Duration::from_secs(if self.supported { 3600 } else { 600 })
+    }
+}
+
+pub(super) fn comparison_method(app: &App, session_id: &str) -> TotalMethod {
+    if app.latency_device.lock().unwrap().as_ref()
+        .is_some_and(|entry| entry.session == session_id && entry.supported)
+    {
+        TotalMethod::Exit
+    } else {
+        TotalMethod::Https
     }
 }
 
@@ -296,22 +270,24 @@ impl Write for ProbeStream {
     }
 }
 
-enum ProbeEvent {
+enum ProbeEvent<T> {
     Warm,
-    Finished(io::Result<Duration>),
+    Finished(io::Result<T>),
 }
 
-/// Both methods use the supervisor's active, validated outbound and reap the helper on timeout.
-fn via_exit(
-    client_config: &Path,
-    fingerprint: &str,
+pub(super) fn active_config(client_config: &Path, fingerprint: &str) -> io::Result<Value> {
+    let bytes = runtime::read_client_config(client_config).map_err(|_| invalid())?;
+    runtime::render_exit_probe(&bytes, fingerprint).map_err(|_| invalid())
+}
+
+/// Both probe modes reap the helper on timeout and forward only the given destination.
+fn via_config<T: Send>(
+    config: Value,
     binary: &Path,
     destination: &str,
     setup_budget: Duration,
-    probe: impl FnOnce(ProbeStream, &mpsc::Sender<ProbeEvent>) -> io::Result<Duration> + Send,
-) -> io::Result<Duration> {
-    let bytes = runtime::read_client_config(client_config).map_err(|_| invalid())?;
-    let config = runtime::render_exit_probe(&bytes, fingerprint).map_err(|_| invalid())?;
+    probe: impl FnOnce(ProbeStream, &mpsc::Sender<ProbeEvent<T>>) -> io::Result<T> + Send,
+) -> io::Result<T> {
     let setup_end = Instant::now() + setup_budget;
 
     #[cfg(windows)]
@@ -366,10 +342,10 @@ fn via_exit(
     })
 }
 
-fn head_response(reader: &mut impl io::BufRead) -> io::Result<()> {
+fn response_status(reader: &mut impl BufRead) -> io::Result<u16> {
     let mut remaining = 16 * 1024;
-    let mut first = true;
     let mut line = Vec::new();
+    let mut status = None;
     while remaining > 0 {
         line.clear();
         let count = reader.take(remaining).read_until(b'\n', &mut line)?;
@@ -377,51 +353,79 @@ fn head_response(reader: &mut impl io::BufRead) -> io::Result<()> {
             return Err(invalid());
         }
         remaining -= count as u64;
-        if first {
+        if status.is_none() {
             let mut words = line[..line.len() - 2].split(|byte| *byte == b' ');
-            if words.next() != Some(b"HTTP/1.1".as_slice()) || words.next() != Some(b"200".as_slice()) {
+            if words.next() != Some(b"HTTP/1.1".as_slice()) {
                 return Err(invalid());
             }
-            first = false;
+            let code = words.next().filter(|value| value.len() == 3)
+                .and_then(|value| std::str::from_utf8(value).ok())
+                .and_then(|value| value.parse::<u16>().ok())
+                .filter(|code| (200..=599).contains(code)).ok_or_else(invalid)?;
+            status = Some(code);
         } else if line == b"\r\n" {
-            return Ok(());
+            return status.ok_or_else(invalid);
         }
     }
     Err(invalid())
 }
 
+fn head_response(reader: &mut impl BufRead) -> io::Result<()> {
+    if response_status(reader)? == 200 { Ok(()) } else { Err(invalid()) }
+}
+
+fn tls_stream(host: &'static str, transport: ProbeStream) -> io::Result<io::BufReader<rustls::StreamOwned<rustls::ClientConnection, ProbeStream>>> {
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let mut config =
+        rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_safe_default_protocol_versions()
+            .map_err(|_| invalid())?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let server = ServerName::try_from(host).map_err(|_| invalid())?;
+    let tls = rustls::ClientConnection::new(Arc::new(config), server).map_err(|_| invalid())?;
+    Ok(io::BufReader::new(rustls::StreamOwned::new(tls, transport)))
+}
+
+fn https_path(config: Value, binary: &Path) -> io::Result<Duration> {
+    via_config(config, binary, "aifree.sg:443", EXIT_SETUP_BUDGET, |transport, send| {
+        let mut stream = tls_stream(HTTPS_HOST, transport)?;
+        let request = format!("HEAD {HTTPS_PATH} HTTP/1.1\r\nHost: {HTTPS_HOST}\r\nUser-Agent: aifree/{}\r\nConnection: keep-alive\r\n\r\n", env!("CARGO_PKG_VERSION"));
+        let mut round_trip = || {
+            let start = Instant::now();
+            stream.get_mut().write_all(request.as_bytes())?;
+            stream.get_mut().flush()?;
+            head_response(&mut stream)?;
+            Ok(start.elapsed())
+        };
+        round_trip()?; // Warm the path before the timed request.
+        send.send(ProbeEvent::Warm).map_err(|_| invalid())?;
+        round_trip()
+    })
+}
+
 fn https_rtt(client_config: &Path, fingerprint: &str, binary: &Path) -> io::Result<Duration> {
-    via_exit(
-        client_config,
-        fingerprint,
-        binary,
-        "aifree.sg:443",
-        EXIT_SETUP_BUDGET,
-        |transport, send| {
-            let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            let mut config =
-                rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                    .with_safe_default_protocol_versions()
-                    .map_err(|_| invalid())?
-                    .with_root_certificates(roots)
-                    .with_no_client_auth();
-            config.alpn_protocols = vec![b"http/1.1".to_vec()];
-            let server = ServerName::try_from(HTTPS_HOST).map_err(|_| invalid())?;
-            let tls = rustls::ClientConnection::new(Arc::new(config), server).map_err(|_| invalid())?;
-            let mut stream = io::BufReader::new(rustls::StreamOwned::new(tls, transport));
-            let request = format!("HEAD {HTTPS_PATH} HTTP/1.1\r\nHost: {HTTPS_HOST}\r\nUser-Agent: aifree/{}\r\nConnection: keep-alive\r\n\r\n", env!("CARGO_PKG_VERSION"));
-            let mut round_trip = || {
-                let start = Instant::now();
-                stream.get_mut().write_all(request.as_bytes())?;
-                stream.get_mut().flush()?;
-                head_response(&mut stream)?;
-                Ok(start.elapsed())
-            };
-            round_trip()?; // Negotiate TLS and establish HTTP keep-alive before starting the timed request.
-            send.send(ProbeEvent::Warm).map_err(|_| invalid())?;
-            round_trip()
-        },
-    )
+    https_path(active_config(client_config, fingerprint)?, binary)
+}
+
+pub(super) fn service_response(config: Value, binary: &Path, host: &'static str) -> io::Result<(Duration, u16)> {
+    via_config(config, binary, &format!("{host}:443"), DEADLINE, |transport, _| {
+        let mut stream = tls_stream(host, transport)?;
+        let request = format!("HEAD / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: aifree/{}\r\nConnection: close\r\n\r\n", env!("CARGO_PKG_VERSION"));
+        let start = Instant::now();
+        stream.get_mut().write_all(request.as_bytes())?;
+        stream.get_mut().flush()?;
+        let status = response_status(&mut stream)?;
+        Ok((start.elapsed(), status))
+    })
+}
+
+pub(super) fn compare_path(config: Value, binary: &Path, method: TotalMethod) -> io::Result<Duration> {
+    match method {
+        TotalMethod::Exit => exit_path(config, binary),
+        TotalMethod::Https => https_path(config, binary),
+    }
 }
 
 fn invalid() -> io::Error {
@@ -435,6 +439,7 @@ fn remaining(end: Instant) -> io::Result<Duration> {
 
 // The system resolver may block past a socket deadline. Keep at most one
 // outstanding lookup per destination role if the OS resolver stops responding.
+#[cfg(test)]
 fn resolve(host: &str, end: Instant, busy: &'static AtomicBool) -> io::Result<Vec<SocketAddr>> {
     if let Ok(address) = host.parse() {
         return Ok(vec![address]);
@@ -456,6 +461,7 @@ fn resolve(host: &str, end: Instant, busy: &'static AtomicBool) -> io::Result<Ve
 
 // frps serves Yamux on a verified TLS connection. Its ping header carries a
 // nonce in the length field and has no payload or stream.
+#[cfg(test)]
 fn relay_ping(stream: &mut (impl Read + Write)) -> io::Result<Duration> {
     let mut frame = [0u8; 12];
     frame[1] = 2; // Ping
@@ -476,6 +482,7 @@ fn relay_ping(stream: &mut (impl Read + Write)) -> io::Result<Duration> {
 
 // A TCP handshake may be completed by a local proxy. Time a response sent by
 // the relay itself after TLS authentication and a warm-up ping.
+#[cfg(test)]
 fn ingress_rtt(line: &visitor::RelayTarget, ca: &Path) -> io::Result<Duration> {
     let end = Instant::now() + DEADLINE;
     let (ca_data, server_name, prefix) = if line.hops.is_empty() {
@@ -530,81 +537,6 @@ fn ingress_rtt(line: &visitor::RelayTarget, ca: &Path) -> io::Result<Duration> {
     Err(error)
 }
 
-#[derive(Deserialize)]
-struct Report {
-    line_id: u64,
-    revision: u64,
-    #[serde(flatten)]
-    backhaul: LinkReport,
-    #[serde(default)]
-    relay_links: Vec<LinkReport>,
-    middle: Option<LinkReport>,
-}
-
-#[derive(Deserialize)]
-struct LinkReport {
-    state: State,
-    rtt_ms: Option<f64>,
-    age_ms: u64,
-}
-
-fn missing_relay_readings() -> (Vec<Reading>, Reading) {
-    (Vec::new(), Reading::empty(State::Unavailable))
-}
-
-fn reported_rtt(app: &App, line: &visitor::RelayTarget) -> (Vec<Reading>, Reading) {
-    let Some(session) = Session::load(&app.paths) else {
-        return missing_relay_readings();
-    };
-    static RESOLVING: AtomicBool = AtomicBool::new(false);
-    let end = Instant::now() + DEADLINE;
-    let http = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout(DEADLINE)
-        .resolver(move |host: &str| resolve(host, end, &RESOLVING))
-        .build();
-    let url = format!("{}/v1/relay-latency", session.server.trim_end_matches('/'));
-    let mut request = http.get(&url).set("Authorization", &format!("Bearer {}", session.token))
-        .query("route_id", &line.route_id.to_string());
-    if !line.hops.is_empty() {
-        request = request.query("route", "chain");
-    }
-    let response = match request.call() {
-        Ok(r) if r.status() == 200 => r,
-        _ => return missing_relay_readings(),
-    };
-    let Ok(r) = serde_json::from_reader::<_, Report>(response.into_reader().take(1 << 20)) else {
-        return missing_relay_readings();
-    };
-    if r.line_id != line.route_id || r.revision != line.revision {
-        return missing_relay_readings();
-    }
-    let links = if r.relay_links.is_empty() {
-        r.middle.into_iter().collect()
-    } else {
-        r.relay_links
-    };
-    (links.into_iter().map(LinkReport::reading).collect(), r.backhaul.reading())
-}
-
-impl LinkReport {
-    fn reading(self) -> Reading {
-        let valid = self.rtt_ms.is_some_and(|ms| ms.is_finite() && ms > 0.0 && ms <= 5000.);
-        let state = if self.age_ms >= 60000 {
-            State::Stale
-        } else if self.state == State::Ok && !valid {
-            State::Unavailable
-        } else {
-            self.state
-        };
-        Reading {
-            state,
-            ms: self.rtt_ms.filter(|_| state == State::Ok),
-            at_ms: Some(now_ms().saturating_sub(self.age_ms)),
-        }
-    }
-}
-
 fn exchange(connection: &mut (impl Read + Write)) -> io::Result<Duration> {
     let mut id = [0; 2];
     getrandom::fill(&mut id).map_err(|_| invalid())?;
@@ -653,19 +585,16 @@ fn exchange(connection: &mut (impl Read + Write)) -> io::Result<Duration> {
 
 // The first exchange establishes the regular VLESS path. The second measures
 // only a round trip on the warmed connection, excluding helper and tunnel setup.
+fn exit_path(config: Value, binary: &Path) -> io::Result<Duration> {
+    via_config(config, binary, "192.0.2.254:53053", EXIT_SETUP_BUDGET, |mut transport, send| {
+        exchange(&mut transport)?;
+        send.send(ProbeEvent::Warm).map_err(|_| invalid())?;
+        exchange(&mut transport)
+    })
+}
+
 fn exit_rtt(client_config: &Path, fingerprint: &str, binary: &Path) -> io::Result<Duration> {
-    via_exit(
-        client_config,
-        fingerprint,
-        binary,
-        "192.0.2.254:53053",
-        EXIT_SETUP_BUDGET,
-        |mut transport, send| {
-            exchange(&mut transport)?;
-            send.send(ProbeEvent::Warm).map_err(|_| invalid())?;
-            exchange(&mut transport)
-        },
-    )
+    exit_path(active_config(client_config, fingerprint)?, binary)
 }
 
 #[cfg(test)]
