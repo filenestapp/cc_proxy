@@ -170,13 +170,6 @@
   .form-row label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
   .form-row .hint { font-size: 12px; color: var(--dim); margin-top: 4px; }
   .form-row.check label { display: flex; gap: 8px; align-items: center; color: var(--ink); font-size: 13.5px; }
-  .summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 12px; background: var(--panel); margin-bottom: 18px; }
-  .stat { padding: 12px 16px; min-width: 0; }
-  .stat + .stat { border-left: 1px solid var(--line); }
-  .stat b { display: block; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.02em; margin-block: 1px; }
-  .stat span { display: block; color: var(--muted); font-size: 12px; }
-  .stat .metric-bad { color: var(--bad); }
-  .stat a { color: inherit; text-decoration: underline; }
   .relay-line-links { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 10px; }
   .relay-line-links [aria-current="true"] { font-weight: 700; text-decoration: underline; }
   tr.selected-relay-installation { background: var(--accent-soft); }
@@ -187,11 +180,18 @@
   .table-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
   .table-toolbar input, .table-toolbar select { width: auto; max-width: 100%; }
   table.alert-table td { vertical-align: top; }
+  button.icon-button { min-width: 32px; padding: 0 8px; justify-content: center; }
+  button.icon-button .icon { width: 15px; height: 15px; }
+  .load-more { display: flex; justify-content: center; margin-top: 12px; }
+  table.audit td.detail { max-width: 360px; overflow-wrap: anywhere; color: var(--muted); }
+  .action-tag { display: inline-block; padding: 1px 7px; border-radius: 6px; background: var(--raise); font-size: 12px; white-space: nowrap; }
+  .seg-tabs.usage-period { margin: 0; }
+  .table-wrap + .section { margin-top: 24px; }
   .avatar.host { color: var(--muted); }
   .avatar.host .icon { width: 14px; height: 14px; }
   .avatar .dot.bad { background: var(--bad); }
   .avatar .dot.warn { background: var(--warn); }
-  .avatar .dot:not(.ok):not(.bad):not(.warn) { background: var(--line2); }
+  .avatar.host .dot:not(.ok):not(.bad):not(.warn) { background: var(--line2); }
   td.num { font-variant-numeric: tabular-nums; }
   a.link-button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px; border-radius: 8px; color: var(--muted); }
   a.link-button:hover { background: var(--hover, rgba(0,0,0,.04)); color: var(--ink); text-decoration: none; }
@@ -373,9 +373,6 @@
     .drawer { width: 100%; }
   }
   @media (max-width: 540px) {
-    .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .stat:nth-child(3) { border-left: 0; }
-    .stat:nth-child(n+3) { border-top: 1px solid var(--line); }
     header.top h1 { font-size: 18px; }
   }
 
@@ -402,7 +399,7 @@
   .dev-main b { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .dev-main .line { margin: 0; }
   .tab-panel > .section:first-child, .tab-panel > .grid2:first-child { margin-top: 0; }
-  .host-tabs { margin: 0; }
+  .seg-tabs.host-tabs { margin: 0; }
   .danger-zone { margin-top: 10px; border: 1px solid color-mix(in srgb, var(--bad) 35%, transparent); border-radius: 10px; padding: 12px 14px; display: grid; gap: 8px; justify-items: start; }
   .drawer-body .toolbar { margin: 4px 0 0; }
   .drawer-head .avatar { width: 32px; height: 32px; font-size: 14px; }
@@ -1049,7 +1046,6 @@
 
   const statusBadge = ({ tone, label }) => `<span class="badge ${tone}">${esc(label)}</span>`;
   const endpoint = (host, port) => port ? `${host.includes(":") ? "[" + host + "]" : host}:${port}` : host;
-  const metric = (label, value, detail = "", color = "") => `<div class="stat"><span>${esc(label)}</span><b class="${color}">${value}</b>${detail ? "<span>" + esc(detail) + "</span>" : ""}</div>`;
 
   function entryProbes(entry, time) {
     if (!entry) return `<p class="line">${trHTML("This host has no active entry port. Assign a user to start probing the entry.")}</p>`;
@@ -3389,22 +3385,22 @@
       `<td class="num" title="${esc(exact(h.unattributed_download))}">${fmtBytes(h.unattributed_download)}</td>` +
       `<td class="num" title="${esc(exact(h.rejected_upload))}">${fmtBytes(h.rejected_upload)}</td><td class="num" title="${esc(exact(h.rejected_download))}">${fmtBytes(h.rejected_download)}</td>` +
       `<td class="num" title="${esc(exact(h.unresolved_upload))}">${fmtBytes(h.unresolved_upload)}</td><td class="num" title="${esc(exact(h.unresolved_download))}">${fmtBytes(h.unresolved_download)}</td></tr>`).join("");
+    setHealth(`<span><b>${fmtBytes(r.totals.total)}</b>${trHTML("total")}</span>
+      <span><b>${fmtBytes(r.totals.upload)}</b>${trHTML("up")}</span><span><b>${fmtBytes(r.totals.download)}</b>${trHTML("down")}</span>
+      <span><b>${measured} / ${r.rows.length}</b>${trHTML("devices measured")}</span>
+      ${incomplete ? `<span class="warn">● ${trHTML("{count} incomplete", { count: incomplete })}</span>` : ""}
+      ${r.in_progress ? `<span class="upd">${trHTML("This period so far")}</span>` : ""}`);
     const recorded = r.recorded_periods.includes(r.start) ? r.recorded_periods : [r.start].concat(r.recorded_periods);
     $("#view").innerHTML = `
-      <div class="table-toolbar">
-        <select id="u-period" aria-label="${trHTML("Period")}">${option("day", tr("Day"), r.period === "day")}${option("week", tr("Week"), r.period === "week")}${option("month", tr("Month"), r.period === "month")}</select>
-        <span class="usage-nav"><button id="u-prev" type="button" aria-label="${trHTML("Previous period")}">‹</button><b id="u-label">${esc(usageLabel(r.period, r.start, r.end))}</b>
-          <button id="u-next" type="button" aria-label="${trHTML("Next period")}"${r.next ? "" : " disabled"}>›</button></span>
-        <select id="u-recorded" aria-label="${trHTML("Recorded periods")}">${recorded.map((d) => option(d, usageLabel(r.period, d), d === r.start)).join("")}</select>
-        <select id="u-user" aria-label="${trHTML("User")}">${option("", tr("All users"), !r.user)}${r.users.map((u) => option(u, u, u === r.user)).join("")}</select>
-        <select id="u-device" aria-label="${trHTML("Device")}">${option("", tr("All devices"), !r.device)}${r.devices.map((d) => option(d, d, d === r.device)).join("")}</select>
-        <span class="spacer"></span><button id="u-refresh" type="button">${icon("refresh")} ${trHTML("Refresh")}</button>
-      </div>
-      <div class="summary" aria-label="${trHTML("Usage summary")}">
-        ${metric(tr("Upload"), fmtBytes(r.totals.upload), exact(r.totals.upload))}
-        ${metric(tr("Download"), fmtBytes(r.totals.download), exact(r.totals.download))}
-        ${metric(tr("Total"), fmtBytes(r.totals.total), r.in_progress ? tr("This period so far") : exact(r.totals.total))}
-        ${metric(tr("Devices measured"), measured + " / " + r.rows.length, incomplete ? tr("{count} incomplete", { count: incomplete }) : "")}
+      <div class="toolbar">
+        <div class="seg-tabs usage-period" role="tablist" aria-label="${trHTML("Period")}">${[["day", tr("Day")], ["week", tr("Week")], ["month", tr("Month")]].map(([key, label]) =>
+          `<button type="button" role="tab" data-period="${key}" aria-selected="${r.period === key}">${esc(label)}</button>`).join("")}</div>
+        <span class="usage-nav"><button id="u-prev" type="button" class="icon-button" aria-label="${trHTML("Previous period")}">‹</button><b id="u-label">${esc(usageLabel(r.period, r.start, r.end))}</b>
+          <button id="u-next" type="button" class="icon-button" aria-label="${trHTML("Next period")}"${r.next ? "" : " disabled"}>›</button></span>
+        <select id="u-recorded" aria-label="${trHTML("Recorded periods")}" style="width:auto">${recorded.map((d) => option(d, usageLabel(r.period, d), d === r.start)).join("")}</select>
+        <select id="u-user" aria-label="${trHTML("User")}" style="width:auto">${option("", tr("All users"), !r.user)}${r.users.map((u) => option(u, u, u === r.user)).join("")}</select>
+        <select id="u-device" aria-label="${trHTML("Device")}" style="width:auto">${option("", tr("All devices"), !r.device)}${r.devices.map((d) => option(d, d, d === r.device)).join("")}</select>
+        <span class="spacer"></span><button id="u-refresh" type="button" class="icon-button" aria-label="${trHTML("Refresh")}" title="${trHTML("Refresh")}">${icon("refresh")}</button>
       </div>
       <p class="small muted">${trHTML("Calendar periods in Asia/Singapore (UTC+8); weeks start on Monday. Each exit assigns traffic to the hour in which it observed it, so a boundary moves at most a fraction of a second of traffic. “Not measured” means no collector covered the device; a measured device with no traffic shows 0 B.")}</p>
       <div class="table-wrap"><table><thead><tr><th>${trHTML("User")}</th><th>${trHTML("Device")}</th><th class="num">${trHTML("Upload")}</th><th class="num">${trHTML("Download")}</th><th class="num">${trHTML("Total")}</th><th>${trHTML("Status")}</th><th>${trHTML("Exits")}</th></tr></thead><tbody>
@@ -3413,7 +3409,10 @@
         <p class="small muted">${trHTML("Rejected bytes were reported for names the exit was never configured with. Unresolved bytes were reported under names that two devices had during the same hour (an account deleted and recreated); they are not assigned to either device.")}</p></section>` : ""}
       <section class="section"><h2>${trHTML("Usage collection by exit")}</h2><div class="table-wrap"><table><thead><tr><th>${trHTML("Exit")}</th><th>${trHTML("Collection")}</th><th>${trHTML("Details")}</th><th>${trHTML("Agent")}</th><th>sing-box</th><th>${trHTML("Last report")}</th></tr></thead><tbody>
         ${r.collectors.map(collector).join("") || `<tr><td colspan="6" class="empty">${trHTML("No exits.")}</td></tr>`}</tbody></table></div></section>`;
-    $("#u-period").onchange = (e) => go({ period: e.target.value });
+    $(".usage-period").addEventListener("click", (event) => {
+      const button = event.target.closest("[data-period]");
+      if (button && button.dataset.period !== r.period) go({ period: button.dataset.period });
+    });
     $("#u-prev").onclick = () => go({ date: r.previous });
     $("#u-next").onclick = () => r.next && go({ date: r.next });
     $("#u-recorded").onchange = (e) => go({ date: e.target.value });
@@ -3446,116 +3445,240 @@
     route();
   }
 
+  // ---- list pages: search, status chips and a table -------------------------------------------------------
+  const chipButtons = (items, active) => items.map(([key, label, count]) =>
+    `<button type="button" class="fchip${active === key ? " on" : ""}" data-chip="${esc(key)}" aria-pressed="${active === key}">${esc(label)} <span class="n">${count}</span></button>`).join(" ");
+  const textMatch = (query, fields) => !query || fields.some((field) => String(field ?? "").toLowerCase().includes(query));
+  const statusLabel = (status) => tr(String(status).replaceAll("_", " "));
+  // One chip per status present in the list, in the order given, then any others.
+  const statusChips = (items, statusOf, order = []) => {
+    const present = [...new Set(items.map(statusOf))];
+    return [...order.filter((status) => present.includes(status)), ...present.filter((status) => !order.includes(status))]
+      .map((status) => [status, statusLabel(status), (item) => statusOf(item) === status]);
+  };
+  const healthItem = (count, label, tone = "") => tone ? `<span class="${tone}">● ${label}</span>` : `<span><b>${count}</b>${label}</span>`;
+
+  // Renders a toolbar and a table the page fills through `row`. Clicks inside the table go to `onClick`.
+  function listView(o) {
+    let chip = o.chip || "all";
+    $("#view").innerHTML = `<div class="toolbar">
+        ${o.search ? `<input id="l-search" type="search" placeholder="${esc(o.placeholder)}" aria-label="${esc(o.placeholder)}">` : ""}
+        ${o.chips?.length ? `<span id="l-chips" role="group" aria-label="${trHTML("Filter by status")}"></span>` : ""}
+        <span class="spacer"></span>${o.actions || ""}
+        <button id="refresh" type="button" class="icon-button" aria-label="${trHTML("Refresh")}" title="${trHTML("Refresh")}">${icon("refresh")}</button></div>
+      ${o.before || ""}<div id="l-table"></div>${o.after || ""}`;
+    const draw = () => {
+      const query = ($("#l-search")?.value || "").trim().toLowerCase();
+      const searched = o.items.filter((item) => !o.search || textMatch(query, o.search(item)));
+      if (o.chips?.length) {
+        $("#l-chips").innerHTML = chipButtons([["all", tr("All"), searched.length],
+          ...o.chips.map(([key, label, test]) => [key, label, searched.filter(test).length])], chip);
+      }
+      const test = o.chips?.find(([key]) => key === chip)?.[2] || (() => true);
+      const shown = searched.filter(test);
+      $("#l-table").innerHTML = `<div class="table-wrap"><table class="${o.tableClass || ""}"><thead><tr>${o.head}</tr></thead><tbody>${shown.map(o.row).join("") ||
+        `<tr><td colspan="${o.columns}" class="empty">${esc(o.items.length ? tr("Nothing matches these filters.") : o.empty)}</td></tr>`}</tbody></table></div>`;
+    };
+    $("#l-search")?.addEventListener("input", draw);
+    $("#l-chips")?.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-chip]");
+      if (button) { chip = button.dataset.chip; draw(); }
+    });
+    $("#l-table").addEventListener("click", (event) => o.onClick?.(event));
+    $("#refresh").onclick = route;
+    draw();
+  }
+
   PAGES.customers = async (_, token) => {
     setTitle(tr("Customers"));
     const customers = await api("GET", "/admin/customers");
     if (!current(token)) return;
-    const rows = customers.map((c) => {
-      const mailbox = c.mailbox;
-      const setup = c.mailbox_entitled && (!mailbox || (mailbox.setup_pending && mailbox.status !== "deleting"));
-      const next = c.status === "active" ? "suspended" : "active";
-      return `<tr><td class="mono">${c.id}</td><td>${esc(c.email)}</td><td>${c.email_verified ? tr("Verified") : tr("Unverified")}</td>
-        <td>${billingBadge(c.status)}</td><td class="mono">${esc(c.user_name || "—")}</td>
-        <td>${mailbox ? '<span class="mono">' + esc(mailbox.address) + "</span> " + mailboxBadge(mailbox) : "—"}</td>
-        <td class="actions">${setup ? '<button class="link" data-mailbox-create="' + c.id + '">' + (mailbox ? tr("Finish mailbox setup") : tr("Create mailbox")) + "</button>" : ""}
-        <button class="link" data-customer-status="${next}" data-customer-id="${c.id}">${next === "suspended" ? tr("Suspend") : tr("Restore")}</button></td></tr>`;
-    }).join("");
-    $("#view").innerHTML = `<p class="small muted">${trHTML("Suspending revokes customer and device sessions and disables mailbox access. For billing changes, use Stripe.")}</p><div class="toolbar"><span class="muted">${trHTML("{count} customers", { count: customers.length })}</span><span class="spacer"></span><button id="refresh">${trHTML("Refresh")}</button></div><div class="table-wrap"><table><thead><tr><th>ID</th><th>${trHTML("Email")}</th><th>${trHTML("Verification")}</th><th>${trHTML("Status")}</th><th>${trHTML("Proxy user")}</th><th>${trHTML("Mailbox")}</th><th></th></tr></thead><tbody>` + (rows || `<tr><td colspan="7" class="empty">${trHTML("No customers.")}</td></tr>`) + "</tbody></table></div>";
-    $("#refresh").onclick = route;
-    $$("[data-mailbox-create]").forEach((button) => button.onclick = () => {
-      const customer = customers.find((c) => String(c.id) === button.dataset.mailboxCreate);
-      return openMailboxForm(customer.id, customer.email, customer.mailbox);
-    });
-    $$('[data-customer-id]').forEach((button) => button.onclick = async () => {
-      const status = button.dataset.customerStatus;
-      if (await act(() => api("PUT", "/admin/customers/" + button.dataset.customerId, { status }), status === "suspended" ? tr("Customer suspended.") : tr("Customer restored."))) route();
+    const needsMailbox = (c) => c.mailbox_entitled && (!c.mailbox || (c.mailbox.setup_pending && c.mailbox.status !== "deleting"));
+    const count = (test) => customers.filter(test).length;
+    const pending = count(needsMailbox), unverified = count((c) => !c.email_verified), suspended = count((c) => c.status === "suspended");
+    setHealth(healthItem(customers.length, trHTML("customers")) + healthItem(count((c) => c.status === "active"), trHTML("in good standing")) +
+      (suspended ? healthItem(suspended, trHTML("suspended")) : "") + (unverified ? healthItem(unverified, trHTML("unverified")) : "") +
+      (pending ? healthItem(0, trHTML("{count} mailboxes to set up", { count: pending }), "warn") : ""));
+    listView({
+      items: customers, columns: 6, empty: tr("No customers."),
+      placeholder: tr("Search email, user or ID"), search: (c) => [c.id, c.email, c.user_name, c.mailbox?.address],
+      chips: [...statusChips(customers, (c) => c.status, ["active", "suspended"]), ["mailbox", tr("Mailbox to set up"), needsMailbox]],
+      head: `<th>${trHTML("Customer")}</th><th>${trHTML("Status")}</th><th>${trHTML("Proxy user")}</th><th>${trHTML("Mailbox")}</th><th class="opt">${trHTML("Verification")}</th><th></th>`,
+      row: (c) => {
+        const next = c.status === "active" ? "suspended" : "active";
+        return `<tr><td><b>${esc(c.email)}</b><div class="mono small muted">#${esc(c.id)}</div></td>
+          <td>${billingBadge(c.status)}</td>
+          <td>${c.user_name ? `<a class="mono" href="#/users/${enc(c.user_name)}">${esc(c.user_name)}</a>` : `<span class="muted">—</span>`}</td>
+          <td>${c.mailbox ? `<span class="mono">${esc(c.mailbox.address)}</span> ${mailboxBadge(c.mailbox)}` : `<span class="muted">—</span>`}</td>
+          <td class="opt">${c.email_verified ? trHTML("Verified") : `<span class="badge warn">${trHTML("Unverified")}</span>`}</td>
+          <td class="actions">${needsMailbox(c) ? `<button class="link" data-mailbox-create="${esc(c.id)}">${trHTML(c.mailbox ? "Finish mailbox setup" : "Create mailbox")}</button>` : ""}
+            <button class="link${next === "suspended" ? " danger" : ""}" data-customer-status="${next}" data-customer-id="${esc(c.id)}">${trHTML(next === "suspended" ? "Suspend" : "Restore")}</button></td></tr>`;
+      },
+      after: `<p class="small muted">${trHTML("Suspending revokes customer and device sessions and disables mailbox access. For billing changes, use Stripe.")}</p>`,
+      onClick: async (event) => {
+        const create = event.target.closest("[data-mailbox-create]");
+        if (create) {
+          const customer = customers.find((c) => String(c.id) === create.dataset.mailboxCreate);
+          return openMailboxForm(customer.id, customer.email, customer.mailbox);
+        }
+        const button = event.target.closest("[data-customer-id]");
+        if (!button) return;
+        const status = button.dataset.customerStatus;
+        const customer = customers.find((c) => String(c.id) === button.dataset.customerId);
+        if (status === "suspended" && !(await confirmBox(tr("Suspend {email}", { email: customer.email }),
+          trHTML("Suspending revokes customer and device sessions and disables mailbox access. For billing changes, use Stripe."), tr("Suspend")))) return;
+        if (await act(() => api("PUT", "/admin/customers/" + button.dataset.customerId, { status }), status === "suspended" ? tr("Customer suspended.") : tr("Customer restored."))) route();
+      },
     });
   };
   PAGES.mailboxes = async (_, token) => {
     setTitle(tr("Mailboxes"));
     const mailboxes = await api("GET", "/admin/mailboxes");
     if (!current(token)) return;
-    const rows = mailboxes.map((m) => `<tr><td class="mono">${esc(m.address)}</td><td>${esc(m.customer_email)}</td>
-      <td>${mailboxBadge(m)}</td><td>${fmtTime(m.reclaim_at)}</td><td class="actions">
-        ${m.status === "active" ? '<button class="link" data-mailbox-action="disable" data-mailbox-id="' + m.id + `">${trHTML("Disable")}</button>` : ""}
-        ${m.status === "disabled" && m.entitled ? '<button class="link" data-mailbox-action="enable" data-mailbox-id="' + m.id + `">${trHTML("Enable")}</button>` : ""}
-        ${m.status !== "deleted" ? '<button class="link danger" data-mailbox-action="delete" data-mailbox-id="' + m.id + `">${trHTML("Delete")}</button>` : ""}
-      </td></tr>`).join("");
-    $("#view").innerHTML = `<div class="toolbar"><span class="spacer"></span><button id="refresh">${trHTML("Refresh")}</button></div><div class="table-wrap"><table><thead><tr><th>${trHTML("Mailbox")}</th><th>${trHTML("Customer")}</th><th>${trHTML("Status")}</th><th>${trHTML("Scheduled deletion")}</th><th></th></tr></thead><tbody>` + (rows || `<tr><td colspan="5" class="empty">${trHTML("No mailboxes.")}</td></tr>`) + "</tbody></table></div>";
-    $("#refresh").onclick = route;
-    $$("[data-mailbox-action]").forEach((button) => button.onclick = async () => {
-      const m = mailboxes.find((entry) => String(entry.id) === button.dataset.mailboxId);
-      const path = "/admin/mailboxes/" + enc(m.id);
-      const action = button.dataset.mailboxAction;
-      if (action === "delete") {
-        const saved = await form(tr("Permanently delete mailbox"), [{
-          name: "confirm", label: tr("Mailbox address"), required: true,
-          hint: tr("Enter {email} to delete this mailbox and its messages.", { email: m.address }),
-        }], async (values) => {
-          await api("DELETE", path, values);
+    const stateOf = (m) => m.setup_pending && !["deleting", "deleted"].includes(m.status) ? "setup_pending" : m.status;
+    const count = (state) => mailboxes.filter((m) => stateOf(m) === state).length;
+    const scheduled = mailboxes.filter((m) => m.reclaim_at && m.status !== "deleted").length;
+    setHealth(healthItem(mailboxes.length, trHTML("mailboxes")) + healthItem(count("active"), trHTML("in good standing")) +
+      (count("disabled") ? healthItem(count("disabled"), trHTML("disabled")) : "") +
+      (count("setup_pending") ? healthItem(0, trHTML("{count} waiting for setup", { count: count("setup_pending") }), "warn") : "") +
+      (scheduled ? healthItem(0, trHTML("{count} scheduled for deletion", { count: scheduled }), "bad") : ""));
+    listView({
+      items: mailboxes, columns: 5, empty: tr("No mailboxes."),
+      placeholder: tr("Search mailbox or customer"), search: (m) => [m.address, m.customer_email],
+      chips: statusChips(mailboxes, stateOf, ["active", "setup_pending", "disabled", "deleting", "deleted"])
+        .map(([key, label, test]) => [key, key === "setup_pending" ? tr("Setup pending") : label, test]),
+      head: `<th>${trHTML("Mailbox")}</th><th>${trHTML("Customer")}</th><th>${trHTML("Status")}</th><th>${trHTML("Scheduled deletion")}</th><th></th>`,
+      row: (m) => `<tr><td class="mono"><b>${esc(m.address)}</b></td><td>${esc(m.customer_email)}</td><td>${mailboxBadge(m)}</td>
+        <td class="nowrap">${m.reclaim_at ? fmtTime(m.reclaim_at) : `<span class="muted">—</span>`}</td><td class="actions">
+          ${m.status === "active" ? `<button class="link" data-mailbox-action="disable" data-mailbox-id="${esc(m.id)}">${trHTML("Disable")}</button>` : ""}
+          ${m.status === "disabled" && m.entitled ? `<button class="link" data-mailbox-action="enable" data-mailbox-id="${esc(m.id)}">${trHTML("Enable")}</button>` : ""}
+          ${m.status !== "deleted" ? `<button class="link danger" data-mailbox-action="delete" data-mailbox-id="${esc(m.id)}">${trHTML("Delete")}</button>` : ""}</td></tr>`,
+      onClick: async (event) => {
+        const button = event.target.closest("[data-mailbox-action]");
+        if (!button) return;
+        const m = mailboxes.find((entry) => String(entry.id) === button.dataset.mailboxId);
+        const path = "/admin/mailboxes/" + enc(m.id);
+        const action = button.dataset.mailboxAction;
+        if (action === "delete") {
+          const saved = await form(tr("Permanently delete mailbox"), [{
+            name: "confirm", label: tr("Mailbox address"), required: true,
+            hint: tr("Enter {email} to delete this mailbox and its messages.", { email: m.address }),
+          }], async (values) => {
+            await api("DELETE", path, values);
+            return true;
+          }, tr("Delete mailbox"));
+          if (saved) route();
+          return;
+        }
+        if (await act(async () => {
+          await api("POST", path + "/" + action);
           return true;
-        }, tr("Delete mailbox"));
-        if (saved) route();
-        return;
-      }
-      if (await act(async () => {
-        await api("POST", path + "/" + action);
-        return true;
-      }, action === "disable" ? tr("Mailbox disabled.") : tr("Mailbox enabled."))) route();
+        }, action === "disable" ? tr("Mailbox disabled.") : tr("Mailbox enabled."))) route();
+      },
     });
   };
   PAGES.plans = async (_, token) => {
     setTitle(tr("Plans"));
     const plans = await api("GET", "/admin/plans");
     if (!current(token)) return;
-    const rows = plans.map((plan) => '<tr><td>' + esc(plan.name) + '</td><td>' + money(plan.amount, plan.currency) +
-      '</td><td class="mono">' + esc(plan.stripe_price_id || "—") + '</td><td>' + (plan.active ? tr("Active") : tr("Hidden")) +
-      '</td><td class="actions"><button class="link" data-edit-plan="' + esc(plan.code) + `">${trHTML("Edit")}</button></td></tr>`).join("");
-    $("#view").innerHTML = `<div class="table-wrap"><table><thead><tr><th>${trHTML("Plan")}</th><th>${trHTML("Monthly price")}</th><th>${trHTML("Stripe Price ID")}</th><th>${trHTML("Availability")}</th><th></th></tr></thead><tbody>` + rows + '</tbody></table></div>';
-    $$('[data-edit-plan]').forEach((button) => button.onclick = async () => {
-      const plan = plans.find((entry) => entry.code === button.dataset.editPlan);
-      const saved = await form(tr("Edit {plan}", { plan: plan.name }), [
-        { name: "name", label: tr("Display name"), value: plan.name, required: true },
-        { name: "price", label: tr("Monthly price (CNY)"), value: (plan.amount / 100).toFixed(2), required: true },
-        { name: "stripe_price_id", label: tr("Stripe Price ID"), value: plan.stripe_price_id, hint: tr("Use a monthly CNY Price with the same amount.") },
-        { name: "active", label: tr("Available for new subscriptions"), type: "checkbox", value: plan.active },
-      ], (values) => {
-        const amount = Math.round(Number(values.price) * 100);
-        if (!/^\d+(\.\d{1,2})?$/.test(values.price) || amount < 1 || amount > 2147483647) {
-          throw new Error(tr("Enter a valid CNY amount with up to two decimal places."));
-        }
-        return api("PUT", "/admin/plans", { plans: [{ ...plan, name: values.name, amount, stripe_price_id: values.stripe_price_id, active: values.active }] });
-      });
-      if (saved) route();
+    const available = plans.filter((plan) => plan.active).length;
+    const unlinked = plans.filter((plan) => plan.active && !plan.stripe_price_id).length;
+    setHealth(healthItem(plans.length, trHTML("plans")) + healthItem(available, trHTML("available for new subscriptions")) +
+      (unlinked ? healthItem(0, trHTML("{count} without a Stripe Price", { count: unlinked }), "warn") : ""));
+    listView({
+      items: plans, columns: 5, empty: tr("No plans."),
+      head: `<th>${trHTML("Plan")}</th><th class="num">${trHTML("Monthly price")}</th><th>${trHTML("Stripe Price ID")}</th><th>${trHTML("Availability")}</th><th></th>`,
+      row: (plan) => `<tr><td><b>${esc(plan.name)}</b><div class="mono small muted">${esc(plan.code)}</div></td>
+        <td class="num"><b>${money(plan.amount, plan.currency)}</b></td>
+        <td class="mono small">${plan.stripe_price_id ? esc(plan.stripe_price_id) : `<span class="badge warn">${trHTML("Not linked")}</span>`}</td>
+        <td>${plan.active ? `<span class="badge ok">${trHTML("Available")}</span>` : `<span class="badge">${trHTML("Hidden")}</span>`}</td>
+        <td class="actions"><button class="link" data-edit-plan="${esc(plan.code)}">${trHTML("Edit")}</button></td></tr>`,
+      onClick: async (event) => {
+        const button = event.target.closest("[data-edit-plan]");
+        if (!button) return;
+        const plan = plans.find((entry) => entry.code === button.dataset.editPlan);
+        const saved = await form(tr("Edit {plan}", { plan: plan.name }), [
+          { name: "name", label: tr("Display name"), value: plan.name, required: true },
+          { name: "price", label: tr("Monthly price (CNY)"), value: (plan.amount / 100).toFixed(2), required: true },
+          { name: "stripe_price_id", label: tr("Stripe Price ID"), value: plan.stripe_price_id, hint: tr("Use a monthly CNY Price with the same amount.") },
+          { name: "active", label: tr("Available for new subscriptions"), type: "checkbox", value: plan.active },
+        ], (values) => {
+          const amount = Math.round(Number(values.price) * 100);
+          if (!/^\d+(\.\d{1,2})?$/.test(values.price) || amount < 1 || amount > 2147483647) {
+            throw new Error(tr("Enter a valid CNY amount with up to two decimal places."));
+          }
+          return api("PUT", "/admin/plans", { plans: [{ ...plan, name: values.name, amount, stripe_price_id: values.stripe_price_id, active: values.active }] });
+        });
+        if (saved) route();
+      },
     });
   };
   PAGES.subscriptions = async (_, token) => {
     setTitle(tr("Subscriptions"));
     const subscriptions = await api("GET", "/admin/subscriptions");
     if (!current(token)) return;
-    const rows = subscriptions.map((s) => '<tr><td class="mono">' + s.id + "</td><td>" + esc(s.email) + "</td><td>" + esc(s.plan) + "</td><td>" + billingBadge(s.status) + "</td><td>" + fmtTime(s.current_period_end) + "</td><td>" + (s.cancel_at_period_end ? `<span class="badge warn">${trHTML("Cancels at renewal")}</span>` : "—") + "</td></tr>").join("");
-    $("#view").innerHTML = `<div class="toolbar"><span class="muted">${trHTML("{count} subscriptions", { count: subscriptions.length })}</span><span class="spacer"></span><button id="refresh">${trHTML("Refresh")}</button></div><div class="table-wrap"><table><thead><tr><th>ID</th><th>${trHTML("Customer")}</th><th>${trHTML("Plan")}</th><th>${trHTML("Status")}</th><th>${trHTML("Period end")}</th><th>${trHTML("Renewal")}</th></tr></thead><tbody>` + (rows || `<tr><td colspan="6" class="empty">${trHTML("No subscriptions.")}</td></tr>`) + "</tbody></table></div>";
-    $("#refresh").onclick = route;
+    const count = (test) => subscriptions.filter(test).length;
+    const pastDue = count((s) => s.status === "past_due"), cancelling = count((s) => s.cancel_at_period_end && s.status === "active");
+    setHealth(healthItem(subscriptions.length, trHTML("subscriptions")) + healthItem(count((s) => s.status === "active"), trHTML("in good standing")) +
+      (cancelling ? healthItem(cancelling, trHTML("cancel at renewal")) : "") +
+      (pastDue ? healthItem(0, trHTML("{count} past due", { count: pastDue }), "bad") : ""));
+    listView({
+      items: subscriptions, columns: 5, empty: tr("No subscriptions."),
+      placeholder: tr("Search customer, plan or ID"), search: (s) => [s.id, s.email, s.plan],
+      chips: statusChips(subscriptions, (s) => s.status, ["active", "past_due", "cancelled"]),
+      head: `<th>${trHTML("Customer")}</th><th>${trHTML("Plan")}</th><th>${trHTML("Status")}</th><th>${trHTML("Period end")}</th><th>${trHTML("Renewal")}</th>`,
+      row: (s) => `<tr><td><b>${esc(s.email)}</b><div class="mono small muted">#${esc(s.id)}</div></td><td>${esc(s.plan)}</td><td>${billingBadge(s.status)}</td>
+        <td class="nowrap">${fmtTime(s.current_period_end)}</td>
+        <td>${s.cancel_at_period_end ? `<span class="badge warn">${trHTML("Cancels at renewal")}</span>` : `<span class="muted">—</span>`}</td></tr>`,
+    });
   };
   PAGES.orders = async (_, token) => {
     setTitle(tr("Orders"));
     const orders = await api("GET", "/admin/orders");
     if (!current(token)) return;
-    const rows = orders.map((o) => '<tr><td class="mono">' + o.id + '</td><td>' + esc(o.email) + "</td><td class=\"mono\">" + (o.subscription_id || "—") + "</td><td>" + money(o.amount, o.currency) + "</td><td>" + billingBadge(o.status) + "</td><td>" + fmtTime(o.paid_at) + "</td><td>" + (o.receipt_url ? '<a href="' + esc(o.receipt_url) + `" target="_blank" rel="noreferrer">${trHTML("Receipt")}</a>` : "—") + "</td></tr>").join("");
-    $("#view").innerHTML = `<div class="toolbar"><span class="muted">${trHTML("{count} orders", { count: orders.length })}</span><span class="spacer"></span><button id="refresh">${trHTML("Refresh")}</button></div><div class="table-wrap"><table><thead><tr><th>ID</th><th>${trHTML("Customer")}</th><th>${trHTML("Subscription")}</th><th>${trHTML("Amount")}</th><th>${trHTML("Status")}</th><th>${trHTML("Paid")}</th><th></th></tr></thead><tbody>` + (rows || `<tr><td colspan="7" class="empty">${trHTML("No orders.")}</td></tr>`) + "</tbody></table></div>";
-    $("#refresh").onclick = route;
+    const paid = orders.filter((o) => o.status === "paid");
+    const failed = orders.filter((o) => o.status === "failed").length;
+    const totals = Object.entries(paid.reduce((sum, o) => { const c = (o.currency || "cny").toLowerCase(); sum[c] = (sum[c] || 0) + o.amount; return sum; }, {}));
+    setHealth(healthItem(orders.length, trHTML("orders")) + healthItem(paid.length, trHTML("paid")) +
+      totals.map(([currency, amount]) => `<span><b>${money(amount, currency)}</b>${trHTML("received")}</span>`).join("") +
+      (failed ? healthItem(0, trHTML("{count} failed", { count: failed }), "bad") : ""));
+    listView({
+      items: orders, columns: 6, empty: tr("No orders."),
+      placeholder: tr("Search customer or ID"), search: (o) => [o.id, o.email, o.subscription_id],
+      chips: statusChips(orders, (o) => o.status, ["paid", "pending", "failed", "refunded"]),
+      head: `<th>${trHTML("Customer")}</th><th class="num">${trHTML("Amount")}</th><th>${trHTML("Status")}</th><th>${trHTML("Paid")}</th><th>${trHTML("Subscription")}</th><th></th>`,
+      row: (o) => `<tr><td><b>${esc(o.email)}</b><div class="mono small muted">#${esc(o.id)}</div></td>
+        <td class="num"><b>${money(o.amount, o.currency)}</b></td><td>${billingBadge(o.status)}</td>
+        <td class="nowrap">${o.paid_at ? fmtTime(o.paid_at) : `<span class="muted">—</span>`}</td>
+        <td class="mono small">${o.subscription_id ? "#" + esc(o.subscription_id) : `<span class="muted">—</span>`}</td>
+        <td class="actions">${o.receipt_url ? `<a href="${esc(o.receipt_url)}" target="_blank" rel="noreferrer">${trHTML("Receipt")}</a>` : ""}</td></tr>`,
+    });
   };
   PAGES.provisioning = async (_, token) => {
     setTitle(tr("Provisioning queue"));
     const items = await api("GET", "/admin/provisioning");
     if (!current(token)) return;
-    const rows = items.map((item) => '<tr><td class="mono">' + item.id + "</td><td>" + trHTML(item.kind.replaceAll("_", " ")) + "</td><td>" + esc(item.email) + "</td><td class=\"mono\">" + item.subscription_id + "</td><td>" + fmtTime(item.created_at) + '</td><td class="actions"><button class="link" data-done="' + item.id + `">${trHTML("Mark done")}</button></td></tr>`).join("");
-    $("#view").innerHTML = `<div class="toolbar"><span class="muted">${trHTML("{count} items need action", { count: items.length })}</span><span class="spacer"></span><button id="refresh">${trHTML("Refresh")}</button></div><div class="table-wrap"><table><thead><tr><th>ID</th><th>${trHTML("Type")}</th><th>${trHTML("Customer")}</th><th>${trHTML("Subscription")}</th><th>${trHTML("Queued")}</th><th></th></tr></thead><tbody>` + (rows || `<tr><td colspan="6" class="empty">${trHTML("No provisioning tasks.")}</td></tr>`) + "</tbody></table></div>";
-    $("#refresh").onclick = route;
-    $$('[data-done]').forEach((button) => button.onclick = async () => {
-      const note = prompt(tr("Completion note (optional):")) ?? null;
-      if (note === null) return;
-      if (await act(() => api("POST", "/admin/provisioning/" + button.dataset.done + "/done", { note }), tr("Marked done."))) route();
+    const oldest = Math.min(...items.map((item) => item.created_at || Infinity));
+    setHealth(items.length
+      ? healthItem(0, trHTML("{count} items need action", { count: items.length }), "warn") +
+        (Number.isFinite(oldest) ? `<span>${trHTML("Oldest queued {time}", { time: ago(now() - oldest) })}</span>` : "")
+      : healthItem(0, trHTML("Nothing to do."), "ok"));
+    const kinds = [...new Set(items.map((item) => item.kind))];
+    listView({
+      items, columns: 5, empty: tr("No provisioning tasks."),
+      placeholder: tr("Search customer or ID"), search: (item) => [item.id, item.email, item.subscription_id],
+      chips: kinds.length > 1 ? kinds.map((kind) => [kind, tr(kind.replaceAll("_", " ")), (item) => item.kind === kind]) : [],
+      head: `<th>${trHTML("Type")}</th><th>${trHTML("Customer")}</th><th>${trHTML("Subscription")}</th><th>${trHTML("Queued")}</th><th></th>`,
+      row: (item) => `<tr><td><b>${trHTML(item.kind.replaceAll("_", " "))}</b><div class="mono small muted">#${esc(item.id)}</div></td><td>${esc(item.email)}</td>
+        <td class="mono small">#${esc(item.subscription_id)}</td><td class="nowrap">${fmtTime(item.created_at)}</td>
+        <td class="actions"><button class="link" data-done="${esc(item.id)}">${trHTML("Mark done")}</button></td></tr>`,
+      onClick: async (event) => {
+        const button = event.target.closest("[data-done]");
+        if (!button) return;
+        const done = await form(tr("Mark done"), [{ name: "note", label: tr("Completion note (optional)"), type: "textarea" }],
+          async (values) => { await api("POST", "/admin/provisioning/" + button.dataset.done + "/done", { note: values.note || "" }); return true; }, tr("Mark done"));
+        if (done) { toast(tr("Marked done.")); route(); }
+      },
     });
   };
 
@@ -3563,12 +3686,19 @@
   PAGES.audit = async (_, token) => {
     setTitle(tr("Audit log"));
     let rows = [], done = false;
-    $("#view").innerHTML = `<div class="toolbar"><input id="actor" placeholder="${trHTML("Filter by actor")}" type="search"><button id="apply">${trHTML("Filter")}</button><span class="spacer"></span><span class="muted small">${trHTML("Retained for 180 days. Sensitive values are omitted.")}</span></div><div id="a-table"></div><div class="toolbar" style="margin-top:12px"><button id="more">${trHTML("Load more")}</button></div>`;
+    setHealth(`<span>${trHTML("Retained for 180 days. Sensitive values are omitted.")}</span>`);
+    $("#view").innerHTML = `<div class="toolbar"><input id="actor" placeholder="${trHTML("Filter by actor")}" aria-label="${trHTML("Filter by actor")}" type="search">
+        <button id="apply" type="button">${trHTML("Filter")}</button><span class="spacer"></span><span class="muted small" id="a-count"></span>
+        <button id="refresh" type="button" class="icon-button" aria-label="${trHTML("Refresh")}" title="${trHTML("Refresh")}">${icon("refresh")}</button></div>
+      <div id="a-table"></div><div class="load-more"><button id="more" type="button">${trHTML("Load more")}</button></div>`;
     const draw = () => {
-      $("#a-table").innerHTML = `<div class="table-wrap"><table><thead><tr><th>${trHTML("Time")}</th><th>${trHTML("Actor")}</th><th>${trHTML("Action")}</th><th>${trHTML("Subject")}</th><th>${trHTML("Details")}</th><th>${trHTML("Source")}</th></tr></thead><tbody>` +
-        (rows.map((r) => "<tr><td>" + fmtTime(r.at) + "</td><td>" + esc(r.actor) + '</td><td class="mono small">' + trHTML(r.action) + '</td><td class="mono small">' + esc(r.target) + '</td><td class="mono small" style="max-width:360px;overflow-wrap:anywhere">' + esc(r.detail) + '</td><td class="mono small">' + esc(r.address) + "</td></tr>").join("") ||
+      $("#a-table").innerHTML = `<div class="table-wrap"><table class="audit"><thead><tr><th>${trHTML("Time")}</th><th>${trHTML("Actor")}</th><th>${trHTML("Action")}</th><th>${trHTML("Subject")}</th><th>${trHTML("Details")}</th><th class="opt">${trHTML("Source")}</th></tr></thead><tbody>` +
+        (rows.map((r) => `<tr><td class="nowrap muted">${fmtTime(r.at)}</td><td><span class="who"><span class="avatar">${esc(String(r.actor || "?").slice(0, 1))}</span>${esc(r.actor)}</span></td>
+          <td><span class="action-tag mono">${trHTML(r.action)}</span></td><td class="mono small">${esc(r.target)}</td>
+          <td class="mono small detail">${esc(r.detail)}</td><td class="mono small muted opt">${esc(r.address)}</td></tr>`).join("") ||
           `<tr><td colspan="6" class="empty">${trHTML("No records.")}</td></tr>`) + "</tbody></table></div>";
       $("#more").hidden = done;
+      $("#a-count").textContent = rows.length ? tr("{count} records loaded", { count: rows.length }) : "";
     };
     const load = async (reset) => {
       const actor = $("#actor").value.trim();
@@ -3582,6 +3712,7 @@
     $("#apply").onclick = () => act(() => load(true));
     $("#actor").onkeydown = (e) => { if (e.key === "Enter") act(() => load(true)); };
     $("#more").onclick = () => act(() => load(false));
+    $("#refresh").onclick = () => act(() => load(true));
     await load(true);
   };
 
@@ -3590,11 +3721,30 @@
     setTitle(tr("Administrators"));
     const admins = await api("GET", "/admin/admins");
     if (!current(token)) return;
-    $("#view").innerHTML = `<div class="toolbar"><span class="muted">${trHTML("Signed in as {name}", { name: me })}</span><span class="spacer"></span><button id="mypw">${trHTML("Change my password")}</button><button class="primary" id="add">${trHTML("Add administrator")}</button></div>` +
-      `<div class="table-wrap"><table><thead><tr><th>${trHTML("Administrator")}</th><th>${trHTML("Created")}</th><th>${trHTML("Last sign-in")}</th><th>${trHTML("Active sessions")}</th><th></th></tr></thead><tbody>` +
-      admins.map((a) => "<tr><td><b>" + esc(a.name) + "</b>" + (a.name === me ? ` <span class="badge info">${trHTML("You")}</span>` : "") + "</td><td>" + fmtTime(a.created_at) + "</td><td>" + fmtTime(a.last_login) + "</td><td>" + a.sessions + '</td><td class="actions">' +
-        (a.name !== me ? '<button class="link" data-reset="' + esc(a.name) + `">${trHTML("Reset password")}</button><button class="link danger" data-del="` + esc(a.name) + `">${trHTML("Delete")}</button>` : "") + "</td></tr>").join("") + "</tbody></table></div>" +
-      `<p class="small muted">${trHTML("CLI tools and scripts can authenticate with CP_ADMIN_TOKEN. The audit log records them as api-token.")}</p>`;
+    setHealth(healthItem(admins.length, trHTML("administrators")) +
+      healthItem(admins.reduce((total, a) => total + (a.sessions || 0), 0), trHTML("active sessions")) +
+      `<span class="upd">${trHTML("Signed in as {name}", { name: me })}</span>`);
+    listView({
+      items: admins, columns: 5, empty: tr("No administrators."),
+      actions: `<button id="mypw" type="button">${trHTML("Change my password")}</button><button class="primary" id="add" type="button">${icon("plus")} ${trHTML("Add administrator")}</button>`,
+      head: `<th>${trHTML("Administrator")}</th><th>${trHTML("Created")}</th><th>${trHTML("Last sign-in")}</th><th class="num">${trHTML("Active sessions")}</th><th></th>`,
+      row: (a) => `<tr><td><span class="who"><span class="avatar">${esc(a.name.slice(0, 1))}${a.sessions ? '<i class="dot"></i>' : ""}</span><b>${esc(a.name)}</b>
+          ${a.name === me ? `<span class="badge info">${trHTML("You")}</span>` : ""}</span></td>
+        <td class="nowrap">${fmtTime(a.created_at)}</td><td class="nowrap">${a.last_login ? fmtTime(a.last_login) : `<span class="muted">—</span>`}</td><td class="num">${a.sessions}</td>
+        <td class="actions">${a.name !== me ? `<button class="link" data-reset="${esc(a.name)}">${trHTML("Reset password")}</button><button class="link danger" data-del="${esc(a.name)}">${trHTML("Delete")}</button>` : ""}</td></tr>`,
+      after: `<p class="small muted">${trHTML("CLI tools and scripts can authenticate with CP_ADMIN_TOKEN. The audit log records them as api-token.")}</p>`,
+      onClick: async (event) => {
+        const reset = event.target.closest("[data-reset]"), del = event.target.closest("[data-del]");
+        if (reset) {
+          if (!(await confirmBox(tr("Reset {name} password", { name: reset.dataset.reset }), trHTML("Generate a new password and immediately revoke all of the administrator's sessions."), tr("Reset")))) return;
+          const r = await act(() => api("POST", "/admin/admins/" + enc(reset.dataset.reset) + "/password"));
+          if (r) reveal(tr("New password"), tr("New password for {name}", { name: reset.dataset.reset }), r.password);
+        } else if (del) {
+          if (!(await confirmBox(tr("Delete administrator {name}", { name: del.dataset.del }), trHTML("This administrator loses access immediately."), tr("Delete")))) return;
+          if (await act(() => api("DELETE", "/admin/admins/" + enc(del.dataset.del)), tr("Deleted."))) route();
+        }
+      },
+    });
     $("#add").onclick = async () => {
       const r = await form(tr("Add administrator"), [{ name: "name", label: tr("Username"), required: true }, { name: "password", label: tr("Password (optional)"), type: "password", hint: tr("Leave blank to generate a password. Use at least 8 characters.") }],
         (v) => api("POST", "/admin/admins", Object.assign({ name: v.name }, v.password ? { password: v.password } : {})), tr("Add"));
@@ -3607,15 +3757,6 @@
         (v) => api("POST", "/admin/admins/" + enc(me) + "/password", { password: v.password }));
       if (r) showLogin("Password changed. Sign in again.");
     };
-    $$("[data-reset]").forEach((b) => b.onclick = async () => {
-      if (!(await confirmBox(tr("Reset {name} password", { name: b.dataset.reset }), trHTML("Generate a new password and immediately revoke all of the administrator's sessions."), tr("Reset")))) return;
-      const r = await act(() => api("POST", "/admin/admins/" + enc(b.dataset.reset) + "/password"));
-      if (r) reveal(tr("New password"), tr("New password for {name}", { name: b.dataset.reset }), r.password);
-    });
-    $$("[data-del]").forEach((b) => b.onclick = async () => {
-      if (!(await confirmBox(tr("Delete administrator {name}", { name: b.dataset.del }), trHTML("This administrator loses access immediately."), tr("Delete")))) return;
-      if (await act(() => api("DELETE", "/admin/admins/" + enc(b.dataset.del)), tr("Deleted."))) route();
-    });
   };
 
   bindLanguage();
