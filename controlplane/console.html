@@ -127,7 +127,7 @@
   .health .bad { color: var(--bad); font-weight: 500; }
   .health .upd { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
   .health .upd.bad { color: var(--bad); }
-  .content { padding: 20px 28px 44px; max-width: 1950px; width: 100%; transition: opacity .15s, margin-right .18s ease; }
+  .content { padding: 20px 28px 44px; max-width: 1950px; transition: opacity .15s, margin-right .18s ease; }
   .content.busy { opacity: .55; pointer-events: none; }
   main.drawer-open .content, main.drawer-open .health { margin-right: var(--drawer); }
 
@@ -138,6 +138,7 @@
   .section > h2 .spacer, .toolbar .spacer { flex: 1; }
   .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
   .toolbar input, .toolbar select { width: auto; min-width: 160px; }
+  .toolbar input[type=search] { width: 200px; }
   .kv { display: grid; grid-template-columns: max-content 1fr; gap: 7px 16px; margin: 0; }
   .kv dt { color: var(--muted); }
   .kv dd { margin: 0; overflow-wrap: anywhere; }
@@ -226,7 +227,7 @@
   .bhead > b { font-size: 15px; }
   .bhead .meta { color: var(--muted); display: flex; gap: 16px; font-size: 13px; margin-left: auto; }
   .bhead .meta b { font-weight: 500; color: var(--ink); }
-  .bbody { position: relative; display: grid; grid-template-columns: 112px minmax(0, 1fr) 232px; padding: 14px 16px 8px; background-color: var(--canvas);
+  .bbody { position: relative; display: grid; grid-template-columns: 112px minmax(0, 1fr) 232px; overflow-x: auto; padding: 14px 16px 8px; background-color: var(--canvas);
     background-image: radial-gradient(var(--dot) 1px, transparent 1px); background-size: 16px 16px; }
   .edges { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
   .edges path { fill: none; stroke-width: 2; }
@@ -263,12 +264,12 @@
   .route:hover .rlabel .more, .rlabel .more:focus-visible, .rlabel .more[aria-expanded="true"] { opacity: 1; }
   .rlabel .more:hover { background: var(--raise); color: var(--ink); }
   .track { display: flex; align-items: center; height: 58px; }
-  .slot { flex: 1; min-width: 44px; display: flex; justify-content: center; align-items: center; height: 100%; }
+  .slot { flex: 1; min-width: 30px; display: flex; justify-content: center; align-items: center; height: 100%; }
   .slot .plus { min-height: 0; width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 1.5px solid var(--line2); background: var(--panel); color: var(--muted); display: grid; place-items: center; opacity: 0; transform: scale(.8); transition: opacity .12s, transform .12s; }
   .slot .plus .icon { width: 12px; height: 12px; }
   .route:hover .slot .plus, .slot .plus:focus-visible { opacity: 1; transform: none; }
   .slot .plus:hover { border-color: var(--accent); color: var(--accent); }
-  .relay { flex: none; width: 198px; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 6px; align-items: center; text-align: left; padding: 7px 10px 7px 11px; border: 1.5px solid var(--relay-line); border-radius: 9px; background: var(--panel); box-shadow: var(--shadow); cursor: grab; position: relative; transition: transform .12s, box-shadow .12s, opacity .12s; font-weight: 400; }
+  .relay { flex: 0 1 198px; min-width: 118px; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 6px; align-items: center; text-align: left; padding: 7px 10px 7px 11px; border: 1.5px solid var(--relay-line); border-radius: 9px; background: var(--panel); box-shadow: var(--shadow); cursor: grab; position: relative; transition: transform .12s, box-shadow .12s, opacity .12s; font-weight: 400; }
   .relay:hover { box-shadow: var(--pop); transform: translateY(-1px); background: var(--panel); }
   .relay.fixed { cursor: pointer; }
   .relay b { color: var(--relay); font-size: 13px; overflow: hidden; text-overflow: ellipsis; }
@@ -321,7 +322,7 @@
   .pop hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
 
   /* Drawer */
-  .drawer { position: absolute; top: 0; right: 0; bottom: 0; width: var(--drawer); background: var(--panel); border-left: 1px solid var(--line); box-shadow: var(--pop); display: flex; flex-direction: column; transform: translateX(100%); visibility: hidden; transition: transform .18s ease, visibility 0s .18s; z-index: 20; }
+  .drawer { position: fixed; top: 8px; right: 8px; bottom: 8px; width: var(--drawer); max-width: calc(100vw - 16px); border-radius: 0 12px 12px 0; background: var(--panel); border-left: 1px solid var(--line); box-shadow: var(--pop); display: flex; flex-direction: column; transform: translateX(100%); visibility: hidden; transition: transform .18s ease, visibility 0s .18s; z-index: 20; }
   .drawer.open { transform: none; visibility: visible; transition: transform .18s ease; }
   .drawer-head { display: flex; align-items: center; gap: 10px; padding: 20px 24px 10px; }
   .drawer-head h2 { margin: 0; font-size: 18px; letter-spacing: -.01em; overflow-wrap: anywhere; }
@@ -362,6 +363,83 @@
     .stat:nth-child(n+3) { border-top: 1px solid var(--line); }
     header.top h1 { font-size: 18px; }
   }
+
+
+  /* Users */
+  table.users tr.row-link { cursor: pointer; }
+  table.users tr.selected { background: var(--accent-soft); }
+  main.drawer-open table.users .opt { display: none; }
+  .who { display: inline-flex; align-items: center; gap: 10px; }
+  .avatar { position: relative; }
+  .avatar .dot { position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border-radius: 50%; background: var(--ok); border: 2px solid var(--panel); }
+  td.online, .online { color: var(--ok); }
+  .meter { display: inline-block; width: 56px; height: 5px; border-radius: 3px; background: var(--raise); vertical-align: middle; overflow: hidden; margin-right: 6px; }
+  .meter i { display: block; height: 100%; background: var(--accent); }
+  .meter.full i { background: var(--warn); }
+  .seg-tabs { display: flex; gap: 2px; margin: 0 24px 8px; background: var(--raise); padding: 3px; border-radius: 9px; width: fit-content; }
+  .seg-tabs button { border: 0; background: none; min-height: 0; padding: 4px 12px; color: var(--muted); border-radius: 7px; }
+  .seg-tabs button[aria-selected="true"] { background: var(--panel); color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+  .devices { display: grid; gap: 8px; }
+  .device { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+  .device.off { opacity: .55; }
+  .dev-icon { width: 30px; height: 30px; border-radius: 8px; background: var(--raise); display: grid; place-items: center; color: var(--muted); flex: none; }
+  .dev-main { flex: 1; min-width: 0; display: grid; }
+  .dev-main b { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dev-main .line { margin: 0; }
+  .danger-zone { margin-top: 10px; border: 1px solid color-mix(in srgb, var(--bad) 35%, transparent); border-radius: 10px; padding: 12px 14px; display: grid; gap: 8px; justify-items: start; }
+  .drawer-body .toolbar { margin: 4px 0 0; }
+  .drawer-head .avatar { width: 32px; height: 32px; font-size: 14px; }
+
+
+  /* Settings */
+  .settings { display: grid; grid-template-columns: 180px minmax(0, 760px); gap: 36px; align-items: start; }
+  .settings-toc { position: sticky; top: 20px; display: grid; gap: 2px; }
+  .settings-toc a { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 7px; color: var(--muted); }
+  .settings-toc a:hover { background: var(--hover); color: var(--ink); text-decoration: none; }
+  .settings-toc a.active { background: var(--hover); color: var(--ink); font-weight: 600; }
+  .dirty-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); margin-left: auto; }
+  .settings-section { padding: 0 0 28px; margin-bottom: 28px; border-bottom: 1px solid var(--line); scroll-margin-top: 20px; }
+  .settings-section:last-child { border-bottom: 0; padding-bottom: 80px; }
+  .settings-section > h2 { font-size: 16px; font-weight: 650; margin: 0 0 4px; }
+  .settings-section > .hint { color: var(--dim); font-size: 12px; margin: 0 0 14px; }
+  .route-groups { display: grid; gap: 8px; margin-bottom: 14px; }
+  .route-group { border: 1px solid var(--line); border-radius: 10px; }
+  .route-group-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
+  .route-group-head .hint { color: var(--dim); font-size: 12px; margin-right: auto; }
+  .group-toggle { padding: 2px; transition: transform .15s; }
+  .route-group.open .group-toggle { transform: rotate(90deg); }
+  .route-group-body { padding: 0 14px 4px; border-top: 1px solid var(--line); padding-top: 12px; }
+  .route-group .routing-group-error { padding: 0 14px; }
+  .callout { background: var(--warn-soft); color: var(--warn); border-radius: 8px; padding: 8px 12px; font-size: 12.5px; margin: 0 0 16px; }
+  .tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 38px; padding: 5px 6px; border: 1px solid var(--line2); border-radius: 8px; background: var(--panel); cursor: text; }
+  .tags:focus-within { border-color: var(--ink); }
+  .tag { display: inline-flex; align-items: center; gap: 2px; height: 24px; padding: 0 2px 0 8px; border-radius: 6px; background: var(--raise); font-size: 12px; }
+  .tag.bad { background: var(--bad-soft); color: var(--bad); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bad) 45%, transparent); }
+  .tag button { border: 0; background: none; min-height: 0; padding: 2px; color: var(--dim); border-radius: 4px; }
+  .tag button:hover { color: var(--bad); background: none; }
+  .tag button .icon { width: 11px; height: 11px; }
+  .tags .link { font-size: 12px; }
+  .tag-input { border: 0 !important; padding: 0 4px; min-height: 24px; flex: 1; min-width: 160px; width: auto; background: none; font-size: 12.5px; }
+  .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; margin-bottom: 8px; cursor: pointer; }
+  .switch-row b { display: block; font-weight: 500; }
+  .switch-row .hint { color: var(--dim); font-size: 12px; }
+  input.switch { appearance: none; width: 34px; height: 20px; min-height: 0; padding: 0; border-radius: 10px; border: 0; background: var(--line2); position: relative; cursor: pointer; flex: none; transition: background .15s; }
+  input.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 2px rgba(0, 0, 0, .2); }
+  input.switch:checked { background: var(--accent); }
+  input.switch:checked::after { transform: translateX(14px); }
+  .segmented { display: inline-flex; gap: 2px; background: var(--raise); padding: 3px; border-radius: 9px; flex-wrap: wrap; }
+  .segmented label { margin: 0; cursor: pointer; }
+  .segmented input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .segmented span { display: block; padding: 4px 12px; border-radius: 7px; color: var(--muted); font-size: 12.5px; }
+  .segmented input:checked + span { background: var(--panel); color: var(--ink); font-weight: 500; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
+  .segmented input:focus-visible + span { outline: 2px solid var(--accent); }
+  .field-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0 20px; }
+  .unit-input { display: flex; align-items: center; border: 1px solid var(--line2); border-radius: 8px; background: var(--panel); max-width: 220px; }
+  .unit-input:focus-within { border-color: var(--ink); }
+  .unit-input input { border: 0; flex: 1; min-width: 0; }
+  .unit-input span { padding: 0 10px; color: var(--dim); font-size: 12.5px; white-space: nowrap; }
+  .savebar { position: fixed; left: calc(var(--side) + 24px); right: 32px; bottom: 20px; max-width: 900px; margin: 0 auto; display: flex; align-items: center; gap: 10px; padding: 10px 12px 10px 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--pop); z-index: 25; }
+  @media (max-width: 820px) { .settings { grid-template-columns: minmax(0, 1fr); } .settings-toc { display: none; } .savebar { left: 16px; right: 16px; } }
 
   /* overlays */
   .overlay { position: fixed; inset: 0; background: rgba(10, 15, 20, .35); display: flex; align-items: flex-start; justify-content: center; padding: 10vh 16px 16px; z-index: 50; overflow-y: auto; }
@@ -593,6 +671,7 @@
     x: '<path d="M6 6l12 12M18 6 6 18"/>',
     more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
     grip: '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>',
+    chev: '<path d="m9 6 6 6-6 6"/>',
     laptop: '<rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>',
   };
   const icon = (name) => '<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round">' + ICONS[name] + "</svg>";
@@ -2506,29 +2585,269 @@
   };
 
   // ---- users ----------------------------------------------------------------------------------------------
+  // A device counts as online when it reported within the probe freshness window.
+  const liveDevices = (u) => u.devices.filter((d) => !d.revoked);
+  const lastSeen = (u) => Math.max(0, ...liveDevices(u).map((d) => d.last_seen || 0));
+  const isOnline = (u) => { const seen = lastSeen(u); return Boolean(seen) && now() - seen <= STALE; };
+  const PLATFORM_ICONS = { macos: "laptop", darwin: "laptop", windows: "laptop", linux: "server" };
+
   PAGES.users = async (args, token) => {
-    if (args[0]) return userDetail(args[0], token);
     setTitle(tr("Users"));
-    const users = await api("GET", "/admin/users");
+    let [users, hosts] = await Promise.all([api("GET", "/admin/users"), api("GET", "/admin/hosts")]);
     if (!current(token)) return;
-    $("#view").innerHTML = `<div class="toolbar"><input id="q" placeholder="${trHTML("Search users, hosts, or IPs")}" type="search"><span class="muted small" id="u-count"></span><span class="spacer"></span><button class="primary" id="add-user">${trHTML("Add user")}</button></div><div id="u-table"></div>`;
-    const draw = () => {
-      const q = $("#q").value.trim().toLowerCase();
-      const shown = users.filter((u) => !q || [u.name, u.host, u.egress_ip].some((x) => (x || "").toLowerCase().includes(q)));
-      $("#u-count").textContent = shown.length + " / " + users.length;
-      $("#u-table").innerHTML = `<div class="table-wrap"><table><thead><tr><th>${trHTML("User")}</th><th>${trHTML("Mode")}</th><th>${trHTML("Egress host")}</th><th>${trHTML("Egress IP")}</th><th>${trHTML("Entry port")}</th><th>${trHTML("Devices")}</th><th>${trHTML("Last seen")}</th></tr></thead><tbody>` +
+    let filter = "all", openName = args[0] || "", tab = "devices", confirming = "";
+    $("#view").innerHTML = `<div class="toolbar">
+        <input id="q" placeholder="${trHTML("Search users, hosts, or IPs")}" aria-label="${trHTML("Search users, hosts, or IPs")}" type="search">
+        <span id="u-chips" role="group" aria-label="${trHTML("Filter users")}"></span>
+        <select id="u-host" aria-label="${trHTML("Egress host")}" style="width:auto"><option value="">${trHTML("All hosts")}</option>
+          ${hosts.map((h) => `<option>${esc(h.name)}</option>`).join("")}</select>
+        <span class="spacer"></span><button class="primary" id="add-user">${icon("plus")} ${trHTML("Add user")}</button></div>
+      <div id="u-table"></div>`;
+    const search = $("#q"), hostFilter = $("#u-host"), chips = $("#u-chips");
+
+    const FILTERS = [
+      ["all", "All", () => true], ["online", "Online", isOnline], ["shared", "Shared", (u) => u.mode === "shared"],
+      ["exclusive", "Exclusive", (u) => u.mode !== "shared"], ["unassigned", "Unassigned", (u) => !u.egress_ip],
+    ];
+    function summary() {
+      const online = users.filter(isOnline).length;
+      const devices = users.reduce((total, u) => total + liveDevices(u).length, 0);
+      const limit = users.reduce((total, u) => total + u.max_devices, 0);
+      const unassigned = users.filter((u) => !u.egress_ip).length;
+      setHealth(`<span><b>${users.length}</b>${trHTML("users")}</span><span><b>${online}</b>${trHTML("online")}</span>
+        <span><b>${devices} / ${limit}</b>${trHTML("devices")}</span>
+        ${unassigned ? `<span class="warn">● ${trHTML("{count} without an egress IP", {count: unassigned})}</span>` : ""}`);
+    }
+
+    function draw() {
+      summary();
+      const scoped = users.filter((u) => !hostFilter.value || u.host === hostFilter.value);
+      chips.innerHTML = FILTERS.map(([key, label, test]) => `<button type="button" class="fchip${filter === key ? " on" : ""}" data-filter="${key}" aria-pressed="${filter === key}">
+        ${trHTML(label)} <span class="n">${scoped.filter(test).length}</span></button>`).join(" ");
+      const test = FILTERS.find(([key]) => key === filter)[2];
+      const q = search.value.trim().toLowerCase();
+      const shown = scoped.filter((u) => test(u) && (!q || [u.name, u.host, u.egress_ip, ...u.devices.map((d) => d.name)].some((x) => (x || "").toLowerCase().includes(q))));
+      $("#u-table").innerHTML = `<div class="table-wrap"><table class="users"><thead><tr><th>${trHTML("User")}</th><th>${trHTML("Mode")}</th><th>${trHTML("Egress host")}</th>
+        <th class="opt">${trHTML("Egress IP")}</th><th class="opt">${trHTML("Entry port")}</th><th>${trHTML("Devices")}</th><th>${trHTML("Last seen")}</th></tr></thead><tbody>` +
         (shown.map((u) => {
-          const live = u.devices.filter((d) => !d.revoked);
-          const seen = Math.max(0, ...live.map((d) => d.last_seen || 0));
-          return '<tr><td><a href="#/users/' + enc(u.name) + '"><b>' + esc(u.name) + "</b></a></td><td>" + (u.mode === "shared" ? tr("Shared") : tr("Exclusive")) + "</td><td>" + (u.host ? '<a href="#/hosts/' + enc(u.host) + '">' + esc(u.host) + "</a>" : `<span class="badge warn">${trHTML("Unassigned")}</span>`) +
-            '</td><td class="mono">' + esc(u.egress_ip || "—") + '</td><td class="mono">' + esc(u.port || "—") + "</td><td>" + live.length + " / " + u.max_devices + "</td><td>" + (seen ? ago(now() - seen) : "—") + "</td></tr>";
-        }).join("") || `<tr><td colspan="7" class="empty">${trHTML("No users.")}</td></tr>`) + "</tbody></table></div>";
+          const live = liveDevices(u).length, seen = lastSeen(u), online = isOnline(u);
+          const full = live >= u.max_devices;
+          return `<tr class="row-link${u.name === openName ? " selected" : ""}" data-user="${esc(u.name)}" tabindex="0">
+            <td><span class="who"><span class="avatar">${esc(u.name.slice(0, 1))}${online ? '<i class="dot"></i>' : ""}</span><b>${esc(u.name)}</b></span></td>
+            <td>${trHTML(u.mode === "shared" ? "Shared" : "Exclusive")}</td>
+            <td>${u.host ? esc(u.host) : `<span class="badge warn">${trHTML("Unassigned")}</span>`}</td>
+            <td class="mono opt">${esc(u.egress_ip || "—")}</td><td class="mono opt">${esc(u.port || "—")}</td>
+            <td class="nowrap"><span class="meter${full ? " full" : ""}" aria-hidden="true"><i style="width:${Math.min(100, u.max_devices ? live / u.max_devices * 100 : 0)}%"></i></span> ${live} / ${u.max_devices}</td>
+            <td class="nowrap ${online ? "online" : "muted"}">${seen ? ago(now() - seen) : trHTML("Never connected")}</td></tr>`;
+        }).join("") || `<tr><td colspan="7" class="empty">${trHTML(users.length ? "No users match these filters." : "No users.")}</td></tr>`) + "</tbody></table></div>";
+      drawDrawer();
+    }
+
+    async function reload() {
+      const [latest, latestHosts] = await Promise.all([api("GET", "/admin/users"), api("GET", "/admin/hosts")]).catch((e) => { toast(e.message, true); return []; });
+      if (!latest || !current(token)) return;
+      users = latest;
+      hosts = latestHosts;
+      draw();
+    }
+
+    // ---- drawer ----
+    function setOpen(name) {
+      openName = name;
+      confirming = "";
+      history.replaceState(null, "", name ? "#/users/" + enc(name) : "#/users");
+    }
+    function drawerHTML(u) {
+      const live = liveDevices(u);
+      const entry = u.host ? hosts.find((h) => h.name === u.host) : null;
+      const tabs = [["devices", tr("Devices")], ["egress", tr("Egress assignment")], ["account", tr("Account")]];
+      let body = "";
+      if (tab === "devices") {
+        body = `<div class="sect"><span>${trHTML("{current} / {limit} active", { current: live.length, limit: u.max_devices })}</span>
+            <button type="button" class="link" data-act="add-dev">${icon("plus")} ${trHTML("Add headless device")}</button></div>` +
+          (u.devices.length ? `<div class="devices">${u.devices.map((d) => {
+            const seen = d.last_seen && now() - d.last_seen <= STALE;
+            const action = d.revoked ? `<span class="badge">${trHTML("Revoked")}</span>`
+              : confirming === d.name ? `<button type="button" class="danger" data-revoke="${esc(d.name)}">${trHTML("Confirm revoke")}</button>`
+              : `<button type="button" class="link danger" data-ask-revoke="${esc(d.name)}">${trHTML("Revoke")}</button>`;
+            return `<div class="device${d.revoked ? " off" : ""}"><span class="dev-icon">${icon(PLATFORM_ICONS[(d.platform || "").toLowerCase()] || "laptop")}</span>
+              <span class="dev-main"><b class="mono">${esc(d.name)}</b><span class="line">${esc(d.platform || "—")} · ${d.last_seen ? (seen ? `<span class="online">${esc(ago(now() - d.last_seen))}</span>` : esc(ago(now() - d.last_seen))) : trHTML("Never")}</span></span>${action}</div>`;
+          }).join("")}</div>` : `<p class="line">${trHTML("No devices have signed in.")}</p>`) +
+          `<p class="line">${trHTML("The first sign-in on each computer registers a device for the account.")}</p>`;
+      } else if (tab === "egress") {
+        body = `<dl><dt>${trHTML("Egress host")}</dt><dd>${u.host ? `<a href="#/hosts/${enc(u.host)}">${esc(u.host)}</a>` : `<span class="badge warn">${trHTML("Unassigned")}</span>`}</dd>
+            <dt>${trHTML("Egress IP")}</dt><dd class="mono">${esc(u.egress_ip || "—")}</dd>
+            <dt>${trHTML("Client entry")}</dt><dd class="mono">${entry ? esc(publicEntryLabel(entry, u.port)) : "—"}</dd>
+            <dt>${trHTML("Mode")}</dt><dd>${trHTML(u.mode === "shared" ? "Shared" : "Exclusive")} <button type="button" class="link" data-act="mode">${trHTML("Change")}</button></dd></dl>
+          <div class="toolbar">${u.egress_ip ? `<button type="button" data-act="reassign">${trHTML("Change egress")}</button><button type="button" class="danger" data-act="release">${trHTML("Release egress")}</button>`
+            : `<button type="button" class="primary" data-act="assign">${trHTML("Assign egress")}</button>`}</div>`;
+      } else {
+        body = `<dl><dt>${trHTML("Username")}</dt><dd class="mono">${esc(u.name)}</dd>
+            <dt>${trHTML("Device limit")}</dt><dd>${u.max_devices} <button type="button" class="link" data-act="limit">${trHTML("Change")}</button></dd></dl>
+          <div class="toolbar"><button type="button" data-act="pw">${trHTML("Reset password")}</button></div>
+          <div class="danger-zone"><b>${trHTML("Delete user")}</b><p class="line">${trHTML("This permanently removes the user and all devices, revokes client access immediately, and puts the egress IP into cooldown.")}</p>
+            <button type="button" class="danger" data-act="delete">${trHTML("Delete user")}</button></div>`;
+      }
+      return `<div class="drawer-head"><span class="avatar">${esc(u.name.slice(0, 1))}${isOnline(u) ? '<i class="dot"></i>' : ""}</span>
+          <h2 id="drawer-title" tabindex="-1">${esc(u.name)}</h2><span class="badge ${u.mode === "shared" ? "info" : ""}">${trHTML(u.mode === "shared" ? "Shared" : "Exclusive")}</span>
+          <button type="button" class="close" data-close-drawer aria-label="${trHTML("Close")}">${icon("x")}</button></div>
+        <div class="seg-tabs" role="tablist">${tabs.map(([key, label]) => `<button type="button" role="tab" data-tab="${key}" aria-selected="${tab === key}">${esc(label)}</button>`).join("")}</div>
+        <div class="drawer-body" role="tabpanel">${body}</div>`;
+    }
+    function drawDrawer(focus) {
+      const u = users.find((x) => x.name === openName);
+      if (!u) { if (openName) { setOpen(""); closeDrawer(); } return; }
+      const drawer = $("#drawer");
+      const keep = drawer.contains(document.activeElement) && document.activeElement.matches("[data-tab], [data-act], [data-ask-revoke]")
+        ? Array.from(document.activeElement.attributes).filter((a) => a.name.startsWith("data-")).map((a) => `[${a.name}="${CSS.escape(a.value)}"]`).join("") : "";
+      openDrawer(drawerHTML(u), onClosed);
+      if (focus) $(focus === true ? "#drawer-title" : focus, drawer)?.focus();
+      else if (keep) $(keep, drawer)?.focus();
+    }
+    function onClosed(replaced) {
+      if (replaced || !current(token)) return;
+      const name = openName;
+      setOpen("");
+      $$("tr.selected", $("#u-table")).forEach((row) => row.classList.remove("selected"));
+      $(`tr[data-user="${CSS.escape(name)}"]`)?.focus();
+    }
+    function open(name) {
+      if (openName === name) { closeDrawer(); return; }
+      setOpen(name);
+      tab = "devices";
+      draw();
+      drawDrawer(true);
+    }
+
+    // ---- actions (same API calls as before; the drawer refreshes in place) ----
+    const userPath = (name) => "/admin/users/" + enc(name);
+    async function assignForm(u, title) {
+      const ips = await act(() => api("GET", "/admin/ips"));
+      if (!ips) return;
+      const usable = ips.filter((e) => e.status === "available" || (e.status === "assigned" && u.mode === "shared" && e.users.every((x) => (users.find((y) => y.name === x) || {}).mode === "shared")));
+      return form(title, [
+        { name: "host", label: tr("Egress host"), type: "select", value: u.host || (hosts[0] || {}).name, options: hosts.map((h) => [h.name, h.name + " · " + publicEntryLabel(h)]) },
+        { name: "ip", label: tr("Egress IP"), type: "select", value: "", options: [["", tr("Automatic: lowest available IP on the selected host")]].concat(usable.filter((e) => e.ip !== u.egress_ip).map((e) => {
+          const holders = e.users.filter((x) => x !== u.name);
+          return [e.ip, e.ip + " · " + e.host + (holders.length ? " " + tr("(shared with {users})", { users: holders.join(", ") }) : "")];
+        })) },
+        { name: "port", label: tr("Entry port (optional)"), type: "number", placeholder: tr("Leave blank for automatic assignment"), hint: tr("Choose an unused port within the host range.") },
+      ], async (v) => {
+        const body = { host: v.host };
+        if (v.ip) { body.ip = v.ip; delete body.host; }
+        if (v.port) body.port = Number(v.port);
+        // A bound user moves in one step, so the client never sees "unassigned" and stays connected.
+        return api("POST", userPath(u.name) + (u.egress_ip ? "/reassign" : "/assign"), body);
+      }, tr("Assign"));
+    }
+    const ACTIONS = {
+      async assign(u) { return afterAssign(await assignForm(u, tr("Assign egress for {name}", { name: u.name }))); },
+      async reassign(u) { return afterAssign(await assignForm(u, tr("Change egress for {name}", { name: u.name }))); },
+      async release(u) {
+        if (!(await confirmBox(tr("Release egress for {name}", { name: u.name }), trHTML("The client will disconnect. The IP enters cooldown and is unavailable for new assignments."), tr("Release")))) return false;
+        return Boolean(await act(() => api("POST", userPath(u.name) + "/release"), tr("Released.")));
+      },
+      async pw(u) {
+        const r = await form(tr("Reset password for {name}", { name: u.name }), [
+          { name: "password", label: tr("New password (optional)"), type: "password", hint: tr("Leave blank to generate a password. Use at least 8 characters.") },
+          { name: "revoke", label: tr("Revoke all devices"), type: "checkbox", value: true, hint: tr("Devices must sign in again with the new password.") },
+        ], (v) => api("POST", userPath(u.name) + "/password", Object.assign({ revoke_devices: v.revoke }, v.password ? { password: v.password } : {})), tr("Reset"));
+        if (!r) return false;
+        if (r.password) reveal(tr("New password"), tr("New password for {name}", { name: u.name }), r.password); else toast(tr("Password updated."));
+        return true;
+      },
+      async mode(u) {
+        const others = [];
+        if (u.egress_ip) {
+          const ips = await act(() => api("GET", "/admin/ips?host=" + enc(u.host)));
+          if (!ips) return false;
+          const row = ips.find((e) => e.ip === u.egress_ip);
+          (row ? row.holders || [] : []).forEach((h) => { if (h.user !== u.name) others.push(h.user + ":" + h.port); });
+        }
+        const hint = u.mode === "shared"
+          ? (others.length ? tr("Exclusive is unavailable while {users} share {ip}. Move or release them first.", { users: others.join(", "), ip: u.egress_ip }) : tr("Exclusive keeps the current IP, entry port, and devices."))
+          : tr("Shared keeps the current IP, entry port, and devices, and lets other Shared users join {ip} on their own entry ports.", { ip: u.egress_ip || tr("the IP this user gets") });
+        const r = await form(tr("Egress mode for {name}", { name: u.name }), [
+          { name: "mode", label: tr("Egress mode"), type: "select", value: u.mode, options: [["exclusive", tr("Exclusive: dedicated egress IP")], ["shared", tr("Shared: other Shared users may use the same egress IP")]], hint },
+        ], (v) => v.mode === u.mode ? true : api("PUT", userPath(u.name), { mode: v.mode }));
+        if (r) toast(tr("Saved."));
+        return Boolean(r);
+      },
+      async limit(u) {
+        const r = await form(tr("Device limit"), [{ name: "max", label: tr("Maximum active devices"), type: "number", value: u.max_devices, required: true }],
+          (v) => api("PUT", userPath(u.name), { max_devices: Number(v.max) }));
+        if (r) toast(tr("Saved."));
+        return Boolean(r);
+      },
+      async delete(u) {
+        // Typing the name guards the one change here that cannot be undone.
+        const r = await form(tr("Delete user {name}", { name: u.name }), [{ name: "confirm", label: tr("Type {name} to confirm", { name: u.name }), required: true, placeholder: u.name }],
+          async (v) => {
+            if (v.confirm !== u.name) throw new ApiError(tr("The name does not match."));
+            return api("DELETE", userPath(u.name));
+          }, tr("Delete"), tr("This permanently removes the user and all devices, revokes client access immediately, and puts the egress IP into cooldown."));
+        if (!r) return false;
+        toast(tr("Deleted."));
+        closeDrawer();
+        return true;
+      },
+      async "add-dev"(u) {
+        const r = await form(tr("Add headless device"), [{ name: "name", label: tr("Device name"), required: true, hint: tr("For scripts and servers. The token authenticates config requests.") }],
+          (v) => api("POST", userPath(u.name) + "/devices", { name: v.name }), tr("Add"));
+        if (r) reveal(tr("Token for {device}", { device: r.device }), tr("Send this token as Authorization: Bearer when calling GET /v1/config."), r.token);
+        return Boolean(r);
+      },
     };
-    $("#q").oninput = draw;
-    draw();
+    function afterAssign(r) {
+      if (!r) return false;
+      const entry = r.entry ? endpoint(r.entry.host, r.entry.port) : tr("Waiting for Agent IPv4");
+      toast(tr("Assigned {ip} · {entry}", { ip: r.egress_ip, entry }));
+      return true;
+    }
+
+    $("#drawer").onclick = async (event) => {
+      const u = users.find((x) => x.name === openName);
+      if (!u) return;
+      const tabButton = event.target.closest("[data-tab]");
+      if (tabButton) { tab = tabButton.dataset.tab; confirming = ""; drawDrawer(`[data-tab="${tab}"]`); return; }
+      const ask = event.target.closest("[data-ask-revoke]");
+      if (ask) { confirming = ask.dataset.askRevoke; drawDrawer(`[data-revoke="${CSS.escape(confirming)}"]`); return; }
+      const revoke = event.target.closest("[data-revoke]");
+      if (revoke) {
+        revoke.disabled = true;
+        confirming = "";
+        if (await act(() => api("POST", userPath(u.name) + "/devices/" + enc(revoke.dataset.revoke) + "/revoke"), tr("Revoked"))) await reload();
+        else drawDrawer();
+        return;
+      }
+      const action = event.target.closest("[data-act]");
+      if (action && ACTIONS[action.dataset.act] && await ACTIONS[action.dataset.act](u)) await reload();
+    };
+    $("#drawer").onkeydown = (event) => {
+      const tabButton = event.target.closest("[data-tab]");
+      if (!tabButton || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+      const keys = ["devices", "egress", "account"];
+      tab = keys[(keys.indexOf(tab) + (event.key === "ArrowRight" ? 1 : keys.length - 1)) % keys.length];
+      drawDrawer(`[data-tab="${tab}"]`);
+    };
+    const stopPage = () => { $("#drawer").onclick = $("#drawer").onkeydown = null; };
+    stopObserving = stopPage;
+
+    $("#u-table").addEventListener("click", (event) => {
+      const row = event.target.closest("tr[data-user]");
+      if (row) open(row.dataset.user);
+    });
+    $("#u-table").addEventListener("keydown", (event) => {
+      const row = event.target.closest("tr[data-user]");
+      if (row && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); open(row.dataset.user); }
+    });
+    chips.addEventListener("click", (event) => {
+      const chip = event.target.closest("[data-filter]");
+      if (chip) { filter = chip.dataset.filter; draw(); }
+    });
+    search.oninput = draw;
+    hostFilter.onchange = draw;
     $("#add-user").onclick = async () => {
-      const hosts = await act(() => api("GET", "/admin/hosts"));
-      if (!hosts) return;
       const r = await form(tr("Add user"), [
         { name: "name", label: tr("Username"), required: true, hint: tr("1–64 characters. Spaces and slashes are prohibited.") },
         { name: "password", label: tr("Password (optional)"), type: "password", hint: tr("Leave blank to generate a password shown once. Use at least 8 characters.") },
@@ -2540,7 +2859,7 @@
         if (v.password) body.password = v.password;
         const made = await api("POST", "/admin/users", body);
         let assigned = null;
-        if (v.host) assigned = await api("POST", "/admin/users/" + enc(v.name) + "/assign", { host: v.host });
+        if (v.host) assigned = await api("POST", userPath(v.name) + "/assign", { host: v.host });
         return { made, assigned };
       }, tr("Add"));
       if (!r) return;
@@ -2549,107 +2868,17 @@
       }) : tr("No egress IP assigned");
       if (r.made.password) reveal(tr("Created user {user}", { user: r.made.name }), tr("Initial password ({entry})", { entry }), r.made.password);
       else toast(tr("User created. {entry}", { entry }));
-      location.hash = "#/users/" + enc(r.made.name);
+      await reload();
+      open(r.made.name);
     };
+
+    draw();
+    if (openName) {
+      if (users.some((u) => u.name === openName)) drawDrawer(true);
+      else { toast(tr("User not found."), true); setOpen(""); }
+    }
+    refreshEvery(30, () => { if (!document.querySelector(".overlay")) reload(); }, token);
   };
-
-  async function userDetail(name, token) {
-    setTitle(tr("User · {name}", { name }));
-    const [users, hosts] = await Promise.all([api("GET", "/admin/users"), api("GET", "/admin/hosts")]);
-    if (!current(token)) return;
-    const u = users.find((x) => x.name === name);
-    if (!u) { $("#view").innerHTML = `<div class="empty">${trHTML("User not found.")} <a href="#/users">${trHTML("Back to list")}</a></div>`; return; }
-    const live = u.devices.filter((d) => !d.revoked);
-    const entry = u.host ? hosts.find((h) => h.name === u.host) : null;
-    $("#view").innerHTML =
-      `<div class="toolbar"><a href="#/users">${trHTML("← All users")}</a><span class="spacer"></span><button id="pw">${trHTML("Reset password")}</button><button id="mode">${trHTML("Egress mode")}</button><button id="limit">${trHTML("Device limit")}</button><button class="danger" id="del">${trHTML("Delete user")}</button></div>` +
-      `<div class="grid2 section"><div class="card"><h2>${trHTML("Egress assignment")}</h2><dl class="kv">` +
-      `<dt>${trHTML("Egress host")}</dt><dd>` + (u.host ? '<a href="#/hosts/' + enc(u.host) + '">' + esc(u.host) + "</a>" : `<span class="badge warn">${trHTML("Unassigned")}</span>`) + "</dd>" +
-      `<dt>${trHTML("Egress IP")}</dt><dd class="mono">` + esc(u.egress_ip || "—") + "</dd>" +
-      `<dt>${trHTML("Client entry")}</dt><dd class="mono">` + (entry ? esc(publicEntryLabel(entry, u.port)) : "—") + "</dd>" +
-      `<dt>${trHTML("Mode")}</dt><dd>` + (u.mode === "shared" ? tr("Shared") : tr("Exclusive")) + "</dd></dl>" +
-      '<div class="toolbar" style="margin:14px 0 0">' + (u.egress_ip ? `<button id="reassign">${trHTML("Change egress")}</button><button class="danger" id="release">${trHTML("Release egress")}</button>` : `<button class="primary" id="assign">${trHTML("Assign egress")}</button>`) + "</div></div>" +
-      `<div class="card"><h2>${trHTML("Account")}</h2><dl class="kv"><dt>${trHTML("Username")}</dt><dd class="mono">${esc(u.name)}</dd><dt>${trHTML("Devices")}</dt><dd>${trHTML("{current} / {limit} active", { current: live.length, limit: u.max_devices })}</dd></dl>` +
-      `<p class="small muted" style="margin:12px 0 0">${trHTML("The first sign-in on each computer registers a device for the account.")}</p></div></div>` +
-      `<div class="section"><h2>${trHTML("Devices")} <span class="spacer"></span><button id="add-dev">${trHTML("Add headless device")}</button></h2><div class="table-wrap"><table><thead><tr><th>${trHTML("Devices")}</th><th>${trHTML("Platform")}</th><th>${trHTML("Last seen")}</th><th>${trHTML("Status")}</th><th></th></tr></thead><tbody>` +
-      (u.devices.map((d) => '<tr><td class="mono">' + esc(d.name) + "</td><td>" + esc(d.platform || "—") + "</td><td>" + (d.last_seen ? ago(now() - d.last_seen) : tr("Never")) + "</td><td>" + (d.revoked ? `<span class="badge">${trHTML("Revoked")}</span>` : `<span class="badge ok">${trHTML("Active")}</span>`) + '</td><td class="actions">' +
-        (d.revoked ? "" : '<button class="link danger" data-revoke="' + esc(d.name) + `">${trHTML("Revoke")}</button>`) + "</td></tr>").join("") ||
-        `<tr><td colspan="5" class="empty">${trHTML("No devices have signed in.")}</td></tr>`) + "</tbody></table></div></div>";
-
-    const assignForm = async (title) => {
-      const ips = await act(() => api("GET", "/admin/ips"));
-      if (!ips) return;
-      const usable = ips.filter((e) => e.status === "available" || (e.status === "assigned" && u.mode === "shared" && e.users.every((x) => (users.find((y) => y.name === x) || {}).mode === "shared")));
-      return form(title, [
-        { name: "host", label: tr("Egress host"), type: "select", value: u.host || (hosts[0] || {}).name, options: hosts.map((h) => [h.name, h.name + " · " + publicEntryLabel(h)]) },
-        { name: "ip", label: tr("Egress IP"), type: "select", value: "", options: [["", tr("Automatic: lowest available IP on the selected host")]].concat(usable.filter((e) => e.ip !== u.egress_ip).map((e) => {
-          const holders = e.users.filter((x) => x !== name);
-          return [e.ip, e.ip + " · " + e.host + (holders.length ? " " + tr("(shared with {users})", { users: holders.join(", ") }) : "")];
-        })) },
-        { name: "port", label: tr("Entry port (optional)"), type: "number", placeholder: tr("Leave blank for automatic assignment"), hint: tr("Choose an unused port within the host range.") },
-      ], async (v) => {
-        const body = { host: v.host };
-        if (v.ip) { body.ip = v.ip; delete body.host; }
-        if (v.port) body.port = Number(v.port);
-        // A bound user moves in one step, so the client never sees "unassigned" and stays connected.
-        return api("POST", "/admin/users/" + enc(name) + (u.egress_ip ? "/reassign" : "/assign"), body);
-      }, tr("Assign"));
-    };
-    const afterAssign = (r) => {
-      if (!r) return;
-      const entry = r.entry ? endpoint(r.entry.host, r.entry.port) : tr("Waiting for Agent IPv4");
-      toast(tr("Assigned {ip} · {entry}", { ip: r.egress_ip, entry }));
-      route();
-    };
-    if ($("#assign")) $("#assign").onclick = async () => afterAssign(await assignForm(tr("Assign egress for {name}", { name })));
-    if ($("#reassign")) $("#reassign").onclick = async () => afterAssign(await assignForm(tr("Change egress for {name}", { name })));
-    if ($("#release")) $("#release").onclick = async () => {
-      if (!(await confirmBox(tr("Release egress for {name}", { name }), trHTML("The client will disconnect. The IP enters cooldown and is unavailable for new assignments."), tr("Release")))) return;
-      if (await act(() => api("POST", "/admin/users/" + enc(name) + "/release"), tr("Released."))) route();
-    };
-    $("#pw").onclick = async () => {
-      const r = await form(tr("Reset password for {name}", { name }), [
-        { name: "password", label: tr("New password (optional)"), type: "password", hint: tr("Leave blank to generate a password. Use at least 8 characters.") },
-        { name: "revoke", label: tr("Revoke all devices"), type: "checkbox", value: true, hint: tr("Devices must sign in again with the new password.") },
-      ], (v) => api("POST", "/admin/users/" + enc(name) + "/password", Object.assign({ revoke_devices: v.revoke }, v.password ? { password: v.password } : {})), tr("Reset"));
-      if (!r) return;
-      if (r.password) reveal(tr("New password"), tr("New password for {name}", { name }), r.password); else toast(tr("Password updated."));
-      route();
-    };
-    $("#mode").onclick = async () => {
-      const others = [];
-      if (u.egress_ip) {
-        const ips = await act(() => api("GET", "/admin/ips?host=" + enc(u.host)));
-        if (!ips) return;
-        const row = ips.find((e) => e.ip === u.egress_ip);
-        (row ? row.holders || [] : []).forEach((h) => { if (h.user !== name) others.push(h.user + ":" + h.port); });
-      }
-      const hint = u.mode === "shared"
-        ? (others.length ? tr("Exclusive is unavailable while {users} share {ip}. Move or release them first.", { users: others.join(", "), ip: u.egress_ip }) : tr("Exclusive keeps the current IP, entry port, and devices."))
-        : tr("Shared keeps the current IP, entry port, and devices, and lets other Shared users join {ip} on their own entry ports.", { ip: u.egress_ip || tr("the IP this user gets") });
-      const r = await form(tr("Egress mode for {name}", { name }), [
-        { name: "mode", label: tr("Egress mode"), type: "select", value: u.mode, options: [["exclusive", tr("Exclusive: dedicated egress IP")], ["shared", tr("Shared: other Shared users may use the same egress IP")]], hint },
-      ], (v) => v.mode === u.mode ? true : api("PUT", "/admin/users/" + enc(name), { mode: v.mode }));
-      if (r) { toast(tr("Saved.")); route(); }
-    };
-    $("#limit").onclick = async () => {
-      if (await form(tr("Device limit"), [{ name: "max", label: tr("Maximum active devices"), type: "number", value: u.max_devices, required: true }],
-        (v) => api("PUT", "/admin/users/" + enc(name), { max_devices: Number(v.max) }))) { toast(tr("Saved.")); route(); }
-    };
-    $("#del").onclick = async () => {
-      if (!(await confirmBox(tr("Delete user {name}", { name }), trHTML("This permanently removes the user and all devices, revokes client access immediately, and puts the egress IP into cooldown."), tr("Delete")))) return;
-      if (await act(() => api("DELETE", "/admin/users/" + enc(name)), tr("Deleted."))) location.hash = "#/users";
-    };
-    $("#add-dev").onclick = async () => {
-      const r = await form(tr("Add headless device"), [{ name: "name", label: tr("Device name"), required: true, hint: tr("For scripts and servers. The token authenticates config requests.") }],
-        (v) => api("POST", "/admin/users/" + enc(name) + "/devices", { name: v.name }), tr("Add"));
-      if (r) { reveal(tr("Token for {device}", { device: r.device }), tr("Send this token as Authorization: Bearer when calling GET /v1/config."), r.token); route(); }
-    };
-    $$("[data-revoke]").forEach((b) => b.onclick = async () => {
-      if (!(await confirmBox(tr("Revoke {device}", { device: b.dataset.revoke }), trHTML("The device credential expires immediately and the client disconnects and signs out."), tr("Revoke")))) return;
-      if (await act(() => api("POST", "/admin/users/" + enc(name) + "/devices/" + enc(b.dataset.revoke) + "/revoke"), tr("Revoked"))) route();
-    });
-  }
 
   // ---- alerts ---------------------------------------------------------------------------------------------
   const RULES = { egress_probe_failing: "Egress probe failed", entry_unreachable: "Entry unreachable", agent_stale: "Egress host offline", singbox_down: "sing-box stopped", agent_out_of_sync: "Config out of sync", subscription_waiting_ip: "Paid customer waiting for an IP" };
@@ -2680,92 +2909,310 @@
   // ---- settings -------------------------------------------------------------------------------------------
   const lines = (t) => t.split("\n").map((s) => s.trim()).filter(Boolean);
   const routingGroups = [["claude", "Claude"], ["openai", "OpenAI"], ["gemini", "Gemini"]];
+  // ---- tag editor: one value per chip, used for domain lists --------------------------------------------
+  const HOSTNAME = /^(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.?$/i;
+  // A pasted web address keeps only its hostname, as the server would.
+  function hostOf(value) {
+    const text = value.trim();
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return text.replace(/\/.*$/, "").toLowerCase();
+    try { return new URL(text).hostname.toLowerCase(); } catch { return text; }
+  }
+  function tagEditor(root, values, onChange, { collapse = 0, label = "" } = {}) {
+    let tags = [...values], expanded = false;
+    const render = () => {
+      const hidden = collapse && !expanded && tags.length > collapse ? tags.length - collapse : 0;
+      const shown = hidden ? tags.slice(0, collapse) : tags;
+      root.innerHTML = shown.map((tag, index) => `<span class="tag${HOSTNAME.test(tag) ? "" : " bad"}" title="${HOSTNAME.test(tag) ? "" : trHTML("Not a valid domain")}">
+          <span class="mono">${esc(tag)}</span><button type="button" data-untag="${index}" aria-label="${trHTML("Remove {value}", {value: tag})}">${icon("x")}</button></span>`).join("") +
+        (hidden ? `<button type="button" class="link" data-expand>${trHTML("{count} more · Show all", {count: hidden})}</button>` : "") +
+        (collapse && expanded && tags.length > collapse ? `<button type="button" class="link" data-expand>${trHTML("Show less")}</button>` : "") +
+        `<input type="text" class="tag-input mono" aria-label="${esc(label)}" placeholder="${tags.length ? "" : trHTML("Type a domain and press Enter")}">`;
+    };
+    const add = (text) => {
+      const fresh = text.split(/[\s,，]+/).map(hostOf).filter(Boolean).filter((tag) => !tags.includes(tag));
+      if (!fresh.length) return false;
+      tags.push(...new Set(fresh));
+      if (collapse && tags.length > collapse) expanded = true;
+      render();
+      onChange();
+      return true;
+    };
+    root.addEventListener("click", (event) => {
+      const remove = event.target.closest("[data-untag]");
+      if (remove) { tags.splice(Number(remove.dataset.untag), 1); render(); onChange(); $(".tag-input", root).focus(); return; }
+      if (event.target.closest("[data-expand]")) { expanded = !expanded; render(); return; }
+      if (event.target === root) $(".tag-input", root).focus();
+    });
+    root.addEventListener("keydown", (event) => {
+      const input = event.target.closest(".tag-input");
+      if (!input) return;
+      if (["Enter", ",", " "].includes(event.key)) {
+        if (input.value.trim()) { event.preventDefault(); if (add(input.value)) $(".tag-input", root).focus(); }
+        else if (event.key === "Enter") event.preventDefault();
+      } else if (event.key === "Backspace" && !input.value && tags.length) {
+        tags.pop(); render(); onChange(); $(".tag-input", root).focus();
+      }
+    });
+    root.addEventListener("paste", (event) => {
+      const input = event.target.closest(".tag-input");
+      const text = event.clipboardData?.getData("text") || "";
+      if (!input || !/[\s,，]/.test(text.trim())) return;
+      event.preventDefault();
+      add(input.value + " " + text);
+      $(".tag-input", root).focus();
+    });
+    // Text still in the input counts when saving.
+    root.addEventListener("focusout", (event) => {
+      const input = event.target.closest(".tag-input");
+      if (input?.value.trim() && !root.contains(event.relatedTarget)) add(input.value);
+    });
+    root.classList.add("tags");
+    render();
+    return {
+      values: () => [...tags, ...(($(".tag-input", root)?.value.trim()) ? [hostOf($(".tag-input", root).value)] : [])],
+      invalid: () => tags.filter((tag) => !HOSTNAME.test(tag)),
+      reset(next) { tags = [...next]; expanded = false; render(); },
+    };
+  }
+
+  const STUN_OPTIONS = [["proxy", "Route through the exit"], ["reject", "Block STUN"], ["direct", "Use the existing routing rules"]];
+  const SETTINGS_SECTIONS = [["routing", "Client routing"], ["ips", "Egress IPs"], ["monitor", "Health probes"], ["alerts", "Alerts"]];
+
   PAGES.settings = async (_, token) => {
     setTitle(tr("Settings"));
-    const s = await api("GET", "/admin/settings");
+    let s = await api("GET", "/admin/settings");
     if (!current(token)) return;
-    const cp = s.client_policy || {}, mon = s.monitor || {}, al = s.alerts || {};
-    const stunOptions = [
-      ["proxy", "Route through the exit (default)"],
-      ["reject", "Block STUN"],
-      ["direct", "Use the existing routing rules"],
-    ].map(([value, label]) => `<option value="${value}"${(cp.stun ?? "proxy") === value ? " selected" : ""}>${trHTML(label)}</option>`).join("");
     const starters = s.routing_presets?.groups || {};
-    const field = (id, label, value, opts = {}) => '<div class="form-row"><label for="' + id + '">' + esc(label) + "</label>" +
-      (opts.area ? '<textarea id="' + id + '" placeholder="' + esc(opts.ph || "") + '">' + esc(value) + "</textarea>" : '<input id="' + id + '" type="' + (opts.type || "text") + '" value="' + esc(value) + '" placeholder="' + esc(opts.ph || "") + '">') +
-      (opts.hint ? '<div class="hint">' + esc(opts.hint) + "</div>" : "") + "</div>";
-    const groups = routingGroups.map(([id, name]) => {
-      const group = cp.domain_groups?.[id] || starters[id] || {};
-      return `<fieldset class="routing-group">
-        <legend>${esc(name)}</legend>
-        <div class="form-row check"><label><input type="checkbox" id="route-${id}-enabled"${group.enabled ? " checked" : ""}> ${trHTML("Enable group")}</label></div>
-        ${field("route-" + id + "-exact", tr("Exact hostnames"), (group.domain || []).join("\n"), { area: true, hint: tr("One hostname per line. Subdomains are excluded.") })}
-        ${field("route-" + id + "-suffix", tr("Domain suffixes"), (group.domain_suffix || []).join("\n"), { area: true, hint: tr("One domain per line. Each domain includes its subdomains.") })}
-        <p class="routing-group-error" role="alert" id="route-${id}-error"></p>
-      </fieldset>`;
-    }).join("");
-    $("#view").innerHTML = '<div class="grid2">' +
-      `<form class="card" id="s-policy"><h2>${trHTML("Client routing policy")}</h2>` +
-      `<div class="routing-groups">${groups}</div><p class="small muted">${trHTML("Exact hostname rules require a compatible client. Older clients send unmatched traffic directly.")}</p>` +
-      field("domains", tr("Existing custom domains"), (cp.domain_suffix || []).join("\n"), { area: true, ph: "example.com", hint: tr("Enter one domain or web URL per line. A URL adds its hostname and subdomains.") }) +
-      field("direct_dns", tr("DNS for other domains"), cp.direct_dns || "dhcp", { hint: tr("Use dhcp for the DNS assigned by the local network, or enter an IP such as 223.5.5.5.") }) +
-      '<div class="form-row check"><label><input type="checkbox" id="block_quic"' + (cp.block_quic === false ? "" : " checked") + `> ${trHTML("Block QUIC (UDP 443) for proxied domains so apps use TCP.")}</label></div>` +
-      `<div class="form-row"><label for="stun">${trHTML("WebRTC (STUN)")}</label><select id="stun">${stunOptions}</select><div class="hint">${trHTML("Applies to UDP STUN from all apps on compatible clients.")}</div></div>` +
-      `<button class="primary" type="submit">${trHTML("Save routing policy")}</button><p class="small muted">${trHTML("Clients check for and apply updates every 30 seconds.")}</p></form>` +
-      `<form class="card" id="s-ip"><h2>${trHTML("Egress IPs")}</h2>` + field("cooldown", tr("Cooldown after release (days)"), Math.round((s.cooldown_seconds || 0) / 86400 * 10) / 10, { type: "number", hint: tr("Released IPs stay out of the available pool during cooldown.") }) +
-      `<div class="form-row"><label for="shared-ip-user-limit">${trHTML("Maximum users per shared IP")}</label><input id="shared-ip-user-limit" type="number" value="${esc(s.shared_ip_user_limit)}" min="1" required></div>` +
-      `<button class="primary" type="submit">${trHTML("Save")}</button></form>` +
-      `<form class="card" id="s-monitor"><h2>${trHTML("Health probes")}</h2>` +
-      field("targets", tr("Egress probe targets"), (mon.egress_targets || []).join("\n"), { area: true, ph: "https://www.example.com/", hint: tr("One URL per line. The agent probes each URL from every egress IP on its configured interval. HTTP 403 and 429 count as failures.") }) +
-      field("entries", tr("Additional entries"), (mon.entries || []).map((e) => e.name + " " + e.host + ":" + e.port).join("\n"), { area: true, ph: "hk-relay 192.0.2.1:443", hint: tr("Enter one name and address:port per line. Egress hosts are included automatically.") }) +
-      `<button class="primary" type="submit">${trHTML("Save probe settings")}</button></form>` +
-      `<form class="card" id="s-alerts"><h2>${trHTML("Alerts")}</h2>` +
-      field("hooks", tr("Webhook"), (al.webhooks || []).map((w) => (w.format || "generic") + " " + w.url).join("\n"), { area: true, ph: "feishu https://open.feishu.cn/open-apis/bot/v2/hook/...", hint: tr("Enter one format and URL per line. Formats: generic, feishu, dingtalk, wecom, slack. Alerts include IPs and usernames.") }) +
-      field("fails", tr("Alert after consecutive failures"), al.consecutive_failures ?? 3, { type: "number" }) +
-      field("stale", tr("Host offline threshold (seconds)"), al.agent_stale_seconds ?? 120, { type: "number" }) +
-      field("sync", tr("Config sync threshold (seconds)"), al.out_of_sync_seconds ?? 300, { type: "number" }) +
-      field("repeat", tr("Alert repeat interval (seconds, 0 disables repeats)"), al.repeat_seconds ?? 0, { type: "number" }) +
-      `<button class="primary" type="submit">${trHTML("Save alert settings")}</button></form></div>`;
-    const save = (id, build, text, reportError = (message) => toast(message, true)) => {
-      const formEl = $(id);
-      formEl.noValidate = true;
-      formEl.onsubmit = async (e) => {
-        e.preventDefault();
-        if (!validateForm(formEl, reportError)) return;
-        try {
-          await api("PUT", "/admin/settings", build());
-          toast(text);
-          route();
-        } catch (err) {
-          if (err.message !== "Signed out") reportError(err.message);
-        }
-      };
+    const numberField = (id, label, unit, opts = {}) => `<div class="form-row"><label for="${id}">${esc(label)}</label>
+      <span class="unit-input"><input id="${id}" type="number" ${opts.min != null ? `min="${opts.min}"` : ""} ${opts.step ? `step="${opts.step}"` : ""} required>${unit ? `<span>${esc(unit)}</span>` : ""}</span>
+      ${opts.hint ? `<div class="hint">${esc(opts.hint)}</div>` : ""}</div>`;
+    const area = (id, label, opts = {}) => `<div class="form-row"><label for="${id}">${esc(label)}</label><textarea id="${id}" placeholder="${esc(opts.ph || "")}"></textarea>
+      ${opts.hint ? `<div class="hint">${esc(opts.hint)}</div>` : ""}</div>`;
+    const switchRow = (id, label, hint = "") => `<label class="switch-row" for="${id}"><span><b>${esc(label)}</b>${hint ? `<span class="hint">${esc(hint)}</span>` : ""}</span>
+      <input type="checkbox" class="switch" id="${id}" role="switch"></label>`;
+    const groupHTML = routingGroups.map(([id, name]) => `<div class="route-group" data-group="${id}">
+        <div class="route-group-head"><button type="button" class="link group-toggle" data-toggle-group="${id}" aria-expanded="false" aria-controls="group-${id}-body" aria-label="${trHTML("Show domains for {group}", {group: name})}">${icon("chev")}</button>
+          <b>${esc(name)}</b><span class="hint" id="group-${id}-count"></span>
+          <input type="checkbox" class="switch" id="route-${id}-enabled" role="switch" aria-label="${trHTML("Enable {group}", {group: name})}"></div>
+        <div class="route-group-body" id="group-${id}-body" hidden>
+          <div class="form-row"><label>${trHTML("Exact hostnames")}</label><div id="route-${id}-exact"></div><div class="hint">${trHTML("Subdomains are excluded.")}</div></div>
+          <div class="form-row"><label>${trHTML("Domain suffixes")}</label><div id="route-${id}-suffix"></div><div class="hint">${trHTML("Each domain includes its subdomains.")}</div></div>
+        </div>
+        <p class="routing-group-error" role="alert" id="route-${id}-error"></p></div>`).join("");
+
+    $("#view").innerHTML = `<div class="settings">
+      <nav class="settings-toc" aria-label="${trHTML("Settings sections")}">${SETTINGS_SECTIONS.map(([id, label]) =>
+        `<a href="#/settings" data-toc="${id}">${trHTML(label)}<i class="dirty-dot" hidden></i></a>`).join("")}</nav>
+      <div class="settings-body">
+        <section class="settings-section" id="sec-routing" data-section="routing"><h2>${trHTML("Client routing")}</h2>
+          <p class="hint">${trHTML("Clients check for and apply updates every 30 seconds.")}</p>
+          <div class="route-groups">${groupHTML}</div>
+          <p class="callout">${trHTML("Exact hostname rules require a compatible client. Older clients send unmatched traffic directly.")}</p>
+          <div class="form-row"><label>${trHTML("Custom domains")}</label><div id="domains"></div>
+            <div class="hint">${trHTML("Press Enter, comma or space after each domain. Pasting a list or a web address works too.")}</div></div>
+          <div class="form-row"><label for="direct_dns">${trHTML("DNS for other domains")}</label><input id="direct_dns" style="max-width:260px" placeholder="dhcp">
+            <div class="hint">${trHTML("Use dhcp for the DNS assigned by the local network, or enter an IP such as 223.5.5.5.")}</div></div>
+          ${switchRow("block_quic", tr("Block QUIC (UDP 443)"), tr("Proxied domains fall back to TCP."))}
+          <div class="form-row"><label>${trHTML("WebRTC (STUN)")}</label><div class="segmented" role="radiogroup" aria-label="${trHTML("WebRTC (STUN)")}">${STUN_OPTIONS.map(([value, label]) =>
+            `<label><input type="radio" name="stun" value="${value}"><span>${trHTML(label)}</span></label>`).join("")}</div>
+            <div class="hint">${trHTML("Applies to UDP STUN from all apps on compatible clients.")}</div></div>
+        </section>
+        <section class="settings-section" id="sec-ips" data-section="ips"><h2>${trHTML("Egress IPs")}</h2>
+          <div class="field-pair">${numberField("cooldown", tr("Cooldown after release"), tr("days"), {min: 0, step: "0.1", hint: tr("Released IPs stay out of the available pool during cooldown.")})}
+          ${numberField("shared-ip-user-limit", tr("Maximum users per shared IP"), tr("users"), {min: 1})}</div>
+        </section>
+        <section class="settings-section" id="sec-monitor" data-section="monitor"><h2>${trHTML("Health probes")}</h2>
+          ${area("targets", tr("Egress probe targets"), { ph: "https://www.example.com/", hint: tr("One URL per line. The agent probes each URL from every egress IP on its configured interval. HTTP 403 and 429 count as failures.") })}
+          ${area("entries", tr("Additional entries"), { ph: "hk-relay 192.0.2.1:443", hint: tr("Enter one name and address:port per line. Egress hosts are included automatically.") })}
+        </section>
+        <section class="settings-section" id="sec-alerts" data-section="alerts"><h2>${trHTML("Alerts")}</h2>
+          ${area("hooks", tr("Webhook"), { ph: "feishu https://open.feishu.cn/open-apis/bot/v2/hook/...", hint: tr("Enter one format and URL per line. Formats: generic, feishu, dingtalk, wecom, slack. Alerts include IPs and usernames.") })}
+          <div class="field-pair">${numberField("fails", tr("Alert after consecutive failures"), tr("times"), {min: 1})}
+          ${numberField("stale", tr("Host offline threshold"), tr("seconds"), {min: 1})}
+          ${numberField("sync", tr("Config sync threshold"), tr("seconds"), {min: 1})}
+          ${numberField("repeat", tr("Alert repeat interval"), tr("seconds"), {min: 0, hint: tr("0 disables repeats.")})}</div>
+        </section>
+      </div></div>
+      <div class="savebar" id="savebar" hidden role="region" aria-label="${trHTML("Unsaved changes")}">
+        <span id="savebar-text"></span><span class="spacer"></span>
+        <button type="button" id="discard">${trHTML("Discard changes")}</button><button type="button" class="primary" id="save-all">${trHTML("Save")}</button></div>`;
+
+    // ---- values ----
+    const editors = {};
+    const changed = () => markDirty();
+    for (const [id] of routingGroups) {
+      editors[id + "-exact"] = tagEditor($("#route-" + id + "-exact"), [], changed, { label: tr("Exact hostnames") });
+      editors[id + "-suffix"] = tagEditor($("#route-" + id + "-suffix"), [], changed, { label: tr("Domain suffixes") });
+    }
+    editors.domains = tagEditor($("#domains"), [], changed, { collapse: 14, label: tr("Custom domains") });
+
+    function fill() {
+      const cp = s.client_policy || {}, mon = s.monitor || {}, al = s.alerts || {};
+      for (const [id] of routingGroups) {
+        const group = cp.domain_groups?.[id] || starters[id] || {};
+        $("#route-" + id + "-enabled").checked = Boolean(group.enabled);
+        editors[id + "-exact"].reset(group.domain || []);
+        editors[id + "-suffix"].reset(group.domain_suffix || []);
+        $("#route-" + id + "-error").textContent = "";
+      }
+      editors.domains.reset(cp.domain_suffix || []);
+      $("#direct_dns").value = cp.direct_dns || "dhcp";
+      $("#block_quic").checked = cp.block_quic !== false;
+      $$('input[name="stun"]').forEach((radio) => { radio.checked = radio.value === (cp.stun ?? "proxy"); });
+      $("#cooldown").value = Math.round((s.cooldown_seconds || 0) / 86400 * 10) / 10;
+      $("#shared-ip-user-limit").value = s.shared_ip_user_limit ?? "";
+      $("#targets").value = (mon.egress_targets || []).join("\n");
+      $("#entries").value = (mon.entries || []).map((e) => e.name + " " + e.host + ":" + e.port).join("\n");
+      $("#hooks").value = (al.webhooks || []).map((w) => (w.format || "generic") + " " + w.url).join("\n");
+      $("#fails").value = al.consecutive_failures ?? 3;
+      $("#stale").value = al.agent_stale_seconds ?? 120;
+      $("#sync").value = al.out_of_sync_seconds ?? 300;
+      $("#repeat").value = al.repeat_seconds ?? 0;
+      updateGroupCounts();
+    }
+    function updateGroupCounts() {
+      for (const [id] of routingGroups) {
+        $("#group-" + id + "-count").textContent = tr("{exact} hostnames · {suffix} suffixes",
+          {exact: editors[id + "-exact"].values().length, suffix: editors[id + "-suffix"].values().length});
+      }
+    }
+
+    // Each section builds the same body the server accepted before; the save bar sends the changed ones.
+    const BUILD = {
+      routing() {
+        const cp = s.client_policy || {};
+        const domain_groups = Object.fromEntries(routingGroups.map(([id]) => [id, {
+          enabled: $("#route-" + id + "-enabled").checked, domain: editors[id + "-exact"].values(), domain_suffix: editors[id + "-suffix"].values(),
+        }]));
+        return { client_policy: Object.assign({}, cp, {
+          domain_groups, domain_suffix: editors.domains.values(), direct_dns: $("#direct_dns").value.trim() || "dhcp",
+          block_quic: $("#block_quic").checked, stun: $('input[name="stun"]:checked')?.value || "proxy",
+        }) };
+      },
+      ips: () => ({ cooldown_seconds: Math.round(Number($("#cooldown").value) * 86400), shared_ip_user_limit: Number($("#shared-ip-user-limit").value) }),
+      monitor: () => ({ monitor: { egress_targets: lines($("#targets").value), entries: lines($("#entries").value).map((l) => {
+        const m = l.match(/^(\S+)\s+(\S+):(\d+)$/);
+        if (!m) throw new ApiError(tr("Invalid additional entry: {entry}", { entry: l }));
+        return { name: m[1], host: m[2], port: Number(m[3]) };
+      }) } }),
+      alerts: () => ({ alerts: Object.assign({}, s.alerts || {}, {
+        webhooks: lines($("#hooks").value).map((l) => { const [f, ...rest] = l.split(/\s+/); const url = rest.join(" "); return url ? { format: f, url } : { url: f, format: "generic" }; }),
+        consecutive_failures: Number($("#fails").value), agent_stale_seconds: Number($("#stale").value),
+        out_of_sync_seconds: Number($("#sync").value), repeat_seconds: Number($("#repeat").value) }) }),
     };
-    save("#s-policy", () => {
-      $$(".routing-group-error").forEach((el) => { el.textContent = ""; });
-      const domain_groups = Object.fromEntries(routingGroups.map(([id]) => [id, {
-        enabled: $("#route-" + id + "-enabled").checked,
-        domain: lines($("#route-" + id + "-exact").value),
-        domain_suffix: lines($("#route-" + id + "-suffix").value),
-      }]));
-      return { client_policy: Object.assign({}, cp, {
-        domain_groups, domain_suffix: lines($("#domains").value),
-        direct_dns: $("#direct_dns").value.trim() || "dhcp", block_quic: $("#block_quic").checked, stun: $("#stun").value,
-      }) };
-    }, tr("Routing policy saved."), (message) => {
-      const group = /^(?:invalid )?routing group (claude|openai|gemini)\b/.exec(message);
-      if (group) $("#route-" + group[1] + "-error").textContent = consoleMessage(message);
-      else toast(message, true);
+    const snapshot = (id) => { try { return JSON.stringify(BUILD[id]()); } catch { return "!invalid"; } };
+    let saved = {};
+    const dirty = () => SETTINGS_SECTIONS.map(([id]) => id).filter((id) => snapshot(id) !== saved[id]);
+    function markDirty() {
+      updateGroupCounts();
+      const list = dirty();
+      $$("[data-toc]").forEach((link) => { $(".dirty-dot", link).hidden = !list.includes(link.dataset.toc); });
+      $("#savebar").hidden = !list.length;
+      $("#savebar-text").textContent = tr("Unsaved changes: {sections}", { sections: list.map((id) => tr(SETTINGS_SECTIONS.find(([key]) => key === id)[1])).join(tr(", ")) });
+    }
+    function reset() {
+      fill();
+      saved = Object.fromEntries(SETTINGS_SECTIONS.map(([id]) => [id, snapshot(id)]));
+      markDirty();
+    }
+    reset();
+
+    const view = $("#view");
+    view.addEventListener("input", markDirty);
+    view.addEventListener("change", markDirty);
+    view.addEventListener("click", (event) => {
+      const toggle = event.target.closest("[data-toggle-group]");
+      if (toggle) {
+        const body = $("#group-" + toggle.dataset.toggleGroup + "-body");
+        body.hidden = !body.hidden;
+        toggle.setAttribute("aria-expanded", String(!body.hidden));
+        toggle.closest(".route-group").classList.toggle("open", !body.hidden);
+        return;
+      }
+      const link = event.target.closest("[data-toc]");
+      if (link) {
+        event.preventDefault();
+        $("#sec-" + link.dataset.toc).scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+        setActive(link.dataset.toc);
+      }
     });
-    save("#s-ip", () => ({
-      cooldown_seconds: Math.round(Number($("#cooldown").value) * 86400),
-      shared_ip_user_limit: Number($("#shared-ip-user-limit").value),
-    }), tr("Saved."));
-    save("#s-monitor", () => ({ monitor: { egress_targets: lines($("#targets").value), entries: lines($("#entries").value).map((l) => {
-      const m = l.match(/^(\S+)\s+(\S+):(\d+)$/); if (!m) throw new Error(tr("Invalid additional entry: {entry}", { entry: l })); return { name: m[1], host: m[2], port: Number(m[3]) }; }) } }), tr("Probe settings saved."));
-    save("#s-alerts", () => ({ alerts: Object.assign({}, al, {
-      webhooks: lines($("#hooks").value).map((l) => { const [f, ...rest] = l.split(/\s+/); const url = rest.join(" "); if (!url) return { url: f, format: "generic" }; return { format: f, url }; }),
-      consecutive_failures: Number($("#fails").value), agent_stale_seconds: Number($("#stale").value), out_of_sync_seconds: Number($("#sync").value), repeat_seconds: Number($("#repeat").value) }) }), tr("Alert settings saved."));
+    $("#discard").onclick = () => { reset(); toast(tr("Changes discarded.")); };
+
+    // Validate everything first, then send each changed section; a failing section stays marked.
+    $("#save-all").onclick = async () => {
+      const list = dirty();
+      $$(".routing-group-error").forEach((el) => { el.textContent = ""; });
+      const invalid = Object.entries(editors).flatMap(([, editor]) => editor.invalid());
+      if (list.includes("routing") && invalid.length) {
+        toast(tr("Fix the invalid domains first: {domains}", { domains: invalid.slice(0, 3).join(", ") }), true);
+        $(".tag.bad")?.scrollIntoView({ block: "center" });
+        return;
+      }
+      for (const id of list) {
+        const section = $("#sec-" + id);
+        if (!validateForm({ elements: $$("input, textarea, select", section) }, (message) => toast(tr(message), true))) return;
+        try { BUILD[id](); } catch (err) { toast(err.message, true); return; }
+      }
+      const button = $("#save-all");
+      button.disabled = true;
+      const failed = [];
+      for (const id of list) {
+        try { await api("PUT", "/admin/settings", BUILD[id]()); }
+        catch (err) {
+          if (err.message === "Signed out") return;
+          failed.push(id);
+          const group = id === "routing" && /^(?:invalid )?routing group (claude|openai|gemini)\b/.exec(err.message);
+          if (group) {
+            $("#route-" + group[1] + "-error").textContent = consoleMessage(err.message);
+            const body = $("#group-" + group[1] + "-body");
+            if (body.hidden) $(`[data-toggle-group="${group[1]}"]`).click();
+          } else toast(err.message, true);
+        }
+      }
+      if (!current(token)) return;
+      button.disabled = false;
+      const latest = await act(() => api("GET", "/admin/settings"));
+      if (!latest || !current(token)) return;
+      // Refresh from the server, then put back the edits of sections that failed so they stay unsaved.
+      const keep = Object.fromEntries(failed.map((id) => [id, id === "routing" ? BUILD.routing()
+        : $$("input, textarea", $("#sec-" + id)).map((el) => [el.id, el.value])]));
+      s = latest;
+      fill();
+      saved = Object.fromEntries(SETTINGS_SECTIONS.map(([id]) => [id, snapshot(id)]));
+      for (const [id, value] of Object.entries(keep)) {
+        if (id === "routing") restoreRouting(value);
+        else value.forEach(([el, text]) => { if (el) $("#" + CSS.escape(el)).value = text; });
+      }
+      markDirty();
+      if (!failed.length) toast(tr("Settings saved. Clients apply routing changes within 30 seconds."));
+    };
+    function restoreRouting(body) {
+      const cp = body.client_policy;
+      for (const [id] of routingGroups) {
+        $("#route-" + id + "-enabled").checked = cp.domain_groups[id].enabled;
+        editors[id + "-exact"].reset(cp.domain_groups[id].domain);
+        editors[id + "-suffix"].reset(cp.domain_groups[id].domain_suffix);
+      }
+      editors.domains.reset(cp.domain_suffix);
+      $("#direct_dns").value = cp.direct_dns;
+      $("#block_quic").checked = cp.block_quic;
+      $$('input[name="stun"]').forEach((radio) => { radio.checked = radio.value === cp.stun; });
+    }
+
+    // Scroll spy: the last section that has scrolled past the top is current; the bottom selects the last one.
+    const sections = $$(".settings-section");
+    function setActive(id) { $$("[data-toc]").forEach((link) => link.classList.toggle("active", link.dataset.toc === id)); }
+    function spy() {
+      if (!current(token)) return;
+      const bottom = innerHeight + scrollY >= document.documentElement.scrollHeight - 4;
+      const top = sections.filter((section) => section.getBoundingClientRect().top < 140).at(-1) || sections[0];
+      setActive((bottom ? sections.at(-1) : top).dataset.section);
+    }
+    addEventListener("scroll", spy, { passive: true });
+    const beforeUnload = (event) => { if (dirty().length) { event.preventDefault(); event.returnValue = ""; } };
+    addEventListener("beforeunload", beforeUnload);
+    stopObserving = () => { removeEventListener("scroll", spy); removeEventListener("beforeunload", beforeUnload); };
+    spy();
   };
 
   // ---- usage ----------------------------------------------------------------------------------------------
