@@ -24,6 +24,7 @@ type topologyP2P struct {
 	Host       string `json:"-"`
 	ServerAddr string `db:"server_addr" json:"server_addr"`
 	ServerPort int    `db:"server_port" json:"server_port"`
+	RouteName  string `db:"route_name" json:"display_name,omitempty"`
 }
 
 type topologyRelay struct {
@@ -60,7 +61,7 @@ func topologyTransportRoutes(ctx context.Context, db database, now float64) (map
 		return out[host]
 	}
 	// A host can have XTCP settings before its client entry is switched to a local visitor.
-	direct, err := rowsOf[topologyP2P](ctx, db, `SELECT x.host, x.server_addr, x.server_port
+	direct, err := rowsOf[topologyP2P](ctx, db, `SELECT x.host, x.server_addr, x.server_port, x.route_name
 		FROM host_xtcp x JOIN hosts h ON h.name = x.host WHERE h.public_host = $1`, xtcpVisitorBindAddr)
 	if err != nil {
 		return nil, err

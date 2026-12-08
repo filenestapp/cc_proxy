@@ -448,14 +448,16 @@ func (a *api) relayInstallationActivate(r *apiRequest) (response, error) {
 		return response{}, err
 	}
 	var expected struct {
-		LineID   int64 `json:"current_line_id"`
-		Revision int64 `json:"current_revision"`
+		LineID        int64              `json:"current_line_id"`
+		Revision      int64              `json:"current_revision"`
+		DisabledRoute *relayChainVersion `json:"disabled_route"`
 	}
 	if err := r.decode(&expected, "current_line_id", "current_revision"); err != nil {
 		return response{}, err
 	}
 	ctx, now := r.Context(), a.store.now()
-	return ok(object{"activated": true}, a.store.write(ctx, func(tx pgx.Tx) error {
+	out := object{"activated": true}
+	err = a.store.write(ctx, func(tx pgx.Tx) error {
 		i, err := findRelayInstallation(ctx, tx, id)
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && (i.Host != r.PathValue("name") || i.Revoked) {
 			return failure(404, "relay installation not found")
@@ -465,6 +467,15 @@ func (a *api) relayInstallationActivate(r *apiRequest) (response, error) {
 		}
 		if !i.online(now) {
 			return failure(409, "the relay installation must be online before activation")
+		}
+		if expected.DisabledRoute != nil {
+			tail, _, err := relayChainForUpdate(ctx, tx, i.Host, *expected.DisabledRoute)
+			if err != nil {
+				return err
+			}
+			if i.LineID == nil || *i.LineID != tail.LineID || tail.Enabled {
+				return failure(409, "the relay configuration changed; refresh and try again")
+			}
 		}
 		if i.LineID != nil {
 			line, _, err := getRelayLine(ctx, tx, i.Host, *i.LineID)
@@ -482,8 +493,18 @@ func (a *api) relayInstallationActivate(r *apiRequest) (response, error) {
 		if err := requireRelayNotForwarding(ctx, tx, i.ID); err != nil {
 			return err
 		}
-		return enableRelayInstallation(ctx, tx, &i, now)
-	}))
+		if err := enableRelayInstallation(ctx, tx, &i, now); err != nil {
+			return err
+		}
+		applied := relayChainVersion{LineID: *i.LineID}
+		if err := tx.QueryRow(ctx, `SELECT r.revision,coalesce(c.id,0) FROM host_relay r
+			LEFT JOIN relay_chains c ON c.line_id=r.line_id WHERE r.line_id=$1`, applied.LineID).Scan(&applied.Revision, &applied.ChainID); err != nil {
+			return err
+		}
+		out["applied"] = applied
+		return nil
+	})
+	return ok(out, err)
 }
 
 func (a *api) relayInstallationRevoke(r *apiRequest) (response, error) {

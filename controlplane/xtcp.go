@@ -70,8 +70,11 @@ const xtcpDeliverySQL = `ALTER TABLE host_xtcp ADD COLUMN IF NOT EXISTS delivere
 // mapping_secret is additive too. A previous binary leaves it at its default, and the next start fills it in.
 const xtcpMappingSecretSQL = `ALTER TABLE host_xtcp ADD COLUMN IF NOT EXISTS mapping_secret text NOT NULL DEFAULT ''`
 
+// route_name labels the direct route in the console. Saving the XTCP settings leaves it alone.
+const xtcpRouteNameSQL = `ALTER TABLE host_xtcp ADD COLUMN IF NOT EXISTS route_name text NOT NULL DEFAULT ''`
+
 func ensureXTCPTable(ctx context.Context, tx pgx.Tx) error {
-	for _, statement := range append([]string{xtcpTableSQL, xtcpDeliverySQL, xtcpMappingSecretSQL}, xtcpSyncSQL...) {
+	for _, statement := range append([]string{xtcpTableSQL, xtcpDeliverySQL, xtcpMappingSecretSQL, xtcpRouteNameSQL}, xtcpSyncSQL...) {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			return err
 		}
@@ -443,6 +446,7 @@ func (a *api) xtcpRoutes() {
 	a.bind("GET /admin/hosts/{name}/xtcp", "admin", "", a.xtcpGet)
 	a.bind("PUT /admin/hosts/{name}/xtcp", "admin", "xtcp_update", a.xtcpPut)
 	a.bind("DELETE /admin/hosts/{name}/xtcp", "admin", "xtcp_disable", a.xtcpDelete)
+	a.bind("PUT /admin/hosts/{name}/xtcp/name", "admin", "xtcp_rename", a.xtcpRename)
 	a.bind("GET /install/xtcp/frpc.toml", "agent", "", a.xtcpFrpcConfig)
 	a.bind("GET /install/xtcp/ca.pem", "agent", "", a.xtcpCA)
 	a.bind("GET /agent/xtcp", "agent", "", a.agentXTCP)
