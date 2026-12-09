@@ -656,7 +656,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             desktop_info, open_account_center, system_languages, set_tray_language, set_exit_dns, set_rule_protection, get_state, login, logout, connect, disconnect, set_route_preference,
             dashboard::test_all_routes,
-            latency::test_route_latency, netcheck::run_environment_check, updates::check_for_update, updates::install_update,
+            latency::test_route_latency, netcheck::run_environment_check, updates::check_for_update, updates::download_update, updates::install_update,
             updates::defer_update, updates::update_state,
         ])
         .build(context)

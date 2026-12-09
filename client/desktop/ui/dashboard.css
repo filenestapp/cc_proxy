@@ -27,6 +27,11 @@
 .brand-word { width: 54px; height: 20px; color: var(--ink); }
 .icon-button { position: relative; display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; color: var(--muted); }
 .icon-button:not(:disabled):hover { background: var(--surface-2); color: var(--ink); }
+.home-update {
+  flex: none; border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px;
+  color: var(--accent-text); font-size: 12px; white-space: nowrap;
+}
+.home-update:hover { background: var(--surface-2); }
 #settings-open[data-update="true"]::after { content: ""; position: absolute; inset: 6px 6px auto auto; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .settings-heading { font-size: 16px; font-weight: 700; }
 #environment-run { margin-inline-start: auto; }
@@ -171,6 +176,7 @@
 .update-card { display: grid; gap: 8px; padding: 12px 14px; }
 .update-card h3 { font-size: 13px; }
 .update-card p { color: var(--muted); font-size: 12px; }
+.update-card progress { width: 100%; height: 6px; accent-color: var(--accent); }
 .update-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 @media (max-height: 600px) {
