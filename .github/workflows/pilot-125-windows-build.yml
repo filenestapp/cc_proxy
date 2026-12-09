@@ -22,7 +22,7 @@ jobs:
           fetch-depth: 0
       - name: Verify source provenance and install Rust
         run: |
-          candidate=66581a3718d50159494a1a599ead27241053c8d3
+          candidate=7db88d1ab63249a15147e2304d3b605c5396519d
           test "$(git diff --name-only "$candidate" HEAD)" = .github/workflows/pilot-125-windows-build.yml
           rustup toolchain install stable --profile minimal
           rustup target add aarch64-pc-windows-msvc
@@ -36,7 +36,7 @@ jobs:
         run: npx --yes @tauri-apps/cli@2.12.6 build --target aarch64-pc-windows-msvc --bundles nsis -- --locked
       - uses: actions/upload-artifact@v4
         with:
-          name: issue-125-windows-arm64-pr156
+          name: issue-125-windows-arm64-pr156-merged
           path: client/target/aarch64-pc-windows-msvc/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 7

@@ -9,16 +9,20 @@ pub struct Guard {
     pub interface: String,
 }
 
+pub(crate) fn available_tunnel_name() -> Result<String> {
+    for index in 8..256 {
+        let name = format!("utun{index}");
+        let c_name = CString::new(name.as_str())?;
+        if unsafe { libc::if_nametoindex(c_name.as_ptr()) } == 0 {
+            return Ok(name);
+        }
+    }
+    bail!("no available utun interface for exit DNS")
+}
+
 impl Guard {
     pub fn for_tunnel() -> Result<Self> {
-        for index in 8..256 {
-            let name = format!("utun{index}");
-            let c_name = CString::new(name.as_str())?;
-            if unsafe { libc::if_nametoindex(c_name.as_ptr()) } == 0 {
-                return Self::install(&name);
-            }
-        }
-        bail!("no available utun interface for exit DNS")
+        Self::install(&available_tunnel_name()?)
     }
 
     pub fn install(interface: &str) -> Result<Self> {

@@ -158,6 +158,9 @@ struct RouteView {
 #[derive(Serialize)]
 struct View {
     exit_dns: bool,
+    rule_protection_supported: bool,
+    rule_protection_enabled: bool,
+    protected_traffic_blocked: bool,
     signed_in: bool,
     login_username: Option<String>,
     subscription: Option<SubscriptionAccess>,
@@ -240,12 +243,16 @@ impl App {
 
     fn view(&self, online: bool) -> View {
         let session = Session::load(&self.paths);
+        let guard = Status::guarded(&self.paths);
         let subscription = self.subscription.lock().unwrap().as_ref()
             .filter(|cache| session.as_ref().is_some_and(|session| session.id == cache.session))
             .cloned()
             .unwrap_or_default();
         let mut v = View {
             exit_dns: self.paths.exit_dns().unwrap_or(true),
+            rule_protection_supported: ccproxy_core::rule_protection::supported(),
+            rule_protection_enabled: self.paths.rule_protection().unwrap_or(false),
+            protected_traffic_blocked: guard.is_some_and(|status| status.protected_traffic_blocked()),
             signed_in: session.is_some(),
             login_username: session.as_ref().map(|s| s.login_username.as_ref().unwrap_or(&s.user).clone()),
             subscription: subscription.access,
@@ -340,6 +347,9 @@ impl App {
                     v.tunnel = state;
                     v.tunnel_message = message;
                 }
+            }
+            if status.protected_traffic_blocked() && v.tunnel == "running" {
+                v.tunnel = "connecting".into();
             }
             if v.want_connected && v.tunnel == "running" {
                 (v.public_exit, v.exit_probe_failure) = exit_probe::display(self, &session, &status);
@@ -482,6 +492,12 @@ async fn connect(app: tauri::State<'_, Arc<App>>) -> Result<View, AppMessage> {
 #[tauri::command]
 fn set_exit_dns(app: tauri::State<Arc<App>>, enabled: bool) -> Result<View, AppMessage> {
     app.paths.set_exit_dns(enabled).map_err(|error| AppMessage::OperationFailed(error.to_string()))?;
+    Ok(app.view(false))
+}
+
+#[tauri::command]
+fn set_rule_protection(app: tauri::State<Arc<App>>, enabled: bool) -> Result<View, AppMessage> {
+    app.paths.set_rule_protection(enabled).map_err(|error| AppMessage::OperationFailed(error.to_string()))?;
     Ok(app.view(false))
 }
 
@@ -638,7 +654,7 @@ fn main() {
         })
         .on_window_event(tray::window_event)
         .invoke_handler(tauri::generate_handler![
-            desktop_info, open_account_center, system_languages, set_tray_language, set_exit_dns, get_state, login, logout, connect, disconnect, set_route_preference,
+            desktop_info, open_account_center, system_languages, set_tray_language, set_exit_dns, set_rule_protection, get_state, login, logout, connect, disconnect, set_route_preference,
             dashboard::test_all_routes,
             latency::test_route_latency, netcheck::run_environment_check, updates::check_for_update, updates::install_update,
             updates::defer_update, updates::update_state,

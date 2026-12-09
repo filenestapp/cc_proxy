@@ -35,14 +35,36 @@
 .pin-shared { fill: var(--on); }
 .area-label { fill: var(--ink); font-size: 11.5px; font-weight: 650; paint-order: stroke; stroke: var(--map-sea); stroke-width: 3px; stroke-linejoin: round; }
 .area-roles { fill: var(--muted); font-size: 10.5px; font-weight: 550; }
+.map-time { fill: var(--ink); font: 650 10.5px var(--mono); }
+.map-time-bg { fill: var(--panel); stroke: var(--line); }
+.map-time-leader { stroke: var(--on); stroke-width: 1; }
+
+.map-route-summary {
+  position: absolute; inset: auto 10px 10px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(44px, .75fr) minmax(0, 1fr);
+  align-items: center; gap: 9px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px;
+  background: var(--panel); color: var(--ink); font-size: 12px;
+}
+.route-map-frame[hidden] + .map-route-summary { inset-block-end: 50%; transform: translateY(50%); }
+.map-route-endpoint { display: grid; min-width: 0; }
+.map-route-endpoint:last-child { text-align: end; }
+.map-route-endpoint b, .map-route-endpoint span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-route-endpoint span { color: var(--muted); font-size: 11px; }
+.map-route-link { position: relative; display: grid; justify-items: center; min-height: 20px; padding-bottom: 7px; color: var(--on); }
+.map-route-link::before { content: ""; position: absolute; inset: auto 2px 3px 0; border-bottom: 1px solid currentColor; }
+.map-route-link::after {
+  content: ""; position: absolute; inset: auto 1px 1px auto; width: 5px; height: 5px;
+  border: solid currentColor; border-width: 1px 1px 0 0; transform: rotate(45deg);
+}
+.map-route-link output { color: var(--ink); font-size: 11px; white-space: nowrap; }
 
 .stats { flex: none; display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 8px; margin: 0; padding: 10px 14px 12px; }
 .stats dt { color: var(--faint); font-size: 11px; }
 .stats dd { margin: 0; min-width: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
 #v-public-exit:not([data-verified="true"]) { color: var(--faint); font-weight: 500; font-size: 13px; }
 #route-total[data-state]:not([data-state="ok"]) { color: var(--faint); font-weight: 500; font-family: inherit; font-size: 13px; }
-.route-segments { flex: none; display: grid; gap: 4px; border-top: 1px solid var(--line); margin: 0; padding: 6px 14px 10px; font-size: 12px; }
-.route-segments[hidden] { display: none; }
+.route-hop-details { flex: none; border-top: 1px solid var(--line); font-size: 12px; }
+.route-hop-details summary { padding: 6px 14px; color: var(--muted); cursor: pointer; }
+.route-segments { display: grid; gap: 4px; margin: 0; padding: 4px 14px 10px; }
 .route-segments div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .route-segments dt { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
 .route-segments dd { margin: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
