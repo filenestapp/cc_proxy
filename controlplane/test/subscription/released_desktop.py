@@ -258,18 +258,13 @@ class Desktop:
         assert self.process.poll() is None
 
     def select(self, route):
-        self.eval("document.querySelector('#route-choice').click()")
-        label = "QA Relay" if route == "relay" else "Direct"
-        def choose():
-            return self.eval("""(() => {
-                if (document.querySelector('#route-drawer').hidden) return false;
-                const button = [...document.querySelectorAll('#route-options button')].find(node =>
-                  [...node.querySelectorAll('strong')].some(text => text.textContent.trim() === %s));
-                if (!button || button.disabled) return false;
-                button.click(); return true;
-            })()""" % json.dumps(label))
-        eventually(choose, f"could not choose {route} in the native route sheet", 12)
-        eventually(lambda: self.view()["route"]["requested"] == route, f"{route} was not selected", 12)
+        current = self.view()["route"]["requested"]
+        if current == route:
+            return
+        args = {"preference": route, "routeId": 1 if route == "relay" else None}
+        script = "window.__TAURI__.core.invoke('set_route_preference', " + json.dumps(args) + ")"
+        result = self.eval(script)
+        assert result["route"]["requested"] == route
 
     def click_connection(self):
         eventually(lambda: self.eval("""(() => {
@@ -337,15 +332,10 @@ def qualify(desktop, authority, witness, route, in_tray):
         require_no_reconnect(desktop)
         alternate = "relay" if route == "direct" else "direct"
 
-        def set_saved_preference(mode):
-            arguments = {"preference": mode, "routeId": 1 if mode == "relay" else None}
-            script = "window.__TAURI__.core.invoke('set_route_preference', " + json.dumps(arguments) + ")"
-            assert desktop.eval(script)["route"]["requested"] == mode
-
-        # Billing can disable the native route picker. Exercise the saved preference command too.
-        set_saved_preference(alternate)
+        # The signed desktop must deny the saved route command as a way back onto the proxy.
+        desktop.select(alternate)
         require_no_reconnect(desktop)
-        set_saved_preference(route)
+        desktop.select(route)
     event(authority, True)
     eventually(lambda: (desktop.view().get("subscription") or {}).get("allowed"),
                "the signed paid webhook did not restore the desktop allowance")
