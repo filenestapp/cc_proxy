@@ -21,6 +21,7 @@ from contextlib import ExitStack
 
 if os.name == "nt":
     import websocket
+    from windows_desktop_process import start_desktop
 
 RETRY_ERRORS = (OSError, ValueError) + ((websocket.WebSocketException,) if os.name == "nt" else ())
 
@@ -247,7 +248,7 @@ class Desktop:
 
     def reopen(self):
         # Opening the app again invokes the installed single-instance handler, which shows the existing tray window.
-        opener = subprocess.Popen([str(self.executable)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        opener = start_desktop(self.executable, os.environ.copy())
         try:
             self.handle = eventually(self.window, "existing tray window did not reappear", 10)
         finally:
@@ -410,8 +411,8 @@ def main(args):
         env = os.environ.copy()
         env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
             f"--remote-debugging-port={cdp_port} --remote-debugging-address=127.0.0.1")
-        log = lab.enter_context((out / "desktop.log").open("wb"))
-        process = subprocess.Popen([str(desktop_exe)], env=env, stdout=log, stderr=subprocess.STDOUT)
+        process = start_desktop(desktop_exe, env)
+        print(f"Started the official desktop in its normal Windows user context, PID {process.pid}.", flush=True)
         lab.callback(lambda: process.terminate() if process.poll() is None else None)
         desktop = Desktop(desktop_exe, process, cdp_port)
         lab.callback(desktop.browser.close)
