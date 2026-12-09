@@ -1,102 +1,114 @@
-name: Desktop subscription acceptance
+name: Released desktop rule protection acceptance
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/subscription-acceptance.yml'
-      - 'client/**'
-      - 'controlplane/**'
-      - 'egress/agent/**'
   workflow_dispatch:
+    inputs:
+      version:
+        description: Published desktop version
+        required: true
+        type: string
+      mac_sha256:
+        description: SHA-256 of the official macOS updater archive
+        required: true
+        type: string
+      win_sha256:
+        description: SHA-256 of the official Windows x64 installer
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  native:
+  release-rule-protection:
+    name: Released desktop ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-15
-            target: aarch64-apple-darwin
-            exe: ''
-          - os: windows-2022
-            target: x86_64-pc-windows-msvc
-            exe: '.exe'
+        os: [macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 18
+    env:
+      DESKTOP_VERSION: ${{ inputs.version }}
+      MAC_SHA: ${{ inputs.mac_sha256 }}
+      WIN_SHA: ${{ inputs.win_sha256 }}
+      AIFREE_ISOLATED_RELEASE_TEST: '1'
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: controlplane/go.mod
-          cache-dependency-path: controlplane/go.sum
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Build the native exit Agent
-        working-directory: egress/agent
-        run: go build -o "$RUNNER_TEMP/exit-agent${{ matrix.exe }}" .
-      - name: Start isolated PostgreSQL on macOS
+      - name: Download and verify the signed macOS archive
         if: runner.os == 'macOS'
+        shell: bash
         run: |
-          if ! command -v initdb >/dev/null; then
-            brew list --versions postgresql@16 >/dev/null || brew install postgresql@16
-            export PATH="$(brew --prefix postgresql@16)/bin:$PATH"
-          fi
-          db="$RUNNER_TEMP/subscription-postgres"
-          initdb --auth=trust --no-locale -D "$db"
-          pg_ctl -D "$db" -l "$RUNNER_TEMP/subscription-postgres.log" -o "-h 127.0.0.1 -p 55432" -w start
-          echo "TEST_DATABASE_URL=postgresql://$(id -un)@127.0.0.1:55432/postgres?sslmode=disable" >> "$GITHUB_ENV"
-      - name: Start the PostgreSQL fixture on Windows
+          [[ "$DESKTOP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$MAC_SHA" =~ ^[a-f0-9]{64}$ ]]
+          archive="$RUNNER_TEMP/aifree.app.tar.gz"
+          curl -fsSL --retry 3 "https://downloads.aifree.sg/desktop/$DESKTOP_VERSION/darwin-universal/aifree.app.tar.gz" -o "$archive"
+          printf '%s  %s\n' "$MAC_SHA" "$archive" | shasum -a 256 -c
+          stage="$RUNNER_TEMP/released-desktop"
+          mkdir "$stage"
+          tar -xzf "$archive" -C "$stage"
+          app="$stage/aifree.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$DESKTOP_VERSION"
+          codesign --verify --deep --strict "$app"
+          xcrun stapler validate "$app"
+          echo "AIFREE_HELPERS=$app/Contents/MacOS" >> "$GITHUB_ENV"
+      - name: Verify and install the signed Windows release
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $service = Get-Service -Name postgresql-x64-14
-          Set-Service -Name $service.Name -StartupType Manual
-          Start-Service -Name $service.Name
-          $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
-          Add-Content $env:GITHUB_ENV "TEST_DATABASE_URL=postgresql://postgres:root@127.0.0.1:5432/postgres?sslmode=disable"
-      - name: Verify signed billing events over direct and relay transport
-        working-directory: controlplane
+          if ($env:DESKTOP_VERSION -notmatch '^\d+\.\d+\.\d+$' -or $env:WIN_SHA -notmatch '^[a-f0-9]{64}$') { throw 'Invalid release inputs' }
+          $name = "aifree_${env:DESKTOP_VERSION}_x64-setup.exe"
+          $installer = Join-Path $env:RUNNER_TEMP $name
+          $url = "https://downloads.aifree.sg/desktop/$env:DESKTOP_VERSION/windows-x86_64/$name"
+          curl.exe -fsSL --retry 3 $url -o $installer
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:WIN_SHA) { throw 'Installer SHA-256 mismatch' }
+          if ((Get-AuthenticodeSignature $installer).Status -ne 'Valid') { throw 'Invalid installer signature' }
+          $stage = Join-Path $env:RUNNER_TEMP 'released-desktop'
+          $installed = Start-Process $installer -ArgumentList "/S /D=$stage" -PassThru -Wait
+          if ($installed.ExitCode -ne 0) { throw "Installation exited $($installed.ExitCode)" }
+          $helpers = @(Get-ChildItem -Path $stage -Filter aifree.exe -File -Recurse)
+          if ($helpers.Count -ne 1) { throw 'Could not locate the installed CLI' }
+          $folder = $helpers[0].Directory.FullName
+          foreach ($file in @('aifree.exe','sing-box.exe','frpc.exe')) {
+            if ((Get-AuthenticodeSignature (Join-Path $folder $file)).Status -ne 'Valid') { throw "Invalid helper signature: $file" }
+          }
+          Add-Content $env:GITHUB_ENV "AIFREE_HELPERS=$folder"
+      - name: Verify Fake-IP, HTTPS and recovery over Direct and Relay
+        shell: bash
         run: |
-          export AIFREE_NATIVE_AGENT="$RUNNER_TEMP/exit-agent${{ matrix.exe }}"
-          export AIFREE_NATIVE_OUTPUT="$RUNNER_TEMP/subscription-acceptance"
-          go test -count=1 -timeout=8m -v -run '^TestNativeSubscriptionTransport$' .
-      - name: Verify native desktop and CLI tests
-        working-directory: client
-        run: |
-          exe='${{ matrix.exe }}'
-          bin="$RUNNER_TEMP/subscription-acceptance/bin"
-          mkdir -p desktop/src-tauri/binaries
-          cargo build --locked -p aifree-cli
-          cp "target/debug/aifree$exe" "desktop/src-tauri/binaries/aifree-${{ matrix.target }}$exe"
-          cp "$bin/sing-box$exe" "desktop/src-tauri/binaries/sing-box-${{ matrix.target }}$exe"
-          cp "$bin/frpc$exe" "desktop/src-tauri/binaries/frpc-${{ matrix.target }}$exe"
-          export AIFREE_TEST_SING_BOX="$bin/sing-box$exe"
-          cargo test --locked --workspace
-      - name: Verify Fake-IP protection through a native TUN
-        working-directory: client
-        run: |
-          exe='${{ matrix.exe }}'
-          bin="$RUNNER_TEMP/subscription-acceptance/bin/sing-box$exe"
-          test_bin=$(cargo test --locked -p ccproxy-core --lib --no-run --message-format=json |
-            jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.kind == ["lib"]) | .executable')
-          prefix=()
+          args=("$PWD/controlplane/test/rule-protection/released_client.py" --version "$DESKTOP_VERSION"
+                --helpers "$AIFREE_HELPERS" --output "$RUNNER_TEMP/rule-157")
           if [[ "$RUNNER_OS" == "macOS" ]]; then
-            prefix+=(sudo -n)
+            sudo -n env AIFREE_ISOLATED_RELEASE_TEST=1 "$(command -v python3)" "${args[@]}"
+          else
+            python "${args[@]}"
           fi
-          "${prefix[@]}" env AIFREE_TEST_REAL_TUN=1 AIFREE_TEST_SING_BOX="$bin" \
-            "$test_bin" --ignored --exact rule_protection::tests::native_tun_retains_fake_ip_when_the_transport_crashes --nocapture
+      - name: Collect native supervisor logs
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/rule-157"
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            runtime="/Library/Application Support/CCProxy"
+          else
+            runtime="$ProgramData/CCProxy"
+          fi
+          for file in tunnel.log rule-protection/policy.log; do
+            if [[ -r "$runtime/$file" ]]; then
+              cp "$runtime/$file" "$RUNNER_TEMP/rule-157/$(basename "$file")"
+            elif [[ "$RUNNER_OS" == "macOS" ]] && sudo -n test -f "$runtime/$file"; then
+              sudo -n cat "$runtime/$file" > "$RUNNER_TEMP/rule-157/$(basename "$file")"
+            fi
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: subscription-${{ matrix.os }}
+          name: released-rule-protection-${{ runner.os }}
           path: |
-            ${{ runner.temp }}/subscription-acceptance/result.json
-            ${{ runner.temp }}/subscription-acceptance/*.log
-          retention-days: 7
+            ${{ runner.temp }}/rule-157/result.json
+            ${{ runner.temp }}/rule-157/**/*.log
+          retention-days: 10
