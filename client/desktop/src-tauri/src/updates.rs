@@ -1,7 +1,8 @@
 //! Signed desktop update checks and safe background activation.
 
 use serde::Serialize;
-use std::sync::Mutex;
+use std::fs::File;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_updater::{Update, UpdaterExt};
@@ -12,6 +13,7 @@ use crate::App;
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const PRESENTATION_RETRY: Duration = Duration::from_secs(5);
 const CONNECTION_RETRY: Duration = Duration::from_secs(30);
+const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 const INSTALL_GRACE: Duration = Duration::from_secs(30);
 const RETRY_MIN: Duration = Duration::from_secs(60);
 const RETRY_MAX: Duration = Duration::from_secs(60 * 60);
@@ -20,18 +22,35 @@ pub(crate) fn configured(config: &tauri::Config) -> bool {
     config.plugins.0.contains_key("updater")
 }
 
+#[derive(Clone, Copy, Default, Serialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+enum Transfer {
+    #[default]
+    Idle,
+    Downloading {
+        received: u64,
+        total: Option<u64>,
+    },
+    Installing,
+}
+
 #[derive(Default)]
 struct Gate {
     checking: bool,
-    installing: bool,
+    transfer: Transfer,
+    manual: bool,
     deferred: bool,
     presented_at: Option<Instant>,
     activation_claimed: bool,
 }
 
 impl Gate {
+    fn idle(&self) -> bool {
+        !self.checking && matches!(self.transfer, Transfer::Idle) && !self.activation_claimed
+    }
+
     fn can_check(&self) -> bool {
-        !self.checking && !self.installing && !self.deferred && !self.activation_claimed
+        self.idle() && !self.deferred
     }
 
     fn mark_presented(&mut self, now: Instant) {
@@ -39,7 +58,7 @@ impl Gate {
     }
 
     fn activation_delay(&self, now: Instant) -> Option<Duration> {
-        if self.deferred || self.activation_claimed {
+        if self.deferred || self.manual || self.activation_claimed {
             return None;
         }
         self.presented_at
@@ -47,24 +66,19 @@ impl Gate {
     }
 }
 
-/// A pending update belongs only to this process. The frontend marks a queued offer as presented
-/// before the scheduler may activate it, giving the user a chance to select Later.
-pub(crate) struct PendingUpdate {
-    update: Mutex<Option<Update>>,
-    failed: Mutex<bool>,
-    gate: Mutex<Gate>,
-    check_requested: Notify,
+#[derive(Default)]
+struct Offer {
+    gate: Gate,
+    release: Option<Update>,
+    package: Option<Arc<Vec<u8>>>,
+    failed: bool,
 }
 
-impl Default for PendingUpdate {
-    fn default() -> Self {
-        Self {
-            update: Mutex::new(None),
-            failed: Mutex::new(false),
-            gate: Mutex::new(Gate::default()),
-            check_requested: Notify::new(),
-        }
-    }
+/// Offers and verified packages are scoped to this desktop process.
+#[derive(Default)]
+pub(crate) struct PendingUpdate {
+    offer: Mutex<Offer>,
+    check_requested: Notify,
 }
 
 #[derive(Clone, Serialize)]
@@ -77,12 +91,16 @@ pub(crate) struct UpdateInfo {
 pub(crate) struct UpdateState {
     update: Option<UpdateInfo>,
     failed: bool,
+    deferred: bool,
+    downloaded: bool,
+    transfer: Transfer,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum InstallResult {
     WaitingForPresentation,
     Connected,
+    ProtectionActive,
     Deferred,
     Failed,
 }
@@ -100,26 +118,26 @@ fn info(update: &Update) -> UpdateInfo {
 }
 
 impl PendingUpdate {
+    fn offer(&self) -> MutexGuard<'_, Offer> {
+        self.offer.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
     fn cached(&self) -> Option<UpdateInfo> {
-        self.update
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_ref()
-            .map(info)
+        self.offer().release.as_ref().map(info)
     }
 
     fn begin_check(&self) -> bool {
-        let mut gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
-        if !gate.can_check() {
+        let mut offer = self.offer();
+        if !offer.gate.can_check() {
             return false;
         }
-        gate.checking = true;
+        offer.gate.checking = true;
         true
     }
 
     pub(crate) fn request_check(&self) {
-        let gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
-        if gate.can_check() && self.cached().is_none() {
+        let offer = self.offer();
+        if offer.gate.can_check() && offer.release.is_none() {
             self.check_requested.notify_one();
         }
     }
@@ -128,135 +146,148 @@ impl PendingUpdate {
         let _ = tokio::time::timeout(delay, self.check_requested.notified()).await;
     }
 
-    fn finish_check(&self, update: Option<Update>) {
-        let mut gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
-        gate.checking = false;
-        if !gate.deferred {
-            gate.presented_at = None;
-            *self
-                .update
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = update;
-            *self
-                .failed
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = false;
+    fn finish_check(&self, release: Option<Update>) {
+        let mut offer = self.offer();
+        offer.gate.checking = false;
+        if !offer.gate.deferred {
+            offer.gate.presented_at = None;
+            offer.release = release;
+            offer.package = None;
+            offer.failed = false;
         }
     }
 
     fn finish_failed_check(&self) {
-        let mut gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
-        gate.checking = false;
-        if !gate.deferred {
-            *self
-                .failed
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = true;
+        let mut offer = self.offer();
+        offer.gate.checking = false;
+        if !offer.gate.deferred {
+            offer.failed = true;
         }
     }
 
-    fn begin_install(&self, require_presentation: bool) -> Result<Update, InstallResult> {
-        let mut gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
-        if gate.deferred {
+    fn begin_download(&self) -> Result<Option<Update>, InstallResult> {
+        let mut offer = self.offer();
+        if offer.gate.deferred {
             return Err(InstallResult::Deferred);
         }
-        if require_presentation && gate.presented_at.is_none() {
+        if !offer.gate.idle() {
             return Err(InstallResult::WaitingForPresentation);
         }
-        if gate.checking || gate.installing || gate.activation_claimed {
-            return Err(InstallResult::WaitingForPresentation);
+        let release = offer.release.clone().ok_or(InstallResult::Failed)?;
+        offer.gate.manual = true;
+        if offer.package.is_some() {
+            return Ok(None);
         }
-        let Some(update) = self
-            .update
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
-        else {
-            return Err(InstallResult::Failed);
+        offer.failed = false;
+        offer.gate.transfer = Transfer::Downloading {
+            received: 0,
+            total: None,
         };
-        gate.installing = true;
-        Ok(update)
+        Ok(Some(release))
+    }
+
+    fn receive_chunk(&self, bytes: usize, length: Option<u64>) {
+        if let Transfer::Downloading { received, total } = &mut self.offer().gate.transfer {
+            *received = received.saturating_add(bytes as u64);
+            *total = length.filter(|length| *length > 0).or(*total);
+        }
+    }
+
+    fn finish_download(&self, package: Option<Vec<u8>>) {
+        let mut offer = self.offer();
+        offer.package = package.map(Arc::new);
+        offer.gate.transfer = Transfer::Idle;
+    }
+
+    fn begin_install(
+        &self,
+        automatic: bool,
+    ) -> Result<(Update, Option<Arc<Vec<u8>>>), InstallResult> {
+        let mut offer = self.offer();
+        if offer.gate.deferred {
+            return Err(InstallResult::Deferred);
+        }
+        if !offer.gate.idle()
+            || (automatic && offer.gate.activation_delay(Instant::now()) != Some(Duration::ZERO))
+        {
+            return Err(InstallResult::WaitingForPresentation);
+        }
+        let release = offer.release.clone().ok_or(InstallResult::Failed)?;
+        offer.gate.manual |= !automatic;
+        offer.gate.transfer = Transfer::Installing;
+        Ok((release, offer.package.clone()))
     }
 
     fn finish_install(&self) {
-        let mut gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
-        gate.installing = false;
-        gate.activation_claimed = false;
+        let mut offer = self.offer();
+        offer.gate.transfer = Transfer::Idle;
+        offer.gate.activation_claimed = false;
     }
 
     fn fail_offer(&self) {
-        let mut gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
-        gate.installing = false;
-        gate.activation_claimed = false;
-        gate.presented_at = None;
-        if !gate.deferred {
-            *self
-                .update
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = None;
-            *self
-                .failed
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = true;
+        let mut offer = self.offer();
+        offer.gate.transfer = Transfer::Idle;
+        offer.gate.activation_claimed = false;
+        offer.gate.presented_at = None;
+        if !offer.gate.deferred {
+            offer.release = None;
+            offer.package = None;
+            offer.failed = true;
         }
     }
 
     fn defer(&self) -> bool {
-        let mut gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
-        if gate.activation_claimed {
+        let mut offer = self.offer();
+        if offer.gate.activation_claimed
+            || (offer.gate.manual && matches!(offer.gate.transfer, Transfer::Installing))
+        {
             return false;
         }
-        gate.deferred = true;
+        offer.gate.deferred = true;
         true
+    }
+
+    fn resume_manual_check(&self) {
+        let mut offer = self.offer();
+        if offer.gate.deferred {
+            offer.gate.deferred = false;
+            offer.gate.manual = true;
+        }
     }
 
     fn deferred(&self) -> bool {
-        self.gate
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .deferred
+        self.offer().gate.deferred
     }
 
     fn checking(&self) -> bool {
-        self.gate
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .checking
+        self.offer().gate.checking
     }
 
     fn activation_delay(&self) -> Option<Duration> {
-        self.gate
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .activation_delay(Instant::now())
+        self.offer().gate.activation_delay(Instant::now())
     }
 
     fn claim_activation(&self) -> bool {
-        let mut gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
-        if gate.deferred || gate.activation_claimed {
+        let mut offer = self.offer();
+        if offer.gate.deferred || offer.gate.activation_claimed {
             return false;
         }
-        gate.activation_claimed = true;
+        offer.gate.activation_claimed = true;
         true
     }
 
-    fn state_for_frontend(&self) -> UpdateState {
-        let mut gate = self.gate.lock().unwrap_or_else(|error| error.into_inner());
-        let update = self
-            .update
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .as_ref()
-            .map(info);
-        if update.is_some() {
-            gate.mark_presented(Instant::now());
+    fn state_for_frontend(&self, presented: bool) -> UpdateState {
+        let mut offer = self.offer();
+        let update = offer.release.as_ref().map(info);
+        if presented && update.is_some() && !offer.gate.deferred {
+            offer.gate.mark_presented(Instant::now());
         }
         UpdateState {
             update,
-            failed: *self
-                .failed
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()),
+            failed: offer.failed,
+            deferred: offer.gate.deferred,
+            downloaded: offer.package.is_some(),
+            transfer: offer.gate.transfer,
         }
     }
 }
@@ -292,46 +323,97 @@ async fn check(app: &AppHandle, pending: &PendingUpdate) -> Result<CheckResult, 
     }
 }
 
+fn connected(app: &App) -> bool {
+    app.tunnel.owns_connection()
+        || app
+            .current_status()
+            .is_some_and(|status| status.is_active())
+}
+
+fn protecting(app: &App) -> bool {
+    ccproxy_core::supervisor::Status::guarded(&app.paths).is_some()
+}
+
+async fn lock_disconnected(app: &App, disconnect: bool) -> Result<File, InstallResult> {
+    if protecting(app) {
+        return Err(InstallResult::ProtectionActive);
+    }
+    if disconnect && connected(app) {
+        app.request_stop().map_err(|_| InstallResult::Failed)?;
+    }
+    let deadline = Instant::now() + STOP_TIMEOUT;
+    loop {
+        if let Some(connection) = ccproxy_core::commands::try_connection_lock(&app.paths)
+            .map_err(|_| InstallResult::Failed)?
+        {
+            if protecting(app) {
+                return Err(InstallResult::ProtectionActive);
+            }
+            if !connected(app) {
+                return Ok(connection);
+            }
+        }
+        if !disconnect || Instant::now() >= deadline {
+            return Err(InstallResult::Connected);
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
 async fn install(
     app_handle: &AppHandle,
     app: &App,
     pending: &PendingUpdate,
-    require_presentation: bool,
+    automatic: bool,
+    disconnect: bool,
 ) -> Result<(), InstallResult> {
     if !configured(app_handle.config()) {
         return Err(InstallResult::Failed);
     }
-    if app.tunnel.owns_connection() || app.current_status().is_some_and(|status| status.is_active()) {
+    if protecting(app) {
+        return Err(InstallResult::ProtectionActive);
+    }
+    if !disconnect && connected(app) {
         return Err(InstallResult::Connected);
     }
-    let update = pending.begin_install(require_presentation)?;
-    let package = match update.download(|_, _| {}, || {}).await {
-        Ok(package) => package,
-        Err(_) => {
-            pending.fail_offer();
-            return Err(InstallResult::Failed);
+    let (release, prepared) = pending.begin_install(automatic)?;
+    let result = activate(app_handle, app, pending, release, prepared, disconnect).await;
+    if matches!(&result, Err(InstallResult::Failed)) && automatic {
+        pending.fail_offer();
+    } else {
+        pending.finish_install();
+    }
+    result
+}
+
+async fn activate(
+    app_handle: &AppHandle,
+    app: &App,
+    pending: &PendingUpdate,
+    release: Update,
+    prepared: Option<Arc<Vec<u8>>>,
+    disconnect: bool,
+) -> Result<(), InstallResult> {
+    let package = match prepared {
+        Some(package) => package,
+        None => {
+            let package = Arc::new(release.download(|_, _| {}, || {}).await.map_err(|error| {
+                eprintln!("Update download failed: {error}");
+                InstallResult::Failed
+            })?);
+            pending.offer().package = Some(package.clone());
+            package
         }
     };
-    let Ok(Some(_connection)) = ccproxy_core::commands::try_connection_lock(&app.paths) else {
-        pending.finish_install();
-        return Err(InstallResult::Connected);
-    };
-    let Ok(_session) = ccproxy_core::session::lock(&app.paths) else {
-        pending.finish_install();
-        return Err(InstallResult::Failed);
-    };
-    if app.current_status().is_some_and(|status| status.is_active()) {
-        pending.finish_install();
-        return Err(InstallResult::Connected);
-    }
+    let _connection = lock_disconnected(app, disconnect).await?;
+    let _session = ccproxy_core::session::lock(&app.paths).map_err(|_| InstallResult::Failed)?;
     if !pending.claim_activation() {
-        pending.finish_install();
         return Err(InstallResult::Deferred);
     }
-    if update.install(&package).is_err() {
-        pending.fail_offer();
-        return Err(InstallResult::Failed);
-    }
+    release.install(package.as_slice()).map_err(|error| {
+        eprintln!("Update installation failed: {error}");
+        InstallResult::Failed
+    })?;
     app_handle.restart();
 }
 
@@ -358,12 +440,14 @@ pub(crate) fn start_automatic_updates(app_handle: AppHandle) {
                         continue;
                     };
                     tokio::time::sleep(delay).await;
-                    match install(&app_handle, &app, &pending, true).await {
+                    match install(&app_handle, &app, &pending, true, false).await {
                         Ok(()) => unreachable!("restart exits the process"),
                         Err(InstallResult::WaitingForPresentation) => {
                             tokio::time::sleep(PRESENTATION_RETRY).await
                         }
-                        Err(InstallResult::Connected) => tokio::time::sleep(CONNECTION_RETRY).await,
+                        Err(InstallResult::Connected | InstallResult::ProtectionActive) => {
+                            tokio::time::sleep(CONNECTION_RETRY).await
+                        }
                         Err(InstallResult::Deferred) => tokio::time::sleep(CHECK_EVERY).await,
                         Err(InstallResult::Failed) => {
                             pending.wait_for_check(backoff).await;
@@ -387,7 +471,11 @@ pub(crate) fn start_automatic_updates(app_handle: AppHandle) {
 pub(crate) async fn check_for_update(
     app: AppHandle,
     pending: State<'_, PendingUpdate>,
+    manual: Option<bool>,
 ) -> Result<Option<UpdateInfo>, String> {
+    if manual.unwrap_or(false) {
+        pending.resume_manual_check();
+    }
     match check(&app, &pending).await? {
         CheckResult::Offer(update) => Ok(update),
         CheckResult::Busy => Ok(None),
@@ -395,19 +483,63 @@ pub(crate) async fn check_for_update(
 }
 
 #[tauri::command]
-pub(crate) fn update_state(pending: State<'_, PendingUpdate>) -> UpdateState {
-    pending.state_for_frontend()
+pub(crate) fn update_state(
+    window: tauri::WebviewWindow,
+    pending: State<'_, PendingUpdate>,
+    presented: Option<bool>,
+) -> UpdateState {
+    let visible = presented.unwrap_or(false)
+        && window.is_visible().unwrap_or(false)
+        && !window.is_minimized().unwrap_or(true);
+    pending.state_for_frontend(visible)
+}
+
+#[tauri::command]
+pub(crate) async fn download_update(
+    app: AppHandle,
+    pending: State<'_, PendingUpdate>,
+) -> Result<(), String> {
+    if !configured(app.config()) {
+        return Err("Updates are unavailable in this build.".into());
+    }
+    let Some(release) = pending
+        .begin_download()
+        .map_err(|error| format!("{error:?}"))?
+    else {
+        return Ok(());
+    };
+    match release
+        .download(|bytes, length| pending.receive_chunk(bytes, length), || {})
+        .await
+    {
+        Ok(package) => {
+            pending.finish_download(Some(package));
+            Ok(())
+        }
+        Err(error) => {
+            eprintln!("Update download failed: {error}");
+            pending.finish_download(None);
+            Err("DownloadFailed".into())
+        }
+    }
 }
 
 #[tauri::command]
 pub(crate) async fn install_update(
     app_handle: AppHandle,
-    app: State<'_, std::sync::Arc<App>>,
+    app: State<'_, Arc<App>>,
     pending: State<'_, PendingUpdate>,
+    disconnect: Option<bool>,
 ) -> Result<(), String> {
-    install(&app_handle, &app, &pending, false)
-        .await
-        .map_err(|result| format!("{result:?}"))
+    install(
+        &app_handle,
+        &app,
+        &pending,
+        false,
+        disconnect.unwrap_or(false),
+    )
+    .await
+    .map_err(|result| format!("{result:?}"))
 }
 
 #[tauri::command]
@@ -421,8 +553,8 @@ pub(crate) fn defer_update(pending: State<'_, PendingUpdate>) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::{
-        configured, next_backoff, Gate, InstallResult, PendingUpdate, CHECK_EVERY, INSTALL_GRACE,
-        PRESENTATION_RETRY, RETRY_MAX, RETRY_MIN,
+        configured, next_backoff, Gate, InstallResult, PendingUpdate, Transfer, CHECK_EVERY,
+        INSTALL_GRACE, PRESENTATION_RETRY, RETRY_MAX, RETRY_MIN,
     };
     use std::time::{Duration, Instant};
 
@@ -545,6 +677,47 @@ mod tests {
         let pending = PendingUpdate::default();
         assert!(pending.claim_activation());
         assert!(!pending.defer());
+    }
+
+    #[test]
+    fn a_manual_download_keeps_automatic_activation_paused() {
+        let started = Instant::now();
+        let mut gate = Gate::default();
+        gate.mark_presented(started);
+        let ready = started + INSTALL_GRACE;
+        assert_eq!(gate.activation_delay(ready), Some(Duration::ZERO));
+
+        gate.manual = true;
+        assert_eq!(gate.activation_delay(ready), None);
+    }
+
+    #[test]
+    fn progress_preserves_a_known_length_and_keeps_the_verified_package_after_later() {
+        let pending = PendingUpdate::default();
+        pending.offer().gate.transfer = Transfer::Downloading {
+            received: 0,
+            total: None,
+        };
+        pending.receive_chunk(14, None);
+        pending.receive_chunk(25, Some(100));
+        pending.receive_chunk(11, None);
+        assert!(matches!(
+            pending.state_for_frontend(true).transfer,
+            Transfer::Downloading {
+                received: 50,
+                total: Some(100),
+            }
+        ));
+        assert!(!pending.begin_check());
+
+        pending.finish_download(Some(vec![1, 2, 3]));
+        assert!(pending.state_for_frontend(true).downloaded);
+        assert!(pending.defer());
+        pending.resume_manual_check();
+        let resumed = pending.state_for_frontend(true);
+        assert!(resumed.downloaded);
+        assert!(!resumed.deferred);
+        assert!(pending.activation_delay().is_none());
     }
 
     #[test]

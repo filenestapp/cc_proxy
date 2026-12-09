@@ -75,15 +75,18 @@ receive an administrator-credential prompt before the package update completes.
 
 ## Client behavior
 
-The app checks for a signed update at launch and when you reopen it from the system tray. If the
-app is up to date, its background check runs again after six hours. It queues a valid update,
-waits for the window to show the offer, then automatically installs after the proxy tunnel
-disconnects. The install command checks the tunnel state and the Later choice again immediately
-before activation. Once activation is claimed, a late Later request is rejected rather than racing
-the installer. A failed download, signature verification failure, or installation error leaves the
-current app in place, clears the stale offer, reports the failure in the window, and retries the
-signed manifest with bounded backoff. The user can dismiss an update and receive it again on the
-next launch.
+The app checks for a signed update at launch and when you reopen it from the system tray. A
+home-screen notice opens the update settings. Select Download update while connected, then
+install once the signature check succeeds. The verified package stays available for this app
+session. Disconnect and install explicitly stops an active tunnel and waits for teardown before
+running the installer. If rule protection remains active, turn it off in Settings before
+installing so the updater can replace the bundled helper.
+
+The background check runs again after six hours when the app is up to date. An offer that the
+user leaves to the scheduler can install automatically after it has been shown and the tunnel
+is idle. Manually starting the download leaves installation to the user. Later defers an offer
+for the current session, and an explicit check reopens it. Background failures refresh the
+signed manifest with bounded backoff.
 
 Before replacing the stable manifest, test it through a separate update feed. Confirm that an
 updater-capable earlier build detects the new manifest, installs it after disconnecting, restarts,

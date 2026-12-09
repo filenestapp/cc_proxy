@@ -164,6 +164,7 @@
       <svg class="brand-word" aria-hidden="true"><use href="#brand-word"/></svg>
     </div>
     <span class="header-spacer" id="header-spacer"></span>
+    <button class="text-button home-update" id="home-update" type="button" aria-controls="update-card" hidden></button>
     <button class="icon-button" id="settings-open" type="button" aria-label="Settings" data-i18n-label="settings" aria-controls="settings-page">
       <svg class="ui-icon" aria-hidden="true"><use href="#dashboard-gear"/></svg>
     </button>
@@ -352,13 +353,14 @@
           <span class="setting-copy"><span><span data-i18n="settings_version">Current version</span> <code id="desktop-version" class="num">—</code></span><small id="update-check-status" class="settings-check-status" role="status"></small></span>
           <button class="text-button" id="update-check" type="button" data-i18n="settings_check_update">Check for updates</button>
         </div>
-        <section id="update-card" class="update-card" hidden aria-labelledby="update-title">
+        <section id="update-card" class="update-card" tabindex="-1" hidden aria-labelledby="update-title">
           <h3 id="update-title" data-i18n="update_available">Update available</h3>
           <p id="update-detail"></p>
+          <progress id="update-progress" max="100" data-i18n-label="update_downloading" aria-label="Downloading update" hidden></progress>
           <p id="update-error" class="notice bad" role="status"></p>
           <div class="update-actions">
             <button id="update-later" class="button" type="button" data-i18n="update_later">Later</button>
-            <button id="update-install" class="button primary-small" type="button" data-i18n="update_install">Install and restart</button>
+            <button id="update-install" class="button primary-small" type="button" data-i18n="update_download">Download update</button>
           </div>
         </section>
       </div>
@@ -408,7 +410,7 @@ import { createRouteDrawer } from "./routes.mjs";
   let systemLanguages = webviewLanguages();
   let languagePreference = "system", activeLanguage, readingSystemLanguage = false;
   let view, pending = "", operationError = null, stopping = false, revision = 0;
-  let availableUpdate = null, updateError = "", updateBusy = false, updateDismissed = false;
+  let updateState = {}, updateError = "", updateAction = "", updateRead = 0;
   let loadingFailed = false, settingsOpen = false, desktopInfo = null;
   let updateChecking = false, updateChecked = false;
 
@@ -527,32 +529,58 @@ import { createRouteDrawer } from "./routes.mjs";
     if (details.hidden) details.open = false;
   }
 
+  function updateConnected() {
+    return Boolean(view?.want_connected || ["starting", "connecting", "running"].includes(view?.tunnel));
+  }
+
   function renderUpdate() {
-    const card = $("update-card");
-    const visible = Boolean(availableUpdate || updateError) && !updateDismissed;
-    const offer = Boolean(availableUpdate) && !updateDismissed;
-    $("settings-open").dataset.update = String(offer);
-    const settingsLabel = t(offer ? "settings_update_available" : "settings");
+    const available = updateState.deferred ? null : updateState.update;
+    const downloaded = Boolean(updateState.downloaded);
+    const transfer = updateState.transfer || {};
+    const downloading = transfer.stage === "downloading" || updateAction === "download";
+    const installing = transfer.stage === "installing" || updateAction === "install";
+    const busy = downloading || installing || updateAction === "later";
+    const error = updateError || (!updateState.deferred && updateState.failed ? "update_failed" : "");
+    const connected = updateConnected();
+
+    const entry = $("home-update");
+    entry.hidden = !available || settingsOpen || environment.isOpen();
+    if (available) {
+      text("home-update", t(downloaded ? "update_home_ready" : "update_home_available")
+        .replace("{version}", available.version));
+    }
+    $("settings-open").dataset.update = String(Boolean(available));
+    const settingsLabel = t(available ? "settings_update_available" : "settings");
     $("settings-open").setAttribute("aria-label", settingsLabel);
     $("settings-open").title = settingsLabel;
     text("desktop-version", desktopInfo?.version || "—");
-    $("update-check").disabled = !desktopInfo?.updates_enabled || updateBusy || updateChecking;
+    $("update-check").disabled = !desktopInfo?.updates_enabled || busy || updateChecking;
     $("update-check").hidden = Boolean(desktopInfo && !desktopInfo.updates_enabled);
     text("update-check", t(updateChecking ? "settings_checking_update" : "settings_check_update"));
     text("update-check-status", desktopInfo && !desktopInfo.updates_enabled ? t("settings_updates_disabled")
-      : updateChecked && !availableUpdate && !updateError ? t("settings_up_to_date") : "");
+      : updateChecked && !available && !error ? t("settings_up_to_date") : "");
 
-    card.hidden = !visible;
-    if (!visible) return;
-    text("update-detail", availableUpdate
-      ? t("update_ready").replace("{version}", availableUpdate.version)
-      : t("update_failed"));
-    text("update-error", updateError ? t("update_failed") : "");
-    const connected = Boolean(view?.want_connected || view?.tunnel === "running");
-    const retry = Boolean(updateError && !availableUpdate);
-    $("update-install").disabled = updateBusy || (Boolean(availableUpdate) && connected);
-    text("update-install", updateBusy ? t("update_installing") : retry ? t("update_retry") : connected ? t("update_disconnect_first") : t("update_install"));
-    $("update-later").disabled = updateBusy;
+    $("update-card").hidden = !available && !error;
+    if ($("update-card").hidden) return;
+    text("update-title", t(downloaded ? "update_downloaded" : "update_available"));
+    text("update-detail", available
+      ? t(downloaded ? (connected ? "update_ready_connected" : "update_ready") : "update_package_available")
+        .replace("{version}", available.version)
+      : "");
+    text("update-error", error ? t(error) : "");
+    const progress = $("update-progress");
+    progress.hidden = !downloading;
+    if (downloading && transfer.total > 0) {
+      progress.value = Math.min(100, Math.floor(100 * transfer.received / transfer.total));
+    } else {
+      progress.removeAttribute("value");
+    }
+    $("update-install").disabled = busy || updateChecking;
+    text("update-install", t(installing ? "update_installing" : downloading ? "update_downloading"
+      : !available ? "update_retry" : !downloaded ? "update_download"
+      : connected ? "update_disconnect_install" : "update_install"));
+    $("update-later").hidden = !available;
+    $("update-later").disabled = busy;
   }
 
   function showSettings(open) {
@@ -698,54 +726,86 @@ import { createRouteDrawer } from "./routes.mjs";
   }
 
   async function checkForUpdate(manual = false) {
-    if (updateChecking) return;
+    if (updateChecking || updateAction) return;
     updateChecking = true;
+    updateError = "";
     renderUpdate();
     try {
-      availableUpdate = await invoke("check_for_update");
-      updateError = "";
-    } catch (error) {
-      updateError = String(error);
+      await invoke("check_for_update", { manual });
+    } catch {
+      updateError = "update_failed";
     }
     await syncUpdateState();
     updateChecked ||= manual;
     updateChecking = false;
-    render();
+    renderUpdate();
   }
 
   async function syncUpdateState() {
+    const read = ++updateRead;
+    const notice = settingsOpen ? $("update-card") : $("home-update");
+    const bounds = notice.getBoundingClientRect();
+    const presented = document.visibilityState === "visible" && bounds.height > 0 &&
+      bounds.bottom > 0 && bounds.top < innerHeight && !environment.isOpen();
     try {
-      const state = await invoke("update_state");
-      availableUpdate = state.update;
-      updateError = state.failed ? "failed" : "";
+      const next = await invoke("update_state", { presented });
+      if (next && read === updateRead) updateState = next;
     } catch {
       // Update checks must never interfere with connection controls.
     }
   }
 
-  async function installUpdate() {
-    if (!availableUpdate || updateBusy) return;
-    updateBusy = true;
+  async function updateNext() {
+    if (updateAction || updateChecking || $("update-install").disabled) return;
+    if (updateState.deferred || !updateState.update) {
+      await checkForUpdate(true);
+      return;
+    }
+    const install = updateState.downloaded;
+    updateAction = install ? "install" : "download";
     updateError = "";
-    render();
+    renderUpdate();
     try {
-      await invoke("install_update");
+      if (install) {
+        await invoke("install_update", { disconnect: updateConnected() });
+      } else {
+        await invoke("download_update");
+      }
     } catch (error) {
-      availableUpdate = null;
-      updateError = String(error);
-      updateBusy = false;
-      render();
+      const reasons = {
+        Connected: "update_wait_for_disconnect",
+        ProtectionActive: "update_rule_protection_active",
+        WaitingForPresentation: "update_in_progress",
+      };
+      updateError = reasons[String(error)] || (install ? "update_install_failed" : "update_download_failed");
+    } finally {
+      await syncUpdateState();
+      updateAction = "";
+      renderUpdate();
     }
   }
 
-  function deferUpdate() {
-    invoke("defer_update").then(() => {
-      updateDismissed = true;
-      render();
-    }).catch((error) => {
-      updateError = String(error);
-      render();
-    });
+  async function deferUpdate() {
+    updateAction = "later";
+    updateError = "";
+    renderUpdate();
+    try {
+      await invoke("defer_update");
+    } catch {
+      updateError = "update_in_progress";
+    } finally {
+      await syncUpdateState();
+      updateAction = "";
+      renderUpdate();
+    }
+  }
+
+  function openUpdateSettings() {
+    showSettings(true);
+    const card = $("update-card");
+    card.scrollIntoView({ block: "nearest" });
+    const action = $("update-install");
+    (action.disabled ? card : action).focus({ preventScroll: true });
   }
 
   function showPassword(show) {
@@ -834,14 +894,15 @@ import { createRouteDrawer } from "./routes.mjs";
     catch (error) { operationError = error; render(); }
   });
   $("update-check").addEventListener("click", () => checkForUpdate(true));
-  $("update-install").addEventListener("click", () => availableUpdate ? installUpdate() : checkForUpdate(true));
+  $("home-update").addEventListener("click", openUpdateSettings);
+  $("update-install").addEventListener("click", updateNext);
   $("update-later").addEventListener("click", deferUpdate);
 
   void invoke("desktop_info").then((info) => { desktopInfo = info; renderUpdate(); }).catch(() => {});
   refresh(true);
   checkForUpdate();
   setTimeout(checkForUpdate, 15000);
-  setInterval(() => { syncUpdateState().then(render); }, 5000);
+  setInterval(() => { syncUpdateState().then(renderUpdate); }, 1000);
   setInterval(() => refresh(false), 1500);
   setInterval(() => refresh(true), 60000);
 })();
