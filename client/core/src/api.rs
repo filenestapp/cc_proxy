@@ -71,10 +71,41 @@ pub enum RelayFetch {
     Unsupported,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SubscriptionAccess {
+    pub plan: Option<String>,
+    pub status: String,
+    pub period_end: Option<f64>,
+    #[serde(default)]
+    pub cancel_at_period_end: bool,
+    pub allowed: bool,
+    pub reason: Option<String>,
+    pub epoch: i64,
+}
+
+#[derive(Debug)]
+pub struct SubscriptionDenied(pub SubscriptionAccess);
+
+impl std::fmt::Display for SubscriptionDenied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Proxy access was denied for this subscription.")
+    }
+}
+
+impl std::error::Error for SubscriptionDenied {}
+
+pub enum SubscriptionCheck {
+    Current { access: SubscriptionAccess, etag: String },
+    Unchanged,
+    Unauthorized,
+    Unsupported,
+}
+
 #[derive(Debug)]
 pub enum LoginError {
     WrongCredentials,
     TooManyAttempts,
+    Subscription(SubscriptionAccess),
     Rejected(String),
     Network(String),
 }
@@ -86,6 +117,15 @@ impl std::fmt::Display for LoginError {
         match self {
             LoginError::WrongCredentials => write!(f, "Incorrect username or password."),
             LoginError::TooManyAttempts => write!(f, "Too many sign-in attempts. Try again later."),
+            LoginError::Subscription(access) => {
+                let message = match access.reason.as_deref() {
+                    Some("payment_failed") => "The subscription payment failed.",
+                    Some("payment_pending") => "The subscription payment is pending.",
+                    Some("setup_pending") => "The subscription is active. The exit is being prepared.",
+                    _ => "There is no active subscription.",
+                };
+                f.write_str(message)
+            }
             LoginError::Rejected(m) => write!(f, "{m}"),
             LoginError::Network(m) => write!(f, "Could not reach the control plane: {m}"),
         }
@@ -103,6 +143,24 @@ fn error_message(resp: ureq::Response) -> String {
         .ok()
         .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(String::from))
         .unwrap_or_else(|| format!("HTTP {status}"))
+}
+
+fn subscription_problem(resp: ureq::Response) -> (Option<SubscriptionAccess>, String) {
+    #[derive(Deserialize)]
+    struct Problem {
+        subscription: Option<SubscriptionAccess>,
+        error: Option<String>,
+    }
+    let status = resp.status();
+    match resp.into_json::<Problem>() {
+        Ok(problem) => (problem.subscription, problem.error.unwrap_or_else(|| format!("HTTP {status}"))),
+        Err(_) => (None, format!("HTTP {status}")),
+    }
+}
+
+fn proxy_rejection(resp: ureq::Response) -> anyhow::Error {
+    let (access, message) = subscription_problem(resp);
+    access.map_or_else(|| anyhow!(message), |access| anyhow::Error::new(SubscriptionDenied(access)))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -150,6 +208,10 @@ impl Api {
             Ok(resp) => resp.into_json().map_err(|e| LoginError::Network(e.to_string())),
             Err(ureq::Error::Status(401, _)) => Err(LoginError::WrongCredentials),
             Err(ureq::Error::Status(429, _)) => Err(LoginError::TooManyAttempts),
+            Err(ureq::Error::Status(403, resp)) => {
+                let (access, message) = subscription_problem(resp);
+                Err(access.map_or(LoginError::Rejected(message), LoginError::Subscription))
+            }
             Err(ureq::Error::Status(_, resp)) => Err(LoginError::Rejected(error_message(resp))),
             Err(e) => Err(LoginError::Network(e.to_string())),
         }
@@ -161,6 +223,30 @@ impl Api {
             Err(ureq::Error::Status(401, _)) => Ok(None),
             Err(ureq::Error::Status(_, resp)) => Err(anyhow!(error_message(resp))),
             Err(e) => Err(anyhow!(e)).context("contacting control plane"),
+        }
+    }
+
+    pub fn subscription_access(&self, token: &str, etag: Option<&str>) -> Result<SubscriptionCheck> {
+        #[derive(Deserialize)]
+        struct Reply {
+            subscription: SubscriptionAccess,
+        }
+        let mut req = self.agent.get(&format!("{}/v1/subscription-access", self.base))
+            .set("Authorization", &format!("Bearer {token}"));
+        if let Some(etag) = etag {
+            req = req.query("wait", "1").set("If-None-Match", etag);
+        }
+        match req.call() {
+            Ok(resp) if resp.status() == 304 => Ok(SubscriptionCheck::Unchanged),
+            Ok(resp) => {
+                let etag = resp.header("ETag").context("subscription status is missing its ETag")?.to_owned();
+                let reply: Reply = resp.into_json()?;
+                Ok(SubscriptionCheck::Current { access: reply.subscription, etag })
+            }
+            Err(ureq::Error::Status(304, _)) => Ok(SubscriptionCheck::Unchanged),
+            Err(ureq::Error::Status(401, _)) => Ok(SubscriptionCheck::Unauthorized),
+            Err(ureq::Error::Status(404, _)) => Ok(SubscriptionCheck::Unsupported),
+            Err(error) => Err(anyhow!(error)).context("checking subscription access"),
         }
     }
 
@@ -192,6 +278,7 @@ impl Api {
             Err(ureq::Error::Status(304, _)) => Ok(ConfigFetch::NotModified),
             Err(ureq::Error::Status(401, _)) => Ok(ConfigFetch::Unauthorized),
             Err(ureq::Error::Status(409, resp)) => Ok(ConfigFetch::Unassigned(error_message(resp))),
+            Err(ureq::Error::Status(403, resp)) => Err(proxy_rejection(resp)),
             Err(ureq::Error::Status(_, resp)) => Err(anyhow!(error_message(resp))),
             Err(e) => Err(anyhow!(e)).context("contacting control plane"),
         }
@@ -216,6 +303,7 @@ impl Api {
             Err(ureq::Error::Status(304, _)) => Ok(VisitorFetch::NotModified),
             Err(ureq::Error::Status(401, _)) => Ok(VisitorFetch::Unauthorized),
             Err(ureq::Error::Status(409, resp)) => Ok(VisitorFetch::Unavailable(error_message(resp))),
+            Err(ureq::Error::Status(403, resp)) => Err(proxy_rejection(resp)),
             Err(ureq::Error::Status(404, _)) => Ok(VisitorFetch::Unsupported),
             Err(ureq::Error::Status(_, resp)) => Err(anyhow!(error_message(resp))),
             Err(e) => Err(anyhow!(e)).context("contacting control plane"),
@@ -278,6 +366,7 @@ impl Api {
             Err(ureq::Error::Status(401, _)) => Ok(RelayFetch::Unauthorized),
             Err(ureq::Error::Status(404, _)) => Ok(RelayFetch::Unsupported),
             Err(ureq::Error::Status(409, resp)) => Ok(RelayFetch::Unavailable(error_message(resp))),
+            Err(ureq::Error::Status(403, resp)) => Err(proxy_rejection(resp)),
             Err(ureq::Error::Status(_, resp)) => Err(anyhow!(error_message(resp))),
             Err(e) => Err(anyhow!(e)).context("contacting control plane"),
         }

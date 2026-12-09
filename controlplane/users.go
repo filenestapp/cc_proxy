@@ -297,6 +297,16 @@ type deviceIdentity struct {
 	User, Name, TokenHash string
 }
 
+func (s *store) readDevice(ctx context.Context, token string) (deviceIdentity, error) {
+	d := deviceIdentity{TokenHash: hashToken(token)}
+	err := s.pool.QueryRow(ctx, "SELECT user_name,name FROM devices WHERE token_hash=$1 AND revoked_at IS NULL",
+		d.TokenHash).Scan(&d.User, &d.Name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return d, failure(401, "unauthorized")
+	}
+	return d, err
+}
+
 func (s *store) identifyDevice(ctx context.Context, token string) (deviceIdentity, error) {
 	d := deviceIdentity{TokenHash: hashToken(token)}
 	err := s.pool.QueryRow(ctx, `UPDATE devices SET last_seen = $2 WHERE token_hash = $1 AND revoked_at IS NULL

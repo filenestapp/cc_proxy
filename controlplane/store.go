@@ -30,10 +30,11 @@ type database interface {
 }
 
 type store struct {
-	pool         *pgxpool.Pool
-	clock        func() time.Time
-	stripe       stripeClient
-	mailboxAdmin *cloudMailAdmin
+	pool          *pgxpool.Pool
+	clock         func() time.Time
+	stripe        stripeClient
+	mailboxAdmin  *cloudMailAdmin
+	accessChanges accessChanges
 }
 
 func openStore(ctx context.Context, dsn string) (*store, error) {

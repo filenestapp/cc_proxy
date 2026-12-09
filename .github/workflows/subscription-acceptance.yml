@@ -1,0 +1,88 @@
+name: Desktop subscription acceptance
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/subscription-acceptance.yml'
+      - 'client/**'
+      - 'controlplane/**'
+      - 'egress/agent/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            exe: ''
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+            exe: '.exe'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: controlplane/go.mod
+          cache-dependency-path: controlplane/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build the native exit Agent
+        working-directory: egress/agent
+        run: go build -o "$RUNNER_TEMP/exit-agent${{ matrix.exe }}" .
+      - name: Start isolated PostgreSQL on macOS
+        if: runner.os == 'macOS'
+        run: |
+          if ! command -v initdb >/dev/null; then
+            brew list --versions postgresql@16 >/dev/null || brew install postgresql@16
+            export PATH="$(brew --prefix postgresql@16)/bin:$PATH"
+          fi
+          db="$RUNNER_TEMP/subscription-postgres"
+          initdb --auth=trust --no-locale -D "$db"
+          pg_ctl -D "$db" -l "$RUNNER_TEMP/subscription-postgres.log" -o "-h 127.0.0.1 -p 55432" -w start
+          echo "TEST_DATABASE_URL=postgresql://$(id -un)@127.0.0.1:55432/postgres?sslmode=disable" >> "$GITHUB_ENV"
+      - name: Start the PostgreSQL fixture on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $service = Get-Service -Name postgresql-x64-14
+          Set-Service -Name $service.Name -StartupType Manual
+          Start-Service -Name $service.Name
+          $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+          Add-Content $env:GITHUB_ENV "TEST_DATABASE_URL=postgresql://postgres:root@127.0.0.1:5432/postgres?sslmode=disable"
+      - name: Verify signed billing events over direct and relay transport
+        working-directory: controlplane
+        run: |
+          export AIFREE_NATIVE_AGENT="$RUNNER_TEMP/exit-agent${{ matrix.exe }}"
+          export AIFREE_NATIVE_OUTPUT="$RUNNER_TEMP/subscription-acceptance"
+          go test -count=1 -timeout=8m -v -run '^TestNativeSubscriptionTransport$' .
+      - name: Verify native desktop and CLI tests
+        working-directory: client
+        run: |
+          exe='${{ matrix.exe }}'
+          bin="$RUNNER_TEMP/subscription-acceptance/bin"
+          mkdir -p desktop/src-tauri/binaries
+          cargo build --locked -p aifree-cli
+          cp "target/debug/aifree$exe" "desktop/src-tauri/binaries/aifree-${{ matrix.target }}$exe"
+          cp "$bin/sing-box$exe" "desktop/src-tauri/binaries/sing-box-${{ matrix.target }}$exe"
+          cp "$bin/frpc$exe" "desktop/src-tauri/binaries/frpc-${{ matrix.target }}$exe"
+          cargo test --locked --workspace
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: subscription-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/subscription-acceptance/result.json
+            ${{ runner.temp }}/subscription-acceptance/*.log
+          retention-days: 7

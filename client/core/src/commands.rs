@@ -64,7 +64,8 @@ impl Tunnel {
         self.stop_locked(paths)
     }
 
-    fn stop_locked(&self, paths: &Paths) -> Result<()> {
+    /// Stop this tunnel only while holding the shared device session lock.
+    pub fn stop_locked(&self, paths: &Paths) -> Result<()> {
         stop_locked(paths)?;
         self.want_connected.store(false, Ordering::SeqCst);
         Ok(())
@@ -139,10 +140,11 @@ pub enum Connected {
     Superseded,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum ConnectError {
     SignInRequired,
     SessionExpired,
+    Subscription(crate::api::SubscriptionAccess),
     Unassigned(String),
     Configuration(String),
     Authorization(String),
@@ -158,6 +160,7 @@ impl fmt::Display for ConnectError {
         match self {
             Self::SignInRequired => f.write_str("Sign in first."),
             Self::SessionExpired => f.write_str("Your session expired. Sign in again."),
+            Self::Subscription(_) => f.write_str("Your subscription does not allow a connection."),
             Self::Unassigned(detail) => write!(f, "No egress IP is assigned: {detail}"),
             Self::Configuration(detail) => write!(f, "Could not load the configuration: {detail}"),
             Self::Authorization(detail) => write!(f, "Administrator authorization was unavailable: {detail}"),
@@ -183,7 +186,13 @@ pub fn connect(paths: &Paths, tunnel: &Tunnel, fx: &dyn Effects) -> Result<Conne
     }
     let session = Session::load(paths).ok_or(ConnectError::SignInRequired)?;
     let previous_stop = session::read_file_trimmed(&paths.stop());
-    match fx.sync(paths, &session).map_err(|error| ConnectError::Configuration(format!("{error:#}")))? {
+    match fx.sync(paths, &session).map_err(|error| {
+        if let Some(denied) = error.downcast_ref::<crate::api::SubscriptionDenied>() {
+            ConnectError::Subscription(denied.0.clone())
+        } else {
+            ConnectError::Configuration(format!("{error:#}"))
+        }
+    })? {
         SyncOutcome::SignedOut => return Err(ConnectError::SessionExpired),
         SyncOutcome::Unassigned(detail) => return Err(ConnectError::Unassigned(detail)),
         SyncOutcome::XtcpUnavailable(detail) => return Err(ConnectError::Xtcp(detail)),

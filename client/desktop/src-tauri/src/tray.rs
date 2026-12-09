@@ -272,6 +272,8 @@ mod tests {
             exit_dns: false,
             signed_in,
             login_username: None,
+            subscription: None,
+            subscription_unavailable: false,
             device: String::new(),
             has_assignment: false,
             public_exit: PublicExit::NotConnected,

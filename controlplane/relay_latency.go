@@ -17,11 +17,11 @@ const relayLatencyTableSQL = `CREATE TABLE IF NOT EXISTS relay_latency (
 )`
 
 func (a *api) relayLatencyRoutes() {
-	a.bind("POST /v1/route-latency/enable", "device", "", a.enableExitLatency)
+	a.bind("POST /v1/route-latency/enable", "proxy", "", a.enableExitLatency)
 	a.bind("GET /admin/hosts/{name}/relay/observer", "admin", "", a.provisionRelayObserver)
 	a.bind("GET /relay-observer/{id}/config", "relay-observer", "", a.relayObserverConfig)
 	a.bind("POST /relay-observer/{id}/latency", "relay-observer", "", a.recordRelayLatency)
-	a.bind("GET /v1/relay-latency", "device", "", a.deviceRelayLatency)
+	a.bind("GET /v1/relay-latency", "proxy", "", a.deviceRelayLatency)
 }
 
 // Legacy Agents retain their byte-identical configuration until a desktop using the

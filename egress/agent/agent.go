@@ -113,8 +113,9 @@ type Agent struct {
 	probeFunc    func(url, sourceIP string, timeout time.Duration) ProbeResult
 	output       io.Writer // where a --run child writes (the agent's log)
 
-	usage     *usageCollector // nil with --once or when usage collection could not be set up
-	stopUsage context.CancelFunc
+	usage            *usageCollector // nil with --once or when usage collection could not be set up
+	stopUsage        context.CancelFunc
+	subscriptionGate *subscriptionGate
 
 	xtcp         *xtcpSync  // nil unless --frpc-config is set
 	relay        *relaySync // nil unless --relay-frpc-config is set
@@ -512,16 +513,20 @@ func (a *Agent) syncIPs() error {
 
 // syncConfig polls once; true when a new version was checked and staged and sing-box should reload.
 func (a *Agent) syncConfig() (bool, error) {
+	needsGate := a.subscriptionGate != nil && a.subscriptionGate.needsInstall()
 	known := a.installed
 	if a.pending != nil {
 		known = a.pending.etag
+	}
+	if needsGate && a.pending == nil {
+		known = ""
 	}
 	status, etag, body, err := a.get("/agent/server-config", known)
 	if err != nil {
 		return false, err
 	}
 	now := a.now()
-	if status == 200 && etag == a.installed {
+	if status == 200 && etag == a.installed && !needsGate {
 		a.pending = nil // changed and changed back before it settled
 	} else if status == 200 && etag != a.rejected {
 		if a.pending == nil {
@@ -584,6 +589,14 @@ func (a *Agent) install(etag string, body []byte) (bool, error) {
 	if a.usage != nil {
 		a.usage.inject(config) // never refuses the candidate; collection just reports itself unavailable
 	}
+	var protected bool
+	if a.subscriptionGate != nil {
+		var err error
+		protected, err = a.subscriptionGate.decorate(config)
+		if err != nil {
+			return false, err
+		}
+	}
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return false, err
@@ -607,6 +620,9 @@ func (a *Agent) install(etag string, body []byte) (bool, error) {
 	if err := os.Rename(tmp, a.candidateCopy()); err != nil { // --config is untouched until the reload
 		os.Remove(tmp)
 		return false, err
+	}
+	if protected {
+		a.subscriptionGate.markPrepared()
 	}
 	a.installed, a.secret, a.marker = etag, secret, marker
 	a.applyState, a.applyError, a.retryAfter = statePending, "installed, not yet reloaded", time.Time{}
@@ -1096,6 +1112,7 @@ func (a *Agent) Loop() error {
 		}
 	}
 	a.adoptConfirmed()
+	a.startSubscriptionGate()
 	a.startUsage()
 	for {
 		if err := a.Cycle(); err != nil {
