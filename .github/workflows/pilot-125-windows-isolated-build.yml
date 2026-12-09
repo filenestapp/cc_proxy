@@ -1,0 +1,65 @@
+name: Pilot 125 isolated Windows ARM64 build
+
+on:
+  push:
+    branches: [codex/125-windows-client-build]
+    paths: [.github/workflows/pilot-125-windows-isolated-build.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify merged source and set a test-only profile
+        run: |
+          candidate=7db88d1ab63249a15147e2304d3b605c5396519d
+          git diff --exit-code "$candidate" HEAD -- client
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          desktop = Path("client/desktop/src-tauri")
+          main = desktop / "src/main.rs"
+          source = main.read_text()
+          path = 'let paths = Paths::new(None).expect("state directory");'
+          server = 'let sign_in_server = control_plane_url();'
+          assert source.count(path) == 1 and source.count(server) == 1
+          main.write_text(source.replace(path, """
+              let pilot_profile = std::env::var_os("AIFREE_PILOT_STATE_DIR")
+                  .expect("set the isolated pilot state directory");
+              let paths = Paths::new(Some(pilot_profile.into())).expect("pilot state directory");
+          """).replace(server, """
+              let sign_in_server = std::env::var("AIFREE_PILOT_CONTROL_PLANE")
+                  .expect("set the isolated pilot control plane");
+          """))
+          cfg = desktop / "tauri.conf.json"
+          obj = json.loads(cfg.read_text())
+          obj["productName"] = "aifree Pilot 125 Merged"
+          obj["identifier"] = "sg.aifree.desktop.pilot125.merged"
+          cfg.write_text(json.dumps(obj, indent=2) + "\n")
+          PY
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-pc-windows-msvc
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch pinned sidecars
+        working-directory: client
+        run: desktop/scripts/fetch-binaries.sh aarch64-pc-windows-msvc
+      - name: Build the qualification application
+        working-directory: client/desktop/src-tauri
+        run: npx --yes @tauri-apps/cli@2.12.6 build --target aarch64-pc-windows-msvc --bundles nsis -- --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: issue-125-windows-arm64-pr156-isolated
+          path: client/target/aarch64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 7
