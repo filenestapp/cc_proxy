@@ -32,6 +32,12 @@ With exit DNS on, the client sends intercepted unicast DNS queries as DNS-over-T
 
 Deploy the updated control plane and let the exit Agent confirm its new server config before enabling upgraded clients. The control plane supplies numeric public-entry, relay, rendezvous, and STUN bootstrap endpoints for this mode. DNS protection applies during the tunnel connection. Applications using their own HTTPS DNS resolver follow the routing policy for that HTTPS connection. Local multicast name discovery is outside the system unicast DNS path.
 
+## Desktop rule protection
+
+On macOS and Windows, turn on **Protect proxy rules** under **Settings → Network** while disconnected. Protection starts on the next connection. The local policy keeps returning Fake-IP addresses for matching domains while the exit is unavailable. Ordinary domains can still use the local network. The client checks the new exit through the authenticated transport before opening protected traffic again.
+
+The policy stays active after disconnecting, including when the app closes. Turn off **Protect proxy rules** in Settings to release it. The protection relies on the local policy process and covers domains identified by the system DNS path or visible to the tunnel. It cannot infer a domain from an arbitrary IP address.
+
 ## Use the terminal client
 
 Run the client as the OS user that owns the device session. On macOS and Linux, `connect` invokes `sudo` for the tunnel supervisor. On Windows it prompts through UAC. The signed-in user retains ownership of config sync and the XTCP visitor.

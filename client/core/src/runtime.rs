@@ -28,9 +28,9 @@ use std::path::{Path, PathBuf};
 
 pub const FAKEIP_RANGE: &str = "198.18.0.0/15";
 pub const TUN_ADDRESS: &str = "172.19.0.1/30";
-const TUN_IPV6_ADDRESS: &str = "fdcc:50b5:6f77::1/126";
+pub(crate) const TUN_IPV6_ADDRESS: &str = "fdcc:50b5:6f77::1/126";
 pub(crate) const STUN_RULE_INDEX: usize = 2;
-const EXIT_DNS_ADDRESS: &str = "192.0.2.53";
+pub(crate) const EXIT_DNS_ADDRESS: &str = "192.0.2.53";
 const FLOW: &str = "xtls-rprx-vision";
 const FINGERPRINTS: &[&str] = &["chrome", "firefox", "edge", "safari", "ios", "android", "random"];
 const MAX_CONFIG_BYTES: u64 = 1 << 20;
@@ -321,7 +321,7 @@ fn resolver(spec: &TunnelSpec) -> Value {
     }
 }
 
-fn egress_outbound(spec: &TunnelSpec) -> Value {
+pub(crate) fn egress_outbound(spec: &TunnelSpec) -> Value {
     json!({
         "type": "vless", "tag": "egress", "server": spec.server, "server_port": spec.server_port,
         "uuid": spec.uuid, "flow": FLOW,
@@ -351,7 +351,7 @@ pub fn render_route_probe(client_config: &[u8]) -> Result<Value> {
     Ok(probe_config(&spec, egress_outbound(&spec)))
 }
 
-fn probe_config(spec: &TunnelSpec, outbound: Value) -> Value {
+pub(crate) fn probe_config(spec: &TunnelSpec, outbound: Value) -> Value {
     json!({
         "log": {"disabled": true},
         "outbounds": [outbound],

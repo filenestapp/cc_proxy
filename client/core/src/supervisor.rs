@@ -15,6 +15,9 @@
 //! Progress goes to a status file in the protected runtime directory, readable by the app. See [`runtime`] for the
 //! privilege boundary: the client's config is validated and re-rendered before sing-box ever sees it.
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod protected;
+
 use crate::runtime::{self, write_protected};
 use crate::session::{self, Paths};
 use crate::{sysdns, visitor};
@@ -75,11 +78,21 @@ pub struct Status {
     /// Identifies the loaded exit without exposing its connection credentials.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_fingerprint: Option<String>,
+    /// Hash of the state directory for an independently running rule guard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard_scope: Option<String>,
+    #[serde(default)]
+    pub guard_verified: bool,
 }
 
 impl Status {
     pub fn is_active(&self) -> bool {
         matches!(self.state.as_str(), "starting" | "running")
+    }
+
+    /// A running transport can still be waiting for the authenticated exit check.
+    pub fn protected_traffic_blocked(&self) -> bool {
+        self.guard_scope.is_some() && !self.guard_verified
     }
 
     /// A visitor must establish its UDP path after this specific TUN route generation is ready.
@@ -97,6 +110,15 @@ impl Status {
     /// The tunnel status the supervisor publishes (readable without privileges).
     pub fn current() -> Option<Status> {
         Status::read(&runtime::status_path())
+    }
+
+    /// Find a live guard for this state directory even after the old connection was stopped.
+    pub fn guarded(paths: &Paths) -> Option<Status> {
+        let expected = crate::rule_protection::scope(&paths.dir);
+        Self::current().filter(|status| {
+            status.guard_scope.as_deref() == Some(expected.as_str())
+                && status.supervisor_pid.is_some_and(process_exists)
+        })
     }
 
     pub fn for_paths(paths: &Paths) -> Option<Status> {
@@ -216,6 +238,8 @@ impl Supervisor {
             supervisor_pid: Some(std::process::id()),
             route_generation: self.route_generation,
             egress_fingerprint,
+            guard_scope: None,
+            guard_verified: false,
         };
         if self.guard().is_err() {
             return;
@@ -495,6 +519,12 @@ pub fn run(o: Options) -> Result<()> {
     if let Some(reason) = s.stop_reason() {
         s.status("stopped", &reason);
         return Ok(());
+    }
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if let Some(dir) = s.o.client_config.parent().map(Path::to_owned) {
+        if crate::rule_protection::enabled(&dir)? {
+            return protected::run(s, dir);
+        }
     }
     s.status("starting", "");
     // The version being loaded; anything written after this point is picked up by the loop, including changes
