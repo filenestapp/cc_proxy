@@ -145,6 +145,29 @@ impl Paths {
         let path = self.dir.join("use-exit-dns");
         if enabled { write_atomic(&path, b"1", true) } else { Ok(fs::remove_file(path)?) }
     }
+    pub fn rule_protection(&self) -> Result<bool> {
+        crate::rule_protection::enabled(&self.dir)
+    }
+
+    pub fn set_rule_protection(&self, enabled: bool) -> Result<()> {
+        anyhow::ensure!(crate::rule_protection::supported(), "Rule protection is available on macOS and Windows.");
+        let _connection = crate::commands::try_connection_lock(self)?
+            .context("disconnect before changing rule protection")?;
+        let _session = lock(self)?;
+        anyhow::ensure!(!crate::supervisor::Status::for_paths(self).is_some_and(|s| s.is_active()),
+            "disconnect before changing rule protection");
+        let preference = crate::rule_protection::preference(&self.dir);
+        if enabled {
+            write_atomic(&preference, b"1", true)
+        } else {
+            match fs::remove_file(preference) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error.into()),
+            }
+        }
+    }
+
     pub fn etag(&self) -> PathBuf { self.dir.join("config.etag") }
     pub fn stop(&self) -> PathBuf { self.dir.join("stop") }
     pub fn heartbeat(&self) -> PathBuf { self.dir.join("heartbeat") }

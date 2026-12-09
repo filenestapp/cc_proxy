@@ -279,6 +279,8 @@ fn running_tunnel(pid: u32, route_generation: u64) -> Status {
         supervisor_pid: None,
         route_generation,
         egress_fingerprint: None,
+        guard_scope: None,
+        guard_verified: false,
     }
 }
 

@@ -288,6 +288,13 @@
     <section class="settings-group" aria-labelledby="settings-network-title">
       <h2 id="settings-network-title" data-i18n="settings_network">Network</h2>
       <div class="settings-list">
+        <label class="setting-row" id="rule-protection-row" hidden>
+          <span class="setting-copy">
+            <b data-i18n="rule_protection">Protect proxy rules</b>
+            <small id="rule-protection-status" data-i18n="rule_protection_hint"></small>
+          </span>
+          <input id="rule-protection" type="checkbox" aria-describedby="rule-protection-status" data-i18n-label="rule_protection">
+        </label>
         <label class="setting-row" id="exit-dns-row" hidden>
           <span class="setting-copy">
             <b id="exit-dns-label" data-i18n="exit_dns">Use exit DNS</b>
@@ -564,6 +571,8 @@ import { createRouteDrawer } from "./routes.mjs";
     $("home").hidden = !mainScreen || !view?.signed_in;
     $("settings-account").hidden = !view?.signed_in;
     $("exit-dns-row").hidden = !view?.signed_in;
+    $("rule-protection-row").hidden = !view?.rule_protection_supported ||
+      !(view.signed_in || view.rule_protection_enabled);
     $("logout-group").hidden = !view?.signed_in;
     if (!mainScreen) routes.close();
     if (!view) return;
@@ -572,6 +581,10 @@ import { createRouteDrawer } from "./routes.mjs";
     const state = v.tunnel;
     const on = v.want_connected || state === "running";
     if (!on) stopping = false;
+    $("rule-protection").checked = Boolean(v.rule_protection_enabled);
+    $("rule-protection").disabled = Boolean(pending || on || stopping);
+    text("rule-protection-status", t(v.protected_traffic_blocked
+      ? "rule_protection_blocking" : "rule_protection_hint"));
     $("login-btn").disabled = Boolean(pending);
     text("login-btn", t(pending === "login" ? "signing_in" : "sign_in"));
     routes.render(v, Boolean(pending || stopping));
@@ -595,7 +608,8 @@ import { createRouteDrawer } from "./routes.mjs";
     toggle.setAttribute("aria-checked", String(!disconnecting && (on || connecting)));
     toggle.disabled = Boolean(pending || stopping || (!v.has_assignment && !on));
     text("state-title", t(connecting ? "connecting" : disconnecting ? "disconnecting" : STATES[state] || "disconnected"));
-    text("state-sub", t(HELP[shown]));
+    text("state-sub", t(v.protected_traffic_blocked && shown !== "running"
+      ? "rule_protection_blocking" : HELP[shown]));
     $("logout").disabled = Boolean(pending);
     text("logout-label", t(pending === "logout" ? "signing_out" : "sign_out"));
 
@@ -781,6 +795,8 @@ import { createRouteDrawer } from "./routes.mjs";
   }
   $("toggle").addEventListener("click", () => run(view.want_connected || view.tunnel === "running" ? "disconnect" : "connect"));
   $("exit-dns").addEventListener("change", () => run("set_exit_dns", { enabled: $("exit-dns").checked }));
+  $("rule-protection").addEventListener("change", () =>
+    run("set_rule_protection", { enabled: $("rule-protection").checked }));
   $("logout").addEventListener("click", () => run("logout"));
   $("settings-open").addEventListener("click", () => showSettings(true));
   $("settings-back").addEventListener("click", () => showSettings(false));

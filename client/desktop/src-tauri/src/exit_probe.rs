@@ -238,6 +238,8 @@ mod tests {
             supervisor_pid: Some(pid),
             route_generation: 3,
             egress_fingerprint: Some("test-outbound".into()),
+            guard_scope: None,
+            guard_verified: false,
         };
         let write_visitor_files = || {
             for path in [paths.visitor_toml(), paths.visitor_ca(), paths.visitor_token()] {

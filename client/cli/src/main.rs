@@ -250,6 +250,11 @@ fn show_status(paths: &Paths) -> Result<()> {
             let guard = visitor::guard_for_route(paths, status);
             let (state, message) = visitor::tunnel_view(paths, guard)
                 .unwrap_or_else(|| (status.state.clone(), status.message.clone()));
+            let state = if state == "running" && status.protected_traffic_blocked() {
+                "connecting"
+            } else {
+                state.as_str()
+            };
             println!("tunnel: {state} {message}");
         }
         Some(status) => println!("tunnel: {} {}", status.state, status.message),
@@ -539,6 +544,11 @@ fn monitor(
         {
             let (state, message) = visitor::tunnel_view(paths, visitor.guard_pid(Some(status)))
                 .unwrap_or_else(|| (status.state.clone(), status.message.clone()));
+            let state = if state == "running" && status.protected_traffic_blocked() {
+                "connecting"
+            } else {
+                state.as_str()
+            };
             let line = format!("tunnel: {state} {message}");
             if line != shown {
                 println!("{line}");
