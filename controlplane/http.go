@@ -34,6 +34,7 @@ type httpError struct {
 	status  int
 	message string
 	code    string
+	access  *subscriptionAccess
 }
 
 func (e *httpError) Error() string { return e.message }
@@ -150,11 +151,13 @@ func newAPIWithMailAndPublicURL(s *store, adminToken, probeToken string, proxies
 	a.bind("GET /healthz", "", "", a.health)
 	a.bind("POST /v1/login", "", "", a.login)
 	a.bind("GET /v1/me", "device", "", a.me)
-	a.bind("GET /v1/config", "device", "", a.deviceConfig)
-	a.bind("GET /v1/xtcp-visitor", "device", "", a.deviceXTCPVisitor)
+	a.bind("GET /v1/subscription-access", "subscription", "", a.deviceSubscriptionAccess)
+	a.bind("GET /v1/config", "proxy", "", a.deviceConfig)
+	a.bind("GET /v1/xtcp-visitor", "proxy", "", a.deviceXTCPVisitor)
 	a.bind("POST /v1/logout", "device", "", a.deviceLogout)
 	a.bind("GET /agent/ips", "agent", "", a.agentIPs)
 	a.bind("GET /agent/server-config", "agent", "", a.agentConfig)
+	a.bind("GET /agent/subscription-access", "agent", "", a.agentSubscriptionAccess)
 	a.bind("GET /agent/probe-targets", "agent", "", a.agentTargets)
 	a.bind("POST /agent/report", "agent", "", a.agentReport)
 	a.bind("POST /agent/usage", "agent", "", a.agentUsage)
@@ -236,8 +239,13 @@ func (a *api) bindWithBody(pattern, role, auditAction string, fn endpoint, readJ
 			}
 			body := object{"error": message}
 			var problem *httpError
-			if errors.As(err, &problem) && problem.code != "" {
-				body["code"] = problem.code
+			if errors.As(err, &problem) {
+				if problem.code != "" {
+					body["code"] = problem.code
+				}
+				if problem.access != nil {
+					body["subscription"] = problem.access
+				}
 			}
 			out = response{status: status, body: body}
 		} else if auditAction != "" {
@@ -364,11 +372,25 @@ func (a *api) authorize(r *apiRequest, role string) error {
 				return err
 			}
 		}
-	case "device":
+	case "subscription":
+		if r.Token != "" {
+			return nil // The watch checks device identity on each read, including after a wake.
+		}
+	case "device", "proxy":
 		if r.Token != "" {
 			var err error
 			r.Device, err = a.store.identifyDevice(ctx, r.Token)
-			return err
+			if err != nil || role == "device" {
+				return err
+			}
+			access, err := proxyAccess(ctx, a.store.pool, r.Device.User, a.store.now())
+			if err != nil {
+				return err
+			}
+			if !access.Allowed {
+				return blockedSubscription(access, "subscription_blocked")
+			}
+			return nil
 		}
 	case "agent":
 		if r.Token != "" {

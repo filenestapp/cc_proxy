@@ -515,6 +515,9 @@ fn monitor(
                 Ok(SyncOutcome::Unassigned(message) | SyncOutcome::XtcpUnavailable(message) | SyncOutcome::RelayUnavailable(message)) => {
                     bail!("{message}")
                 }
+                Err(error) if error.downcast_ref::<ccproxy_core::api::SubscriptionDenied>().is_some() => {
+                    bail!("{error}");
+                }
                 Err(error) => {
                     eprintln!("config check failed: {error:#}");
                     let delay = if route_pending {
@@ -597,6 +600,10 @@ fn legacy_up(paths: &Paths, interval: u64, singbox: Option<PathBuf>) -> Result<(
         match sync_once(paths, &session, DEFAULT_MODE) {
             Ok(SyncOutcome::Updated | SyncOutcome::Unchanged) => {}
             Ok(_) => supervisor::interrupt(),
+            Err(error) if error.downcast_ref::<ccproxy_core::api::SubscriptionDenied>().is_some() => {
+                eprintln!("{error}");
+                supervisor::interrupt();
+            }
             Err(error) => eprintln!("config check failed (keeping the current config): {error:#}"),
         }
     }

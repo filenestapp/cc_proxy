@@ -601,11 +601,13 @@ func TestStripeFailedRenewalUsesGraceFromTheUnpaidInvoice(t *testing.T) {
 	_, err = s.pool.Exec(ctx, "UPDATE plans SET stripe_price_id='price_ip' WHERE code='residential_ip'")
 	require(t, err)
 	t.Setenv("STRIPE_WEBHOOK_SECRET", "fixture-signing-secret")
-	subscription := stripeSubscriptionFixture(t, "sub_renewal", "cus_renewal", "price_ip", now.Add(-30*24*time.Hour))
+	subscription := stripeSubscriptionFixture(t, "sub_renewal", "cus_renewal", "price_ip", now.Add(-29*24*time.Hour))
 	fake := &fakeStripe{subscriptions: map[string]stripeSubscription{"sub_renewal": subscription}}
 	handler := billingAPI(s, fake)
 	details := `{"id":"sub_renewal","customer":"cus_renewal"}`
 	stripeFixtureEvent(t, handler, "customer.subscription.created", "evt_signed_up", details, now, http.StatusOK)
+	token, identity, err := s.loginCustomerProxy(ctx, customer.ID, "desktop", "darwin")
+	require(t, err)
 
 	subscription.Status = "past_due"
 	subscription.LatestInvoice = stripeInvoice{Created: now.Unix(), Status: "open"}
@@ -614,9 +616,29 @@ func TestStripeFailedRenewalUsesGraceFromTheUnpaidInvoice(t *testing.T) {
 	fake.subscriptions["sub_renewal"] = subscription
 	failed := `{"id":"in_renewal","customer":"cus_renewal","subscription":"sub_renewal","amount_due":40000,"currency":"cny"}`
 	stripeFixtureEvent(t, handler, "invoice.payment_failed", "evt_renewal_failed", failed, now, http.StatusOK)
-	now = now.Add(3*24*time.Hour - time.Second)
-	token, _, err := s.loginCustomerProxy(ctx, customer.ID, "desktop", "darwin")
+	// The device still identifies its customer so it can display the payment problem.
+	access, err := proxyAccess(ctx, s.pool, identity.User, s.now())
 	require(t, err)
+	if access.Allowed || access.Reason != "payment_failed" || access.Epoch != 1 {
+		t.Fatalf("failed renewal did not revoke subscription access: %+v", access)
+	}
+	deviceRequest := httptest.NewRequest(http.MethodGet, "/v1/config", nil)
+	deviceRequest.Header.Set("Authorization", "Bearer "+token)
+	deviceRequest.Header.Set("If-None-Match", "*")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, deviceRequest)
+	if rec.Code != http.StatusForbidden || responseCode(t, rec) != "subscription_blocked" {
+		t.Fatalf("saved session received configuration after failure: %d %s", rec.Code, rec.Body)
+	}
+
+	now = now.Add(3*24*time.Hour - time.Second)
+	_, _, err = s.loginCustomerProxy(ctx, customer.ID, "desktop", "darwin")
+	wantStatus(t, err, http.StatusForbidden)
+	retained, err := s.currentSubscription(ctx, customer.ID)
+	require(t, err)
+	if retained.Status != "past_due" || retained.Proxy.State != "ready" {
+		t.Fatalf("access suspension released the binding during the grace period: %+v", retained)
+	}
 	now = now.Add(time.Second)
 	require(t, s.expireSubscriptions(ctx))
 	_, err = s.identifyDevice(ctx, token)
@@ -635,6 +657,8 @@ func TestStripeFailedRenewalUsesGraceFromTheUnpaidInvoice(t *testing.T) {
 	if recovered == nil || recovered.Status != "active" || recovered.Proxy.State != "ready" {
 		t.Fatalf("paid renewal did not restore access: %+v", recovered)
 	}
+	_, _, err = s.loginCustomerProxy(ctx, customer.ID, "desktop", "darwin")
+	require(t, err)
 	queue, err := s.listProvisioning(ctx)
 	require(t, err)
 	if len(queue) != 0 {

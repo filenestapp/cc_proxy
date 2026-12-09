@@ -192,6 +192,7 @@
     </div>
     <button class="primary" id="login-btn" type="submit">Sign in</button>
     <div class="notice" id="login-err" role="alert"></div>
+    <button type="button" class="text-button" id="login-account-center" data-i18n="account_center" hidden>Account center</button>
     <details id="login-details" class="diagnostics" hidden>
       <summary data-i18n="technical_details">Technical details</summary>
       <p id="login-details-text"></p>
@@ -228,6 +229,7 @@
       </div>
     </div>
     <div class="notice" id="msg" role="status"></div>
+    <button type="button" class="text-button" id="home-account-center" data-i18n="account_center" hidden>Account center</button>
     <button type="button" id="connection-details" class="text-button connection-details" data-i18n="technical_details" hidden>Technical details</button>
 
     <button class="route-row" id="route-choice" type="button" aria-expanded="false" aria-controls="route-drawer">
@@ -271,6 +273,16 @@
             <dt class="visually-hidden" data-i18n="device">Device</dt><dd class="account-device" id="v-device">—</dd>
           </dl>
         </div>
+        <div class="setting-row">
+          <div class="setting-copy">
+            <b data-i18n="subscription">Subscription</b>
+            <small id="subscription-summary" role="status"></small>
+          </div>
+        </div>
+        <button type="button" id="settings-account-center" class="setting-row setting-action">
+          <span class="setting-copy" data-i18n="account_center">Account center</span>
+          <svg class="ui-icon setting-chevron" aria-hidden="true"><use href="#dashboard-chevron"/></svg>
+        </button>
       </div>
     </section>
     <section class="settings-group" aria-labelledby="settings-network-title">
@@ -454,11 +466,41 @@ import { createRouteDrawer } from "./routes.mjs";
     applyLanguage();
   }
 
+  const subscriptionReasons = {
+    payment_failed: "subscription_payment_failed",
+    payment_pending: "subscription_payment_pending",
+    subscription_ended: "subscription_ended",
+    subscription_required: "subscription_required",
+    setup_pending: "subscription_setup_pending",
+    account_disabled: "subscription_account_disabled",
+  };
+  const subscriptionStates = {
+    managed: "subscription_managed",
+    active: "subscription_active",
+    past_due: "subscription_payment_failed",
+    pending: "subscription_payment_pending",
+    expired: "subscription_ended",
+    cancelled: "subscription_ended",
+    none: "subscription_required",
+  };
+
+  function subscriptionSummary(access, unavailable = false) {
+    if (!access) return t(unavailable ? "subscription_check_failed" : "subscription_checking");
+    const state = t(subscriptionReasons[access.reason] || subscriptionStates[access.status] || "subscription_blocked");
+    const date = Number.isFinite(access.period_end) ? new Date(access.period_end * 1000) : null;
+    const period = date && Number.isFinite(date.getTime())
+      ? t(access.status === "active" && !access.cancel_at_period_end ? "subscription_renews" : "subscription_ends")
+        .replace("{date}", new Intl.DateTimeFormat(activeLanguage, { dateStyle: "medium" }).format(date))
+      : "";
+    return [access.plan, state, period, unavailable ? t("subscription_check_failed") : ""].filter(Boolean).join(" · ");
+  }
+
   function showNotice(id, detailsId, notice, tunnelDetails = "") {
-    const key = notice?.key || "operation_failed";
-    text(id, notice ? t(key) : "");
+    const subscription = notice?.key === "subscription_blocked";
+    text(id, subscription ? subscriptionSummary(notice.detail) : notice ? t(notice.key || "operation_failed") : "");
     const details = $(detailsId);
-    const diagnostic = notice?.detail || notice?.message || (typeof notice === "string" ? notice : "") || tunnelDetails;
+    const diagnostic = (subscription ? "" : notice?.detail) || notice?.message ||
+      (typeof notice === "string" ? notice : "") || tunnelDetails;
     text(detailsId + "-text", diagnostic);
     details.hidden = !diagnostic;
     if (details.hidden) details.open = false;
@@ -537,6 +579,7 @@ import { createRouteDrawer } from "./routes.mjs";
       $("device").placeholder = v.device || t("this_computer");
       const notice = operationError || v.message;
       showNotice("login-err", "login-details", notice);
+      $("login-account-center").hidden = notice?.key !== "subscription_blocked" && notice?.key !== "session_expired_disconnected";
       $("login-err").classList.toggle("bad", Boolean(notice && notice.key !== "signed_out"));
       $("home-details").hidden = true;
       return;
@@ -570,9 +613,14 @@ import { createRouteDrawer } from "./routes.mjs";
     $("exit-dns").disabled = Boolean(pending || on || stopping);
     text("v-avatar", (v.login_username || "?").trim().charAt(0).toUpperCase());
     if (mainScreen) renderTopology(v, pending, stopping, t, activeLanguage);
-    const notice = operationError || v.message || (!v.has_assignment ? { key: "no_egress_assigned" } : null);
+    text("subscription-summary", subscriptionSummary(v.subscription, v.subscription_unavailable));
+    const blocked = v.subscription?.allowed === false;
+    if (v.subscription?.allowed && operationError?.key === "subscription_blocked") operationError = null;
+    const notice = blocked ? { key: "subscription_blocked", detail: v.subscription }
+      : operationError || v.message || (!v.has_assignment ? { key: "no_egress_assigned" } : null);
+    $("home-account-center").hidden = notice?.key !== "subscription_blocked";
     showNotice("msg", "home-details", notice, connecting || disconnecting ? "" : v.tunnel_message);
-    $("msg").classList.toggle("bad", Boolean(operationError || state === "failed"));
+    $("msg").classList.toggle("bad", Boolean(blocked || operationError || state === "failed"));
     $("connection-details").hidden = $("home-details").hidden;
   }
 
@@ -715,6 +763,16 @@ import { createRouteDrawer } from "./routes.mjs";
       device: $("device").value.trim(),
     });
   });
+  for (const id of ["login-account-center", "home-account-center", "settings-account-center"]) {
+    $(id).addEventListener("click", async () => {
+      try {
+        await invoke("open_account_center");
+      } catch (error) {
+        operationError = error;
+        render();
+      }
+    });
+  }
   $("toggle").addEventListener("click", () => run(view.want_connected || view.tunnel === "running" ? "disconnect" : "connect"));
   $("exit-dns").addEventListener("change", () => run("set_exit_dns", { enabled: $("exit-dns").checked }));
   $("logout").addEventListener("click", () => run("logout"));

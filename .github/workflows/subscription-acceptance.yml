@@ -1,0 +1,67 @@
+name: Desktop subscription acceptance
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/subscription-acceptance.yml'
+      - 'client/**'
+      - 'controlplane/**'
+      - 'egress/agent/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+            exe: ''
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+            exe: '.exe'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: egress/agent/go.mod
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build the native exit Agent
+        working-directory: egress/agent
+        run: go build -o "$RUNNER_TEMP/exit-agent${{ matrix.exe }}" .
+      - name: Verify direct and relay transport
+        run: |
+          python controlplane/test/subscription/native_transport.py \
+            --agent "$RUNNER_TEMP/exit-agent${{ matrix.exe }}" \
+            --download --output "$RUNNER_TEMP/subscription-acceptance"
+      - name: Verify native desktop and CLI tests
+        working-directory: client
+        run: |
+          exe='${{ matrix.exe }}'
+          bin="$RUNNER_TEMP/subscription-acceptance/bin"
+          mkdir -p desktop/src-tauri/binaries
+          cargo build --locked -p aifree-cli
+          cp "target/debug/aifree$exe" "desktop/src-tauri/binaries/aifree-${{ matrix.target }}$exe"
+          cp "$bin/sing-box$exe" "desktop/src-tauri/binaries/sing-box-${{ matrix.target }}$exe"
+          cp "$bin/frpc$exe" "desktop/src-tauri/binaries/frpc-${{ matrix.target }}$exe"
+          cargo test --locked --workspace
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: subscription-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/subscription-acceptance/result.json
+            ${{ runner.temp }}/subscription-acceptance/*.log
+          retention-days: 7

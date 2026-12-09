@@ -15,11 +15,12 @@ mod exit_probe;
 mod geography;
 mod latency;
 mod netcheck;
+mod subscription;
 mod tray;
 mod updates;
 
 use anyhow::Result;
-use ccproxy_core::api::{Api, LoginError, RelaySummary as RelayView};
+use ccproxy_core::api::{Api, LoginError, RelaySummary as RelayView, SubscriptionAccess, SubscriptionDenied};
 use ccproxy_core::commands::{self, touch, ConnectError, Connected, Effects, LoggedOut, Tunnel, HEARTBEAT_TIMEOUT_SECS};
 use ccproxy_core::session::{Paths, Session};
 use ccproxy_core::supervisor::Status;
@@ -42,6 +43,7 @@ struct App {
     /// Whether this process owns the shared client connection.
     tunnel: Tunnel,
     message: Mutex<Option<AppMessage>>,
+    subscription: Mutex<Option<subscription::Cache>>,
     /// Last assignment check from the control plane, keyed by session id.
     assignment: Mutex<Option<(String, Option<String>)>>,
     expected_exit: Mutex<Option<(String, std::net::Ipv4Addr)>>,
@@ -83,6 +85,7 @@ enum AppMessage {
     IncorrectCredentials,
     TooManySignInAttempts,
     SignInRejected(String),
+    SubscriptionBlocked(SubscriptionAccess),
     ControlPlaneUnreachable(String),
     SessionSaveFailed(String),
     OperationFailed(String),
@@ -105,6 +108,7 @@ impl From<LoginError> for AppMessage {
             LoginError::WrongCredentials => Self::IncorrectCredentials,
             LoginError::TooManyAttempts => Self::TooManySignInAttempts,
             LoginError::Rejected(detail) => Self::SignInRejected(detail),
+            LoginError::Subscription(access) => Self::SubscriptionBlocked(access),
             LoginError::Network(detail) => Self::ControlPlaneUnreachable(detail),
         }
     }
@@ -115,6 +119,7 @@ impl From<ConnectError> for AppMessage {
         match error {
             ConnectError::SignInRequired => Self::SignInRequired,
             ConnectError::SessionExpired => Self::SessionExpired,
+            ConnectError::Subscription(access) => Self::SubscriptionBlocked(access),
             ConnectError::Unassigned(detail) => Self::NoEgressAssigned(detail),
             ConnectError::Configuration(detail) => Self::ConfigurationUnavailable(detail),
             ConnectError::Authorization(detail) => Self::AuthorizationUnavailable(detail),
@@ -155,6 +160,8 @@ struct View {
     exit_dns: bool,
     signed_in: bool,
     login_username: Option<String>,
+    subscription: Option<SubscriptionAccess>,
+    subscription_unavailable: bool,
     device: String,
     route_assignment: Option<String>,
     has_assignment: bool,
@@ -189,6 +196,27 @@ fn sidecar(name: &str) -> PathBuf {
 }
 
 impl App {
+    fn new(paths: Paths, sign_in_server: String) -> Self {
+        Self {
+            paths,
+            sign_in_server,
+            tunnel: Tunnel::default(),
+            message: Mutex::new(None),
+            subscription: Mutex::new(None),
+            assignment: Mutex::new(None),
+            expected_exit: Mutex::new(None),
+            latency_device: Mutex::new(None),
+            relay_catalog: Mutex::new(None),
+            exit_observation: Mutex::new(None),
+            geography: Mutex::new(None),
+            latency: Mutex::new(latency::Cache::default()),
+            service_checks: Mutex::new(dashboard::ServiceChecks::default()),
+            comparing_routes: Mutex::new(()),
+            tray_language: Mutex::new(tray::Language::preferred()),
+            visitor: Mutex::new(VisitorProcess::default()),
+        }
+    }
+
     fn route_assignment(&self, session: &str) -> Option<String> {
         self.assignment.lock().unwrap().as_ref().filter(|(id, _)| id == session)
             .and_then(|(_, assignment)| assignment.clone())
@@ -211,10 +239,16 @@ impl App {
 
     fn view(&self, online: bool) -> View {
         let session = Session::load(&self.paths);
+        let subscription = self.subscription.lock().unwrap().as_ref()
+            .filter(|cache| session.as_ref().is_some_and(|session| session.id == cache.session))
+            .cloned()
+            .unwrap_or_default();
         let mut v = View {
             exit_dns: self.paths.exit_dns().unwrap_or(true),
             signed_in: session.is_some(),
             login_username: session.as_ref().map(|s| s.login_username.as_ref().unwrap_or(&s.user).clone()),
+            subscription: subscription.access,
+            subscription_unavailable: subscription.unavailable,
             device: session.as_ref().map(|s| s.device.clone()).unwrap_or_else(default_device_name),
             route_assignment: None,
             has_assignment: false,
@@ -287,7 +321,7 @@ impl App {
             }
         }
         v.route_assignment = self.route_assignment(&session.id);
-        v.has_assignment = v.route_assignment.is_some();
+        v.has_assignment = v.route_assignment.is_some() && v.subscription.as_ref().is_none_or(|access| access.allowed);
         v.route.catalog = self.relay_catalog.lock().unwrap().as_ref()
             .filter(|(id, _)| id == &session.id).map(|(_, catalog)| catalog.clone()).unwrap_or_default();
         let status = self.current_status();
@@ -352,6 +386,19 @@ struct DesktopInfo {
 #[tauri::command]
 fn desktop_info(app: tauri::AppHandle) -> DesktopInfo {
     DesktopInfo { version: app.package_info().version.to_string(), updates_enabled: updates::configured(app.config()) }
+}
+
+#[tauri::command]
+fn open_account_center() -> Result<(), AppMessage> {
+    #[cfg(target_os = "macos")]
+    let opener = "/usr/bin/open";
+    #[cfg(target_os = "windows")]
+    let opener = "explorer.exe";
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let opener = "xdg-open";
+    std::process::Command::new(opener).arg("https://app.aifree.sg/account").spawn()
+        .map(|_| ())
+        .map_err(|error| AppMessage::OperationFailed(error.to_string()))
 }
 
 #[tauri::command]
@@ -453,7 +500,10 @@ async fn set_route_preference(
         {
             app.visitor.lock().unwrap().stop();
             match sync_with_route(&app.paths, &session, DEFAULT_MODE)
-                .map_err(|err| AppMessage::OperationFailed(err.to_string()))?
+                .map_err(|err| match err.downcast_ref::<SubscriptionDenied>() {
+                    Some(denied) => AppMessage::SubscriptionBlocked(denied.0.clone()),
+                    None => AppMessage::OperationFailed(err.to_string()),
+                })?
             {
                 SyncOutcome::RelayUnavailable(detail) => {
                     app.visitor.lock().unwrap().stop();
@@ -550,23 +600,7 @@ fn main() {
     }
     let paths = Paths::new(None).expect("state directory");
     let sign_in_server = control_plane_url();
-    let app = Arc::new(App {
-        paths,
-        sign_in_server,
-        tunnel: Tunnel::default(),
-        message: Mutex::new(None),
-        assignment: Mutex::new(None),
-        expected_exit: Mutex::new(None),
-        latency_device: Mutex::new(None),
-        relay_catalog: Mutex::new(None),
-        exit_observation: Mutex::new(None),
-        geography: Mutex::new(None),
-        latency: Mutex::new(latency::Cache::default()),
-        service_checks: Mutex::new(dashboard::ServiceChecks::default()),
-        comparing_routes: Mutex::new(()),
-        tray_language: Mutex::new(tray::Language::preferred()),
-        visitor: Mutex::new(VisitorProcess::default()),
-    });
+    let app = Arc::new(App::new(paths, sign_in_server));
     let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| tray::show_window(app)));
     let context = tauri::generate_context!();
@@ -587,7 +621,9 @@ fn main() {
             let timings = state.inner().clone();
             let regions = state.inner().clone();
             let services = state.inner().clone();
+            let access = state.inner().clone();
             std::thread::spawn(move || background(heartbeat));
+            std::thread::spawn(move || subscription::monitor(access));
             std::thread::spawn(move || exit_probe::monitor(exit));
             std::thread::spawn(move || latency::monitor(timings));
             std::thread::spawn(move || geography::monitor(regions));
@@ -600,7 +636,7 @@ fn main() {
         })
         .on_window_event(tray::window_event)
         .invoke_handler(tauri::generate_handler![
-            desktop_info, system_languages, set_tray_language, set_exit_dns, get_state, login, logout, connect, disconnect, set_route_preference,
+            desktop_info, open_account_center, system_languages, set_tray_language, set_exit_dns, get_state, login, logout, connect, disconnect, set_route_preference,
             dashboard::test_all_routes,
             latency::test_route_latency, netcheck::run_environment_check, updates::check_for_update, updates::install_update,
             updates::defer_update, updates::update_state,
