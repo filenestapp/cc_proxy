@@ -1,11 +1,12 @@
 use crate::{geography, latency::EXIT_SETUP_BUDGET, sidecar, visitor_route, App};
+use ccproxy_core::probe::{fetch_text_result, FetchFailure};
 use ccproxy_core::{runtime, session::{Paths, Session}, supervisor::Status, sync::{pinned_relay_id, route_preference}, visitor};
 pub(super) use ccproxy_core::probe::{fetch_text, public_ipv4};
 use serde::Serialize;
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const IP_CHECK_URLS: [&str; 2] = ["https://v4.ident.me/", "https://api.ipify.org"];
 
@@ -26,6 +27,7 @@ pub(super) struct Target {
     visitor_guard: Option<u32>,
     fingerprint: String,
     relay: Option<(u64, u64)>,
+    transport: &'static str,
 }
 
 impl Target {
@@ -57,6 +59,13 @@ impl Target {
         } else {
             None
         };
+        let transport = if active.uses_relay() {
+            "relay"
+        } else if visitor_guard.is_some() {
+            "xtcp"
+        } else {
+            "public_entry"
+        };
         Some(Self {
             session_id: session.id.clone(),
             connection_id: status.connection_id.clone(),
@@ -64,6 +73,7 @@ impl Target {
             visitor_guard,
             fingerprint: status.egress_fingerprint.clone()?,
             relay: relay.map(|info| (info.route_id, info.route_revision)),
+            transport,
         })
     }
 
@@ -76,6 +86,10 @@ impl Target {
     }
 
     pub(super) fn public_exit(&self, app: &App) -> PublicExit {
+        self.display(app).0
+    }
+
+    fn display(&self, app: &App) -> (PublicExit, Option<FailureReport>) {
         match app
             .exit_observation
             .lock()
@@ -83,10 +97,20 @@ impl Target {
             .as_ref()
             .filter(|reading| &reading.target == self)
         {
-            Some(reading) => reading.address.map_or(PublicExit::Unavailable, PublicExit::Verified),
-            None => PublicExit::Checking,
+            Some(reading) => (
+                reading.address.map_or(PublicExit::Unavailable, PublicExit::Verified),
+                reading.failure.clone(),
+            ),
+            None => (PublicExit::Checking, None),
         }
     }
+}
+
+#[derive(Clone, Serialize)]
+pub(super) struct FailureReport {
+    checked_at: u64,
+    transport: &'static str,
+    failures: Vec<FetchFailure>,
 }
 
 pub(super) struct Observation {
@@ -94,13 +118,14 @@ pub(super) struct Observation {
     address: Option<Ipv4Addr>,
     country: Option<String>,
     checked_at: Instant,
+    failure: Option<FailureReport>,
 }
 
-pub(super) fn display(app: &App, session: &Session, status: &Status) -> PublicExit {
+pub(super) fn display(app: &App, session: &Session, status: &Status) -> (PublicExit, Option<FailureReport>) {
     let Some(target) = Target::new(&app.paths, session, status) else {
-        return PublicExit::Unavailable;
+        return (PublicExit::Unavailable, None);
     };
-    target.public_exit(app)
+    target.display(app)
 }
 
 /// Probe independently of the heartbeat and config sync so a slow HTTPS request cannot interrupt the tunnel.
@@ -118,13 +143,21 @@ pub(super) fn monitor(app: Arc<App>) {
             reading.target == target && reading.checked_at.elapsed() < Duration::from_secs(retry_after)
         });
         if !recent {
-            let (address, country) = lookup(&binary, &config_path, &target.fingerprint).unzip();
+            let (address, country, failure) = match lookup(&binary, &config_path, &target.fingerprint) {
+                Ok((ip, country)) => (Some(ip), country, None),
+                Err(failures) => (None, None, Some(FailureReport {
+                    checked_at: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
+                    transport: target.transport,
+                    failures,
+                })),
+            };
             if Target::active(&app).as_ref() == Some(&target) {
                 *app.exit_observation.lock().unwrap() = Some(Observation {
                     target,
                     address,
-                    country: country.flatten(),
+                    country,
                     checked_at: Instant::now(),
+                    failure,
                 });
             }
         }
@@ -151,21 +184,33 @@ pub(super) fn country(app: &App, session: &Session, status: &Status) -> Option<S
     observation.country.clone()
 }
 
-fn lookup(binary: &Path, config_path: &Path, fingerprint: &str) -> Option<(Ipv4Addr, Option<String>)> {
-    let config = runtime::read_client_config(config_path).ok()?;
-    let outbound = runtime::render_exit_probe(&config, fingerprint).ok()?;
-    if let Some(trace) =
-        fetch_text(binary, &outbound, "egress", geography::TRACE_URL, EXIT_SETUP_BUDGET)
-            .and_then(|body| geography::parse_trace(&body))
-    {
-        if let std::net::IpAddr::V4(ip) = trace.address {
-            return Some((ip, trace.country));
+fn lookup(binary: &Path, config_path: &Path, fingerprint: &str) -> Result<(Ipv4Addr, Option<String>), Vec<FetchFailure>> {
+    let config = runtime::read_client_config(config_path).map_err(|_| vec![FetchFailure::Setup])?;
+    let outbound = runtime::render_exit_probe(&config, fingerprint).map_err(|_| vec![FetchFailure::Setup])?;
+    let mut failures = Vec::new();
+    for url in std::iter::once(geography::TRACE_URL).chain(IP_CHECK_URLS) {
+        let failure = match fetch_text_result(binary, &outbound, "egress", url, EXIT_SETUP_BUDGET) {
+            Ok(body) => {
+                let address = if url == geography::TRACE_URL {
+                    geography::parse_trace(&body).and_then(|trace| match trace.address {
+                        std::net::IpAddr::V4(ip) => Some((ip, trace.country)),
+                        _ => None,
+                    })
+                } else {
+                    public_ipv4(&body).map(|ip| (ip, None))
+                };
+                if let Some(address) = address {
+                    return Ok(address);
+                }
+                FetchFailure::InvalidResponse
+            }
+            Err(failure) => failure,
+        };
+        if !failures.contains(&failure) {
+            failures.push(failure);
         }
     }
-    // The original IP-only services can still verify an IPv4 when region data is unavailable.
-    IP_CHECK_URLS
-        .iter()
-        .find_map(|url| public_ipv4(&fetch_text(binary, &outbound, "egress", url, EXIT_SETUP_BUDGET)?).map(|ip| (ip, None)))
+    Err(failures)
 }
 
 #[cfg(test)]
