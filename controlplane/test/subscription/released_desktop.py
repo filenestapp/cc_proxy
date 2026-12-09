@@ -336,11 +336,21 @@ def qualify(desktop, authority, witness, route, in_tray):
         desktop.select(alternate)
         require_no_reconnect(desktop)
         desktop.select(route)
+    print("Revocation evidence:", json.dumps(dict(route=route,in_tray=in_tray,
+        exit_closed_ms=(exit_closed-before)//10**6, desktop_stopped_ms=(stopped_at-before)//10**6,
+        reconnect_and_switch_blocked=True, witness_continued=True)), flush=True)
     event(authority, True)
     eventually(lambda: (desktop.view().get("subscription") or {}).get("allowed"),
                "the signed paid webhook did not restore the desktop allowance")
-    desktop.click_connection()
-    eventually(lambda: connected(desktop, mode), "the released desktop did not reconnect after payment", 48)
+    result = desktop.eval("window.__TAURI__.core.invoke('connect').then(view => ({view}), error => ({error}))")
+    assert "error" not in result, "The signed desktop reconnect command after payment failed: " + json.dumps(result)
+    try:
+        eventually(lambda: connected(desktop, mode), "the released desktop did not reconnect after payment", 48)
+    except AssertionError:
+        view = desktop.view()
+        print("Renewal desktop state:", json.dumps({key:view.get(key) for key in
+              ("tunnel", "tunnel_message", "message", "want_connected", "has_assignment", "route")}), flush=True)
+        raise
     with eventually(proxy_stream, "business stream did not resume after renewal"):
         exchange(witness)
     desktop.click_connection()
