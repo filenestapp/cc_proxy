@@ -6,6 +6,8 @@
 !console.html
 !routing-presets.json
 !account.html
+!account_assets/
+!account_assets/**
 !account_email.html
 !desktop_downloads.js
 !install/

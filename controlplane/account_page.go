@@ -12,8 +12,23 @@ var accountTemplate []byte
 //go:embed desktop_downloads.js
 var desktopDownloadsScript []byte
 
-// Keep the account page self-contained while using the same chooser as the marketing site.
-var accountPage = bytes.Replace(accountTemplate, []byte("/* embedded-desktop-downloads */"), desktopDownloadsScript, 1)
+//go:embed account_assets/account.css
+var accountStylesheet []byte
+
+//go:embed account_assets/web-lockup.svg
+var accountLockup []byte
+
+//go:embed account_assets/instrument-sans-latin.woff2
+var accountFont []byte
+
+// Keep account styles, branding, and the shared desktop chooser in the document.
+var accountPage = buildAccountPage()
+
+func buildAccountPage() []byte {
+	page := bytes.Replace(accountTemplate, []byte("/* embedded-account-style */"), accountStylesheet, 1)
+	page = bytes.Replace(page, []byte("<!-- embedded-account-lockup -->"), accountLockup, 1)
+	return bytes.Replace(page, []byte("/* embedded-desktop-downloads */"), desktopDownloadsScript, 1)
+}
 
 // accountPagePaths are the user-center URLs. The page routes on the client side,
 // reading ?token= on verify/reset and ?plan= on checkout (linked from the marketing site).
@@ -26,7 +41,12 @@ func (a *api) accountPageRoutes() {
 	for _, path := range accountPagePaths {
 		a.mux.HandleFunc("GET "+path, serveAccountPage)
 	}
+	a.mux.HandleFunc("GET /account/assets/instrument-sans-latin.woff2", serveAccountFont)
 	a.mux.HandleFunc("GET /v1/account/session", a.marketingSession)
+}
+
+func serveAccountFont(w http.ResponseWriter, _ *http.Request) {
+	sendResponse(w, response{status: 200, body: accountFont, contentType: "font/woff2"})
 }
 
 // serveAccountPage sends the page with no-referrer: verify and reset URLs carry a

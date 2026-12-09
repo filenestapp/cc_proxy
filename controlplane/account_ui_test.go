@@ -175,6 +175,11 @@ func TestAccountUIRoutes(t *testing.T) {
 		t.Fatalf("devices after revoke = %+v", devices)
 	}
 
+	const mailboxPasswordPath = "/v1/account/mailbox/password"
+	const mailboxPasswordBody = `{"current_password":"uipass123"}`
+	c.expect(c.do(http.MethodPost, mailboxPasswordPath, mailboxPasswordBody, false), 403, "csrf")
+	c.expect(c.do(http.MethodPost, mailboxPasswordPath, mailboxPasswordBody, true), 409, "mailbox_inactive")
+
 	c.expect(c.do(http.MethodPost, "/v1/account/password", `{"current_password":"wrongpass1","new_password":"uipass456"}`, true), 401, "invalid_credentials")
 	if c.cookie == nil {
 		t.Fatal("a wrong current password must not end the session")
@@ -242,5 +247,22 @@ func TestAccountPageHostRouting(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != 404 {
 		t.Fatalf("console on %s = %d, want 404", customerHost, rec.Code)
+	}
+}
+
+func TestAccountFontFollowsCustomerHostRouting(t *testing.T) {
+	h := newAPIWithMail(nil, testAdminToken, "", nil, nil)
+	for _, host := range []string{customerHost, controlPlaneHost, legacyControlPlaneHost} {
+		req := httptest.NewRequest(http.MethodGet, "/account/assets/instrument-sans-latin.woff2", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if host == customerHost {
+			if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "font/woff2" || !strings.HasPrefix(rec.Body.String(), "wOF2") {
+				t.Fatalf("font on %s: status %d, type %q, bytes %d", host, rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
+			}
+		} else if rec.Code != http.StatusNotFound {
+			t.Fatalf("font on %s: status %d, want 404", host, rec.Code)
+		}
 	}
 }
