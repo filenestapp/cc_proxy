@@ -37,7 +37,7 @@ def is_fake(address):
 
 
 def run(args, **kwargs):
-    return subprocess.run([str(arg) for arg in args], text=True, capture_output=True, **kwargs)
+    return subprocess.run([str(arg) for arg in args], encoding="utf-8", errors="replace", capture_output=True, **kwargs)
 
 
 def eventually(condition, message, timeout=40):

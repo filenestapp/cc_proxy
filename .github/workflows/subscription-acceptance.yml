@@ -80,6 +80,7 @@ jobs:
       - name: Verify Fake-IP, HTTPS and recovery over Direct and Relay
         shell: bash
         run: |
+          mkdir -p "$RUNNER_TEMP/rule-157"
           args=("$PWD/controlplane/test/rule-protection/released_client.py" --version "$DESKTOP_VERSION"
                 --helpers "$AIFREE_HELPERS" --output "$RUNNER_TEMP/rule-157")
           if [[ "$RUNNER_OS" == "macOS" ]]; then
