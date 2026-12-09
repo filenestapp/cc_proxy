@@ -336,9 +336,16 @@ def qualify(desktop, authority, witness, route, in_tray):
             desktop.reopen()
         require_no_reconnect(desktop)
         alternate = "relay" if route == "direct" else "direct"
-        desktop.select(alternate)
+
+        def set_saved_preference(mode):
+            arguments = {"preference": mode, "routeId": 1 if mode == "relay" else None}
+            script = "window.__TAURI__.core.invoke('set_route_preference', " + json.dumps(arguments) + ")"
+            assert desktop.eval(script)["route"]["requested"] == mode
+
+        # Billing can disable the native route picker. Exercise the saved preference command too.
+        set_saved_preference(alternate)
         require_no_reconnect(desktop)
-        desktop.select(route)
+        set_saved_preference(route)
     event(authority, True)
     eventually(lambda: (desktop.view().get("subscription") or {}).get("allowed"),
                "the signed paid webhook did not restore the desktop allowance")
