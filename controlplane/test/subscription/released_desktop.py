@@ -18,7 +18,10 @@ import urllib.request
 import uuid
 from contextlib import ExitStack
 
-import websocket
+if os.name == "nt":
+    import websocket
+
+RETRY_ERRORS = (OSError, ValueError) + ((websocket.WebSocketException,) if os.name == "nt" else ())
 
 from native_transport import (
     Authorization, Echo, LOOPBACK, Server, control_plane, exchange, pinned_binaries,
@@ -43,7 +46,7 @@ def eventually(check, label, seconds=45):
             value = check()
             if value:
                 return value
-        except (OSError, ValueError, websocket.WebSocketException):
+        except RETRY_ERRORS:
             pass
         time.sleep(.18)
     raise AssertionError(label)
@@ -216,8 +219,9 @@ class Desktop:
             raise AssertionError(f"The published desktop rejected a test UI operation: {message}")
         return result["result"]["result"].get("value")
 
-    def view(self):
-        return self.eval("window.__TAURI__?.core?.invoke ? window.__TAURI__.core.invoke('get_state') : ({})")
+    def view(self, online=False):
+        flag = "true" if online else "false"
+        return self.eval("window.__TAURI__?.core?.invoke ? window.__TAURI__.core.invoke('get_state', {online:" + flag + "}) : ({})")
 
     def window(self):
         windows = []
@@ -404,7 +408,7 @@ def main(args):
         lab.callback(lambda: process.terminate() if process.poll() is None else None)
         desktop = Desktop(desktop_exe, process, cdp_port)
         lab.callback(desktop.browser.close)
-        eventually(lambda: desktop.view().get("has_assignment"), "signed app did not load the disposable subscription")
+        eventually(lambda: desktop.view(online=True).get("has_assignment"), "signed app did not load the disposable subscription")
         results = []
         for route in ("direct", "relay"):
             for tray in (False, True):
