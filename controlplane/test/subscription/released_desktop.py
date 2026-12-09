@@ -221,7 +221,7 @@ class Desktop:
 
     def view(self, online=False):
         flag = "true" if online else "false"
-        return self.eval("window.__TAURI__?.core?.invoke ? window.__TAURI__.core.invoke('get_state', {online:" + flag + "}) : ({})")
+        return self.eval("window.__TAURI__?.core?.invoke ? window.__TAURI__.core.invoke('get_state', {refresh:" + flag + "}) : ({})")
 
     def window(self):
         windows = []
