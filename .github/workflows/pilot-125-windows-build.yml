@@ -18,10 +18,12 @@ jobs:
         working-directory: client
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Verify source provenance and install Rust
         run: |
-          test "$(git rev-parse HEAD^)" = 66581a3718d50159494a1a599ead27241053c8d3
-          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/pilot-125-windows-build.yml
+          candidate=66581a3718d50159494a1a599ead27241053c8d3
+          test "$(git diff --name-only "$candidate" HEAD)" = .github/workflows/pilot-125-windows-build.yml
           rustup toolchain install stable --profile minimal
           rustup target add aarch64-pc-windows-msvc
       - uses: actions/setup-node@v4
