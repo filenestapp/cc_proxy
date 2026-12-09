@@ -45,6 +45,8 @@ fn refreshing_hides_failed_and_expired_readings_and_retains_a_fresh_sample() {
         measuring: true,
         total: Reading { state: State::Timeout, ms: None, at_ms: Some(now - 100) },
         total_method: Some(TotalMethod::Https),
+        ingress: Some(Reading { state: State::Ok, ms: Some(18.), at_ms: Some(now - 100) }),
+        ..Display::default()
     };
 
     let view = last.snapshot(now);
@@ -59,6 +61,8 @@ fn refreshing_hides_failed_and_expired_readings_and_retains_a_fresh_sample() {
     last.total = Reading { state: State::Ok, ms: Some(44.), at_ms: Some(now - 100) };
     assert_eq!(last.snapshot(now).total.ms, Some(44.));
     assert_eq!(last.snapshot(now + 60_000).total.state, State::Stale);
+    assert_eq!(last.snapshot(now).ingress.unwrap().ms, Some(18.));
+    assert_eq!(last.snapshot(now + 60_000).ingress.unwrap().state, State::Stale);
 }
 
 fn required_path(name: &str) -> PathBuf {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { countryName, knownCode, mapLayout, relayCode } from "../ui/topology-geo.mjs";
+import { routeDiagram } from "../ui/topology.mjs";
 import { regionPoints } from "../ui/region-points.mjs";
 
 const direct = (from, to) => [{role:"local", code:from}, {role:"exit", code:to}];
@@ -52,4 +53,26 @@ test("relay regions accept exact configured names and reject identifiers or ambi
   assert.equal(relayCode("macmini-sg-208","en"), null);
   assert.equal(relayCode("unlocated relay","en"), null);
   assert.equal(countryName("SG","zh-Hans"), "新加坡");
+});
+
+test("the active named relay adds its stop and both independently measured links", () => {
+  const ingress = { state: "ok", ms: 14 };
+  const backhaul = { state: "stale" };
+  const view = {
+    topology_geo: { local: "TW", exit: "SG" },
+    route: {
+      effective: "relay",
+      requested_id: 2,
+      relay: { id: 1, name: "Default relay", region: "JP" },
+      paths: [{ id: 1, name: "Default relay", region: "JP" }, { id: 2, name: "HK-1", region: "HK" }],
+    },
+    latency: { ingress, backhaul, total: { state: "ok", ms: 94 } },
+  };
+  const active = routeDiagram(view, true, key => key, "en");
+  assert.deepEqual(active.stops.map(stop => stop.code), ["TW", "HK", "SG"]);
+  assert.equal(active.stops[1].name, "HK-1");
+  assert.deepEqual(active.readings, [ingress, backhaul]);
+  const switching = routeDiagram(view, false, key => key, "en");
+  assert.deepEqual(switching.stops.map(stop => stop.code), ["TW", null]);
+  assert.deepEqual(switching.readings, []);
 });
