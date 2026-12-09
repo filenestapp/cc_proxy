@@ -1,4 +1,4 @@
-name: Native subscription desktop capability check
+name: Released Windows desktop subscription acceptance
 
 on:
   workflow_dispatch:
@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2022]
+        os: [windows-2022]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 18
     env:
@@ -77,53 +77,33 @@ jobs:
             if ((Get-AuthenticodeSignature (Join-Path $folder $file)).Status -ne 'Valid') { throw "Invalid helper signature: $file" }
           }
           Add-Content $env:GITHUB_ENV "AIFREE_HELPERS=$folder"
-      - name: Probe the official macOS app and Accessibility
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          app="$(dirname "$(dirname "$AIFREE_HELPERS")")"
-          open -n "$app"
-          cat > "$RUNNER_TEMP/probe.swift" <<'SWIFT'
-          import AppKit
-          import ApplicationServices
-          import Foundation
-          let until = Date().addingTimeInterval(20)
-          repeat {
-              if let app = NSRunningApplication.runningApplications(withBundleIdentifier: "sg.aifree.desktop").first, app.isFinishedLaunching {
-                  let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
-                    .filter { ($0[kCGWindowOwnerPID as String] as? Int32) == app.processIdentifier }
-                  let element = AXUIElementCreateApplication(app.processIdentifier)
-                  var value: CFTypeRef?
-                  let status = AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value)
-                  print("official process=(app.processIdentifier) trust=(AXIsProcessTrusted()) on-screen windows=(windows.count) AX windows status=(status.rawValue)")
-                  if let result = value as? [AXUIElement] { print("AX window count=(result.count)") }
-                  exit(0)
-              }
-              Thread.sleep(forTimeInterval: 0.2)
-          } while Date() < until
-          fatalError("The signed desktop did not launch")
-          SWIFT
-          swift "$RUNNER_TEMP/probe.swift"
-      - name: Probe the official Windows app and loopback WebView controls
-        if: runner.os == 'Windows'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: controlplane/go.mod
+          cache-dependency-path: controlplane/go.sum
+      - name: Start the disposable billing database
         shell: pwsh
         run: |
-          $server = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,0)
-          $server.Start()
-          $port = $server.LocalEndpoint.Port
-          $server.Stop()
-          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port --remote-debugging-address=127.0.0.1"
-          $app = Start-Process (Join-Path $env:AIFREE_HELPERS 'ccproxy-desktop.exe') -PassThru
-          try {
-            for ($i=0; $i -lt 25; $i++) {
-              try {
-                $pages = Invoke-RestMethod -TimeoutSec 2 -Uri "http://127.0.0.1:$port/json/list"
-                if ($pages.Count -gt 0) { Write-Host "Official Win32 process $($app.Id) exposes $($pages.Count) local page(s)."; break }
-              } catch {}
-              if ($i -eq 24) { throw "No local WebView2 automation endpoint became available" }
-              Start-Sleep -Milliseconds 600
-            }
-            if ($app.MainWindowHandle -ne 0) { Write-Host "An official app window is visible." }
-          } finally {
-            if (!$app.HasExited) { Stop-Process -Id $app.Id }
-          }
+          $service = Get-Service -Name postgresql-x64-14
+          Set-Service -Name $service.Name -StartupType Manual
+          Start-Service -Name $service.Name
+          $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+          Add-Content $env:GITHUB_ENV "TEST_DATABASE_URL=postgresql://postgres:root@127.0.0.1:5432/postgres?sslmode=disable"
+      - name: Build the isolated exit Agent and test the published desktop
+        shell: bash
+        working-directory: controlplane
+        run: |
+          python -m pip install --disable-pip-version-check websocket-client==1.8.0
+          (cd ../egress/agent && go build -o "$RUNNER_TEMP/exit-agent.exe" .)
+          export AIFREE_NATIVE_AGENT="$RUNNER_TEMP/exit-agent.exe"
+          export AIFREE_RELEASE_DESKTOP="$AIFREE_HELPERS/ccproxy-desktop.exe"
+          export AIFREE_NATIVE_OUTPUT="$RUNNER_TEMP/desktop-149"
+          go test -count=1 -timeout=10m -v -run '^TestNativeSubscriptionTransport$' .
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signed-windows-subscription-acceptance
+          path: |
+            ${{ runner.temp }}/desktop-149/result.json
+            ${{ runner.temp }}/desktop-149/*.log
+          retention-days: 10

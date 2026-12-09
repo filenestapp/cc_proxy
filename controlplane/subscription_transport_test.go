@@ -49,6 +49,8 @@ func TestNativeSubscriptionTransport(t *testing.T) {
 	require(t, err)
 
 	var events sync.Mutex
+	var eventSequence int
+	var lastEvent time.Time
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		recovering := r.URL.Path == "/fixture/payment-recovered"
 		if r.Method != http.MethodPost || !recovering && r.URL.Path != "/fixture/payment-failed" {
@@ -58,12 +60,18 @@ func TestNativeSubscriptionTransport(t *testing.T) {
 		events.Lock()
 		defer events.Unlock()
 		stamp := time.Now()
+		if !stamp.After(lastEvent.Add(time.Second)) {
+			stamp = lastEvent.Add(time.Second)
+		}
+		lastEvent = stamp
+		eventSequence++
 		event, id, invoiceStatus := "invoice.payment_failed", "evt_native_failure", "open"
 		subscription.Status = "past_due"
 		if recovering {
 			event, id, invoiceStatus = "invoice.paid", "evt_native_recovery", "paid"
 			subscription.Status = "active"
 		}
+		id = fmt.Sprintf("%s_%d", id, eventSequence)
 		subscription.LatestInvoice = stripeInvoice{Created: stamp.Unix(), Status: invoiceStatus}
 		subscription.Items.Data[0].CurrentPeriodStart = stamp.Unix()
 		subscription.Items.Data[0].CurrentPeriodEnd = stamp.Add(30 * 24 * time.Hour).Unix()
@@ -85,6 +93,7 @@ func TestNativeSubscriptionTransport(t *testing.T) {
 			http.Error(w, fmt.Sprintf("unexpected device authorization after signed webhook: %d", status.Code), http.StatusInternalServerError)
 			return
 		}
+		w.Header().Set("X-Fixture-Commit-At", time.Now().UTC().Format(time.RFC3339Nano))
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(server.Close)
@@ -96,7 +105,7 @@ func TestNativeSubscriptionTransport(t *testing.T) {
 	}
 	fixture, err := json.Marshal(object{
 		"base": server.URL, "agent_token": agentToken,
-		"account": alice.User, "account_uuid": deviceUUID(token),
+		"account": alice.User, "account_uuid": deviceUUID(token), "desktop_token": token,
 		"witness": "native-witness", "witness_uuid": deviceUUID(witness),
 	})
 	require(t, err)
@@ -113,6 +122,15 @@ func TestNativeSubscriptionTransport(t *testing.T) {
 		output = t.TempDir()
 	}
 	args := []string{"test/subscription/native_transport.py", "--agent", agent, "--authority", manifest, "--output", output}
+	if desktop := os.Getenv("AIFREE_RELEASE_DESKTOP"); desktop != "" {
+		args[0] = "test/subscription/released_desktop.py"
+		args = append(args, "--desktop", desktop)
+		run := exec.CommandContext(ctx, python, args...)
+		body, err := run.CombinedOutput()
+		t.Logf("released desktop results:\n%s", body)
+		require(t, err)
+		return
+	}
 	if singbox := os.Getenv("AIFREE_NATIVE_SING_BOX"); singbox != "" {
 		args = append(args, "--sing-box", singbox, "--frps", os.Getenv("AIFREE_NATIVE_FRPS"), "--frpc", os.Getenv("AIFREE_NATIVE_FRPC"))
 	} else {
