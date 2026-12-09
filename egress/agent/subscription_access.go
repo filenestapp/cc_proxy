@@ -88,10 +88,12 @@ func (g *subscriptionGate) apply(body []byte) error {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	for user := range g.files {
+	for user, denied := range g.files {
 		next, eligible := reply.Allowed[user]
-		if old, wasEligible := g.allowed[user]; !eligible && wasEligible || eligible && wasEligible && next != old ||
-			!eligible && g.allowed == nil {
+		old, wasEligible := g.allowed[user]
+		revoked := wasEligible && (!eligible || next != old)
+		recovering := g.allowed == nil && (denied || !eligible)
+		if revoked || recovering {
 			g.cut[user] = time.Time{}
 		}
 	}

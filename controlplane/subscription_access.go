@@ -117,7 +117,7 @@ func (a *api) watchAccess(r *apiRequest, read func() (configObject, error)) (res
 		defer timer.Stop()
 		select {
 		case <-r.Context().Done():
-			return response{}, r.Context().Err()
+			return configResponse(r, cfg), nil
 		case <-changed:
 		case <-timer.C:
 		}
