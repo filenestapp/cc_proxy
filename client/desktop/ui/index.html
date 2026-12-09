@@ -571,7 +571,13 @@ import { createRouteDrawer } from "./routes.mjs";
     text("v-avatar", (v.login_username || "?").trim().charAt(0).toUpperCase());
     if (mainScreen) renderTopology(v, pending, stopping, t, activeLanguage);
     const notice = operationError || v.message || (!v.has_assignment ? { key: "no_egress_assigned" } : null);
-    showNotice("msg", "home-details", notice, connecting || disconnecting ? "" : v.tunnel_message);
+    const probe = v.exit_probe_failure;
+    const exitDetails = probe ? t("exit_probe_details")
+      .replace("{transport}", t("exit_probe_" + probe.transport))
+      .replace("{time}", new Date(probe.checked_at * 1000).toLocaleString(activeLanguage))
+      .replace("{failures}", probe.failures.map(failure => t("exit_probe_" + failure)).join(", ")) : "";
+    const tunnelDetails = connecting || disconnecting ? "" : [v.tunnel_message, exitDetails].filter(Boolean).join(" · ");
+    showNotice("msg", "home-details", notice, tunnelDetails);
     $("msg").classList.toggle("bad", Boolean(operationError || state === "failed"));
     $("connection-details").hidden = $("home-details").hidden;
   }

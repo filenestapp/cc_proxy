@@ -26,7 +26,7 @@ use ccproxy_core::supervisor::Status;
 use ccproxy_core::sync::{pinned_relay_id, route_preference, select_route, sync_with_route, RoutePreference, SyncOutcome};
 use ccproxy_core::visitor::{self, Launcher, VisitorProcess};
 use ccproxy_core::{control_plane_url, default_device_name, elevate, platform, DEFAULT_MODE};
-use exit_probe::{Observation, PublicExit};
+use exit_probe::{FailureReport, Observation, PublicExit};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -159,6 +159,7 @@ struct View {
     route_assignment: Option<String>,
     has_assignment: bool,
     public_exit: PublicExit,
+    exit_probe_failure: Option<FailureReport>,
     latency: Option<latency::Display>,
     services: Option<dashboard::Services>,
     /// idle | connecting | running | stopped | failed
@@ -219,6 +220,7 @@ impl App {
             route_assignment: None,
             has_assignment: false,
             public_exit: PublicExit::NotConnected,
+            exit_probe_failure: None,
             latency: latency::display(self),
             services: dashboard::display_services(self),
             tunnel: "idle".into(),
@@ -306,7 +308,7 @@ impl App {
                 }
             }
             if v.want_connected && v.tunnel == "running" {
-                v.public_exit = exit_probe::display(self, &session, &status);
+                (v.public_exit, v.exit_probe_failure) = exit_probe::display(self, &session, &status);
                 let expected = self.expected_exit.lock().unwrap().as_ref().filter(|(id, _)| id == &session.id).map(|(_, ip)| *ip);
                 let mismatch = matches!((&v.public_exit, expected), (PublicExit::Verified(ip), Some(expected)) if *ip != expected);
                 let verified = !mismatch && (matches!(v.public_exit, PublicExit::Verified(_)) ||
