@@ -129,10 +129,12 @@ fn tmpdir(tag: &str) -> PathBuf {
 
 #[test]
 fn client_config_must_be_a_regular_small_file() {
-    let d = tmpdir("read");
+    // Windows can expose the temporary directory through an 8.3 alias.
+    // Use its real path for the regular-file case, then test link rejection separately.
+    let d = fs::canonicalize(tmpdir("read")).unwrap();
     let cfg = d.join("sing-box.json");
     fs::write(&cfg, b"{}").unwrap();
-    assert!(read_client_config(&cfg).is_ok());
+    read_client_config(&cfg).expect("a regular file at the canonical test path should be accepted");
     #[cfg(unix)]
     {
         let link = d.join("link.json");
