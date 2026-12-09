@@ -5,159 +5,21 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
-<meta name="theme-color" content="#14213D">
+<meta name="theme-color" content="#faf9f6">
 <title>用户中心 · aifree</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2314213D'/%3E%3Ccircle cx='28' cy='38' r='10.5' fill='none' stroke='%23F2643D' stroke-width='6'/%3E%3Cpath d='M39 30V49' fill='none' stroke='%23F2643D' stroke-width='6' stroke-linecap='round'/%3E%3Ccircle cx='39' cy='18' r='4.5' fill='%23F2643D'/%3E%3C/svg%3E">
-<style>
-:root{
-  --navy:#14213D;--navy-deep:#0B1426;--navy-2:#1D2D50;
-  --coral:#F2643D;--coral-deep:#C2451F;
-  --paper:#FAF7F2;--mist:#E7E3DA;--slate:#5B6577;--paper-text:#F5F1EA;--muted-on-navy:#B9C0CE;
-  --ok:#1F7A4D;--ok-bg:#E5F3EA;--warn:#8A5A00;--warn-bg:#FDF1D8;--bad:#B3261E;--bad-bg:#FBE9E7;
-  --font:"Inter",-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC","Segoe UI",Roboto,sans-serif;
-  --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
-  --wrap:1040px;
-}
-*{box-sizing:border-box}
-html{-webkit-text-size-adjust:100%}
-body{margin:0;min-height:100vh;display:flex;flex-direction:column;background:var(--paper);color:var(--navy);font-family:var(--font);font-size:16px;line-height:1.65}
-[hidden]{display:none!important}
-svg{display:block}
-a{color:var(--coral-deep);text-underline-offset:3px}
-a:hover{text-decoration-thickness:2px}
-:focus-visible{outline:3px solid var(--coral);outline-offset:3px;border-radius:4px}
-h1,h2,h3{line-height:1.25;letter-spacing:-.01em;margin:0 0 .5em}
-h1{font-size:clamp(1.5rem,3.6vw,2rem);font-weight:800}
-h2{font-size:1.2rem;font-weight:750}
-h3{font-size:1.05rem;font-weight:700}
-p{margin:0 0 1em}
-.wrap{max-width:var(--wrap);margin:0 auto;padding:0 20px;width:100%}
-.skip{position:absolute;left:-9999px;top:0;background:var(--coral);color:var(--navy);padding:8px 14px;z-index:10;font-weight:700}
-.skip:focus{left:12px;top:12px}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
-main:focus{outline:none}
-.mono{font-family:var(--mono);font-size:.92em}
-.num{font-variant-numeric:tabular-nums}
-.muted{color:var(--slate)}
-
-/* header */
-.top{background:var(--navy);color:var(--paper-text)}
-.nav{display:flex;align-items:center;gap:16px;min-height:64px}
-.nav .brand{display:flex;flex:none}
-.nav .actions{display:flex;gap:10px;align-items:center;margin-left:auto;min-width:0}
-.nav .who{color:var(--muted-on-navy);font-size:.9rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px}
-.linkbtn{background:none;border:0;padding:6px 4px;font:inherit;color:var(--paper-text);cursor:pointer;font-size:.95rem}
-.linkbtn:hover{text-decoration:underline}
-@media (max-width:600px){.nav .who{display:none}}
-
-/* buttons */
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:10px 20px;border-radius:999px;font:inherit;font-weight:700;font-size:.98rem;text-decoration:none;border:2px solid transparent;line-height:1.2;white-space:nowrap;cursor:pointer}
-.btn:disabled{opacity:.55;cursor:progress}
-.btn-primary{background:var(--coral);color:var(--navy)}
-.btn-primary:hover:not(:disabled){background:#FF7A55}
-.btn-navy{background:var(--navy);color:var(--paper-text)}
-.btn-navy:hover:not(:disabled){background:var(--navy-2)}
-.btn-ghost{border-color:rgba(245,241,234,.55);color:var(--paper-text);background:none}
-.btn-ghost:hover{border-color:var(--paper-text)}
-.btn-outline{border-color:var(--navy);color:var(--navy);background:none}
-.btn-outline:hover:not(:disabled){background:var(--navy);color:var(--paper-text)}
-.btn-danger{border-color:var(--bad);color:var(--bad);background:none}
-.btn-danger:hover:not(:disabled){background:var(--bad);color:#fff}
-.btn-sm{min-height:36px;padding:6px 14px;font-size:.88rem}
-.btn-block{width:100%}
-
-/* auth */
-.auth{flex:1;padding-top:48px;padding-bottom:64px}
-.auth .card{max-width:440px;margin:0 auto}
-.card{background:#fff;border:1px solid var(--mist);border-radius:20px;padding:28px}
-.auth h1{margin-bottom:.3em}
-.auth .lead{color:var(--slate);margin-bottom:1.4em}
-.field{margin-bottom:16px}
-.field label{display:block;font-weight:600;font-size:.93rem;margin-bottom:6px}
-.field input{width:100%;min-height:46px;padding:10px 14px;border:1.5px solid #CFC9BD;border-radius:12px;font:inherit;color:var(--navy);background:#fff}
-.field input:focus{border-color:var(--navy);outline:none;box-shadow:0 0 0 3px rgba(242,100,61,.35)}
-.field .hint{font-size:.83rem;color:var(--slate);margin-top:4px}
-.alt{margin:18px 0 0;font-size:.93rem;color:var(--slate);text-align:center}
-.alt a{font-weight:600}
-.row-between{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
-
-/* notices */
-.notice{border-radius:12px;padding:12px 16px;margin:0 0 16px;font-size:.94rem;border:1px solid transparent}
-.notice:empty{display:none}
-.notice.err{background:var(--bad-bg);color:var(--bad);border-color:#F2C6C1}
-.notice.ok{background:var(--ok-bg);color:var(--ok);border-color:#BFE0CC}
-.notice.info{background:#EEF1F7;color:var(--navy);border-color:#D5DBE8}
-.notice.warn{background:var(--warn-bg);color:var(--warn);border-color:#F1DCAE}
-.notice p{margin:0}
-.notice .actions{margin-top:10px;display:flex;gap:10px;flex-wrap:wrap}
-
-/* dashboard */
-.dash{flex:1;padding-top:36px;padding-bottom:64px}
-.dash-head{margin-bottom:20px}
-.dash-head p{color:var(--slate);margin:0}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}
-.grid .span{grid-column:1/-1}
-@media (max-width:820px){.grid{grid-template-columns:1fr}}
-.panel h2{display:flex;align-items:center;gap:10px;margin-bottom:14px}
-.panel .sub{color:var(--slate);font-size:.92rem;margin-top:-6px}
-dl.kv{display:grid;grid-template-columns:max-content 1fr;gap:8px 18px;margin:0 0 18px}
-dl.kv dt{color:var(--slate);font-size:.92rem}
-dl.kv dd{margin:0;font-weight:600;min-width:0;overflow-wrap:anywhere}
-.pill{display:inline-block;font-size:.8rem;font-weight:700;padding:2px 10px;border-radius:999px;background:#EEF1F7;color:var(--navy);vertical-align:middle}
-.pill.ok{background:var(--ok-bg);color:var(--ok)}
-.pill.warn{background:var(--warn-bg);color:var(--warn)}
-.pill.bad{background:var(--bad-bg);color:var(--bad)}
-.btns{display:flex;gap:10px;flex-wrap:wrap}
-.empty{color:var(--slate);font-size:.94rem;margin:0}
-
-.plans{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
-@media (max-width:900px){.plans{grid-template-columns:1fr}}
-.plan{display:flex;flex-direction:column;border:1px solid var(--mist);border-radius:16px;padding:20px;background:var(--paper)}
-.plan.featured{border:2px solid var(--coral);background:#fff}
-.plan .name{font-weight:800;font-size:1.08rem;margin:0}
-.plan .desc{color:var(--slate);font-size:.9rem;margin:.3em 0 .8em;flex:1}
-.plan .price{margin:0 0 14px;display:flex;align-items:baseline;gap:6px}
-.plan .amt{font-size:1.9rem;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
-.plan .unit{color:var(--slate);font-size:.9rem}
-
-table.list{width:100%;border-collapse:collapse;font-size:.93rem}
-table.list th{text-align:left;font-weight:600;color:var(--slate);font-size:.85rem;padding:8px 10px;border-bottom:1px solid var(--mist)}
-table.list td{padding:10px;border-bottom:1px solid #F0ECE4;vertical-align:middle}
-table.list tr:last-child td{border-bottom:0}
-table.list td.act{text-align:right}
-@media (max-width:640px){
-  table.list thead{display:none}
-  table.list,table.list tbody,table.list tr,table.list td{display:block;width:100%}
-  table.list tr{border:1px solid var(--mist);border-radius:12px;padding:8px 12px;margin-bottom:10px}
-  table.list td{border:0;padding:4px 0;display:flex;justify-content:space-between;gap:12px;text-align:right}
-  table.list td::before{content:attr(data-label);color:var(--slate);font-size:.85rem;text-align:left}
-  table.list td.act{justify-content:flex-end}
-  table.list td.act::before{content:none}
-}
-.dl-groups{display:grid;gap:8px}
-.dl-group{border:1px solid var(--mist);border-radius:12px;padding:8px 12px}
-.dl-group summary{cursor:pointer;font-weight:700}
-.dl-options{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
-.dl-options .btn{white-space:normal;text-align:center}
-.dl-recommended{flex-basis:100%;margin:0;font-size:.84rem;font-weight:700;color:var(--ok)}
-
-footer{background:var(--navy-deep);color:var(--muted-on-navy);padding:24px 0;font-size:.87rem}
-footer a{color:var(--muted-on-navy)}
-footer a:hover{color:#fff}
-footer .row-between{gap:8px 20px}
-</style>
+<style>/* embedded-account-style */</style>
 </head>
 <body>
 <a class="skip" href="#main" data-t="skip">跳到正文</a>
 <header class="top">
   <nav class="wrap nav" data-t-aria="nav" aria-label="账户导航">
     <a class="brand" href="https://aifree.sg/" id="home-link" data-t-aria="home" aria-label="aifree 首页">
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 64" width="125" height="40" role="img" aria-label="aifree"><rect width="64" height="64" rx="14" fill="#F2643D"/><circle cx="28" cy="38" r="10.5" fill="none" stroke="#14213D" stroke-width="6"/><path d="M39 30V49" fill="none" stroke="#14213D" stroke-width="6" stroke-linecap="round"/><circle cx="39" cy="18" r="4.5" fill="#14213D"/><g transform="translate(80 0)"><g fill="none" stroke="#F5F1EA" stroke-width="6" stroke-linecap="round"><circle cx="11" cy="37" r="8"/><path d="M19 29V45M31 29V45M43 45V20a7 7 0 0 1 7-7h3M37 29h13M59 45V38c0-5 4-9 10-9M73 37h16a8 8 0 1 0-2.34 5.66M93 37h16a8 8 0 1 0-2.34 5.66"/></g><circle cx="31" cy="17" r="4" fill="#F2643D"/></g></svg>
+      <span aria-hidden="true"><!-- embedded-account-lockup --></span>
     </a>
     <div class="actions">
-      <span class="who" id="who"></span>
       <button type="button" class="linkbtn" id="lang-toggle" lang="en">EN</button>
-      <button type="button" class="btn btn-ghost btn-sm" id="logout" hidden data-t="logout">退出登录</button>
+      <button type="button" class="btn btn-outline btn-sm" id="logout" hidden data-t="logout">退出登录</button>
     </div>
   </nav>
 </header>
@@ -167,9 +29,11 @@ footer .row-between{gap:8px 20px}
 
   <!-- signed-out views -->
   <section class="auth wrap" id="view-login" hidden>
-    <div class="card">
+    <header class="page-heading">
       <h1 data-t="login_title">登录</h1>
       <p class="lead" data-t="login_lead">登录 aifree 用户中心，管理订阅、设备和账单。</p>
+    </header>
+    <div class="card">
       <div class="notice" role="alert" aria-live="assertive"></div>
       <form novalidate>
         <div class="field"><label for="login-email" data-t="email">邮箱</label><input id="login-email" name="email" type="email" autocomplete="email" required></div>
@@ -182,9 +46,11 @@ footer .row-between{gap:8px 20px}
   </section>
 
   <section class="auth wrap" id="view-register" hidden>
-    <div class="card">
+    <header class="page-heading">
       <h1 data-t="register_title">注册 aifree</h1>
       <p class="lead" data-t="register_lead">注册后我们会发一封验证邮件。验证邮箱后才能订阅。</p>
+    </header>
+    <div class="card">
       <div class="notice" role="alert" aria-live="assertive"></div>
       <form novalidate>
         <div class="field"><label for="reg-email" data-t="email">邮箱</label><input id="reg-email" name="email" type="email" autocomplete="email" required></div>
@@ -198,9 +64,11 @@ footer .row-between{gap:8px 20px}
   </section>
 
   <section class="auth wrap" id="view-forgot" hidden>
-    <div class="card">
+    <header class="page-heading">
       <h1 data-t="forgot_title">找回密码</h1>
       <p class="lead" data-t="forgot_lead">输入注册邮箱，我们会发一封重置密码的邮件，链接 1 小时内有效。</p>
+    </header>
+    <div class="card">
       <div class="notice" role="alert" aria-live="assertive"></div>
       <form novalidate>
         <div class="field"><label for="forgot-email" data-t="email">邮箱</label><input id="forgot-email" name="email" type="email" autocomplete="email" required></div>
@@ -211,9 +79,11 @@ footer .row-between{gap:8px 20px}
   </section>
 
   <section class="auth wrap" id="view-reset" hidden>
-    <div class="card">
+    <header class="page-heading">
       <h1 data-t="reset_title">设置新密码</h1>
       <p class="lead" data-t="reset_lead">设置新密码后，所有设备上的登录都会失效，需要重新登录。</p>
+    </header>
+    <div class="card">
       <div class="notice" role="alert" aria-live="assertive"></div>
       <form novalidate>
         <div class="field"><label for="reset-password" data-t="new_password">新密码</label><input id="reset-password" name="password" type="password" autocomplete="new-password" minlength="8" required aria-describedby="reset-hint"><div class="hint" id="reset-hint" data-t="password_hint">至少 8 个字符。</div></div>
@@ -225,8 +95,10 @@ footer .row-between{gap:8px 20px}
   </section>
 
   <section class="auth wrap" id="view-verify" hidden>
-    <div class="card">
+    <header class="page-heading">
       <h1 data-t="verify_title">验证邮箱</h1>
+    </header>
+    <div class="card">
       <div class="notice info" role="status" aria-live="polite"></div>
       <div class="btns" id="verify-actions" hidden>
         <a class="btn btn-primary" href="/account" data-nav data-t="go_dashboard">进入用户中心</a>
@@ -239,98 +111,140 @@ footer .row-between{gap:8px 20px}
 
   <!-- signed-in dashboard -->
   <section class="dash wrap" id="view-dash" hidden>
-    <div class="dash-head">
+    <header class="dash-head page-heading">
       <h1 data-t="dash_title">用户中心</h1>
-      <p id="dash-email" class="mono"></p>
-    </div>
+      <p id="dash-email"></p>
+    </header>
 
-    <div class="notice" id="dash-notice" role="status" aria-live="polite"></div>
-    <div class="notice warn" id="verify-banner" hidden>
-      <p data-t="unverified_banner">你的邮箱还没有验证。请打开注册时收到的验证邮件，验证后才能订阅。</p>
-      <div class="actions"><button type="button" class="btn btn-navy btn-sm" id="resend" data-t="resend">重新发送验证邮件</button></div>
-    </div>
-    <div class="notice info" id="checkout-banner" role="status" aria-live="polite" hidden></div>
-
-    <div class="grid">
-      <article class="card panel span" id="panel-sub" aria-labelledby="h-sub">
-        <h2 id="h-sub" data-t="sub_title">我的订阅</h2>
-        <div id="sub-body"><p class="empty" data-t="loading">加载中…</p></div>
-      </article>
-
-      <article class="card panel span" id="panel-plans" aria-labelledby="h-plans" hidden>
-        <h2 id="h-plans" data-t="plans_title">选择套餐</h2>
-        <p class="sub" data-t="plans_sub">按月订阅、自动续费，可随时在账单管理中取消，取消后当期结束前仍可使用。结账由 Stripe 处理。</p>
-        <div class="notice" id="plans-notice" role="alert"></div>
-        <div class="plans" id="plans"></div>
-      </article>
-
-      <article class="card panel span" aria-labelledby="h-devices">
-        <h2 id="h-devices" data-t="devices_title">我的设备</h2>
-        <p class="sub" data-t="devices_sub">用 aifree 桌面客户端登录过的设备。吊销后该设备需要重新登录。</p>
-        <div class="notice" id="devices-notice" role="alert"></div>
-        <div id="devices"><p class="empty" data-t="loading">加载中…</p></div>
-      </article>
-
-      <article class="card panel span" aria-labelledby="h-orders">
-        <h2 id="h-orders" data-t="orders_title">订单与收据</h2>
-        <div class="notice" id="orders-notice" role="alert"></div>
-        <div id="orders"><p class="empty" data-t="loading">加载中…</p></div>
-      </article>
-
-      <article class="card panel" id="panel-download" aria-labelledby="h-download">
-        <h2 id="h-download" data-t="download_title">下载客户端</h2>
-        <p data-t="download_lead">在电脑上安装 aifree 桌面客户端，用本账号的邮箱和密码登录即可使用。</p>
-        <div class="notice info" data-download-unavailable hidden>
-          <p role="status" data-t="download_unavailable">The latest installer list is temporarily unavailable. Retry, or choose an earlier installer below if it matches your device.</p>
-          <div class="actions"><button type="button" class="btn btn-outline btn-sm" data-download-retry data-t="download_retry">Retry loading installers</button></div>
+    <div class="dash-layout">
+      <nav class="account-nav" id="account-sections" data-t-aria="sections_nav" aria-label="用户中心栏目">
+        <ul role="list">
+          <li><a href="#subscription" aria-controls="account-subscription" aria-current="location" data-t="section_subscription">订阅</a></li>
+          <li><a href="#devices" aria-controls="account-devices" data-t="section_devices">设备</a></li>
+          <li><a href="#orders" aria-controls="account-orders" data-t="section_orders">订单</a></li>
+          <li><a href="#downloads" aria-controls="panel-download" data-t="section_downloads">下载</a></li>
+          <li><a href="#email" aria-controls="account-email" data-t="section_email">邮箱</a></li>
+          <li><a href="#security" aria-controls="account-security" data-t="section_security">安全</a></li>
+        </ul>
+      </nav>
+      <div class="account-content">
+        <div class="notice" id="dash-notice" role="status" aria-live="polite"></div>
+        <div class="notice warn" id="verify-banner" hidden>
+          <p data-t="unverified_banner">你的邮箱还没有验证。请打开注册时收到的验证邮件，验证后才能订阅。</p>
+          <div class="actions"><button type="button" class="btn btn-primary btn-sm" id="resend" data-t="resend">重新发送验证邮件</button></div>
         </div>
-        <p class="dl-recommended" data-download-badge data-t="download_recommended" hidden>Recommended for this device</p>
-        <div class="dl-groups">
-          <details class="dl-group" data-platform="macos" open>
-            <summary>macOS</summary>
-            <div class="dl-options">
-              <a class="btn btn-outline btn-sm" data-installer="darwin-universal" data-arch="universal" data-kind="dmg" data-t="download_mac_universal" hidden>Universal DMG (Apple silicon and Intel)</a>
-              <a class="btn btn-outline btn-sm" data-installer="darwin-aarch64" data-arch="arm64" data-kind="dmg" data-t="download_mac_apple" data-fallback href="https://downloads.aifree.sg/desktop/0.2.0/darwin-aarch64/aifree_0.2.0_aarch64.dmg">Apple silicon DMG</a>
-            </div>
-          </details>
-          <details class="dl-group" data-platform="windows" open>
-            <summary>Windows</summary>
-            <div class="dl-options">
-              <a class="btn btn-outline btn-sm" data-installer="windows-x86_64" data-arch="x64" data-kind="exe" href="https://downloads.aifree.sg/desktop/0.2.0/windows-x86_64/aifree_0.2.0_x64-setup.exe">x64</a>
-              <a class="btn btn-outline btn-sm" data-installer="windows-aarch64" data-arch="arm64" data-kind="exe" href="https://downloads.aifree.sg/desktop/0.2.0/windows-aarch64/aifree_0.2.0_arm64-setup.exe">ARM64</a>
-            </div>
-          </details>
-          <details class="dl-group" data-platform="linux" open>
-            <summary>Linux</summary>
-            <div class="dl-options">
-              <a class="btn btn-outline btn-sm" data-installer="linux-x86_64-deb" data-arch="x64" data-kind="deb" href="https://downloads.aifree.sg/desktop/0.2.0/linux-x86_64-deb/aifree_0.2.0_amd64.deb">x64 DEB</a>
-              <a class="btn btn-outline btn-sm" data-installer="linux-x86_64-appimage" data-arch="x64" data-kind="AppImage" href="https://downloads.aifree.sg/desktop/0.2.0/linux-x86_64-appimage/aifree_0.2.0_amd64.AppImage">x64 AppImage</a>
-              <a class="btn btn-outline btn-sm" data-installer="linux-aarch64-deb" data-arch="arm64" data-kind="deb" href="https://downloads.aifree.sg/desktop/0.2.0/linux-aarch64-deb/aifree_0.2.0_arm64.deb">ARM64 DEB</a>
-              <a class="btn btn-outline btn-sm" data-installer="linux-aarch64-appimage" data-arch="arm64" data-kind="AppImage" href="https://downloads.aifree.sg/desktop/0.2.0/linux-aarch64-appimage/aifree_0.2.0_aarch64.AppImage">ARM64 AppImage</a>
-            </div>
-          </details>
+        <div class="notice info" id="checkout-banner" role="status" aria-live="polite" hidden></div>
+
+        <div class="account-panel subscription-panel" id="account-subscription">
+          <article class="card panel" id="panel-sub" aria-labelledby="h-sub">
+            <h2 id="h-sub" tabindex="-1" data-t="sub_title">我的订阅</h2>
+            <div id="sub-body"><p class="empty" data-t="loading">加载中…</p></div>
+          </article>
+
+          <article class="card panel" id="panel-plans" aria-labelledby="h-plans" hidden>
+            <h2 id="h-plans" data-t="plans_title">选择套餐</h2>
+            <p class="sub" data-t="plans_sub">按月订阅、自动续费，可随时在账单管理中取消，取消后当期结束前仍可使用。结账由 Stripe 处理。</p>
+            <div class="notice" id="plans-notice" role="alert"></div>
+            <div class="plans" id="plans"></div>
+          </article>
         </div>
-      </article>
 
-      <article class="card panel" aria-labelledby="h-mail">
-        <h2 id="h-mail" data-t="mail_title">企业邮箱</h2>
-        <div id="mail-body"></div>
-      </article>
+        <article class="card panel account-panel" id="account-devices" aria-labelledby="h-devices" hidden>
+          <h2 id="h-devices" tabindex="-1" data-t="devices_title">我的设备</h2>
+          <p class="sub" data-t="devices_sub">用 aifree 桌面客户端登录过的设备。吊销后该设备需要重新登录。</p>
+          <div class="notice" id="devices-notice" role="alert"></div>
+          <div id="devices"><p class="empty" data-t="loading">加载中…</p></div>
+        </article>
 
-      <article class="card panel span" aria-labelledby="h-security">
-        <h2 id="h-security" data-t="security_title">修改密码</h2>
-        <p class="sub" data-t="security_sub">修改后，其他设备和浏览器上的登录会失效。</p>
-        <div class="notice" id="password-notice" role="alert" aria-live="assertive"></div>
-        <form id="password-form" novalidate style="max-width:440px">
-          <div class="field"><label for="pw-current" data-t="current_password">当前密码</label><input id="pw-current" type="password" autocomplete="current-password" required></div>
-          <div class="field"><label for="pw-new" data-t="new_password">新密码</label><input id="pw-new" type="password" autocomplete="new-password" minlength="8" required aria-describedby="pw-hint"><div class="hint" id="pw-hint" data-t="password_hint">至少 8 个字符。</div></div>
-          <div class="field"><label for="pw-new2" data-t="password_again">再次输入密码</label><input id="pw-new2" type="password" autocomplete="new-password" minlength="8" required></div>
-          <button class="btn btn-navy" type="submit" data-t="change_password">修改密码</button>
-        </form>
-      </article>
+        <article class="card panel account-panel" id="account-orders" aria-labelledby="h-orders" hidden>
+          <h2 id="h-orders" tabindex="-1" data-t="orders_title">订单与收据</h2>
+          <div class="notice" id="orders-notice" role="alert"></div>
+          <div id="orders"><p class="empty" data-t="loading">加载中…</p></div>
+        </article>
+
+        <article class="card panel account-panel" id="panel-download" hidden aria-labelledby="h-download">
+          <h2 id="h-download" tabindex="-1" data-t="download_title">下载客户端</h2>
+          <p data-t="download_lead">在电脑上安装 aifree 桌面客户端，用本账号的邮箱和密码登录即可使用。</p>
+          <div class="notice info" data-download-unavailable hidden>
+            <p role="status" data-t="download_unavailable">The latest installer list is temporarily unavailable. Retry, or choose an earlier installer below if it matches your device.</p>
+            <div class="actions"><button type="button" class="btn btn-outline btn-sm" data-download-retry data-t="download_retry">Retry loading installers</button></div>
+          </div>
+          <p class="dl-recommended" data-download-badge data-t="download_recommended" hidden>Recommended for this device</p>
+          <div class="dl-groups">
+            <details class="dl-group" data-platform="macos" open>
+              <summary>macOS</summary>
+              <div class="dl-options">
+                <a class="btn btn-outline btn-sm" data-installer="darwin-universal" data-arch="universal" data-kind="dmg" data-t="download_mac_universal" hidden>Universal DMG (Apple silicon and Intel)</a>
+                <a class="btn btn-outline btn-sm" data-installer="darwin-aarch64" data-arch="arm64" data-kind="dmg" data-t="download_mac_apple" data-fallback href="https://downloads.aifree.sg/desktop/0.2.0/darwin-aarch64/aifree_0.2.0_aarch64.dmg">Apple silicon DMG</a>
+              </div>
+            </details>
+            <details class="dl-group" data-platform="windows" open>
+              <summary>Windows</summary>
+              <div class="dl-options">
+                <a class="btn btn-outline btn-sm" data-installer="windows-x86_64" data-arch="x64" data-kind="exe" href="https://downloads.aifree.sg/desktop/0.2.0/windows-x86_64/aifree_0.2.0_x64-setup.exe">x64</a>
+                <a class="btn btn-outline btn-sm" data-installer="windows-aarch64" data-arch="arm64" data-kind="exe" href="https://downloads.aifree.sg/desktop/0.2.0/windows-aarch64/aifree_0.2.0_arm64-setup.exe">ARM64</a>
+              </div>
+            </details>
+            <details class="dl-group" data-platform="linux" open>
+              <summary>Linux</summary>
+              <div class="dl-options">
+                <a class="btn btn-outline btn-sm" data-installer="linux-x86_64-deb" data-arch="x64" data-kind="deb" href="https://downloads.aifree.sg/desktop/0.2.0/linux-x86_64-deb/aifree_0.2.0_amd64.deb">x64 DEB</a>
+                <a class="btn btn-outline btn-sm" data-installer="linux-x86_64-appimage" data-arch="x64" data-kind="AppImage" href="https://downloads.aifree.sg/desktop/0.2.0/linux-x86_64-appimage/aifree_0.2.0_amd64.AppImage">x64 AppImage</a>
+                <a class="btn btn-outline btn-sm" data-installer="linux-aarch64-deb" data-arch="arm64" data-kind="deb" href="https://downloads.aifree.sg/desktop/0.2.0/linux-aarch64-deb/aifree_0.2.0_arm64.deb">ARM64 DEB</a>
+                <a class="btn btn-outline btn-sm" data-installer="linux-aarch64-appimage" data-arch="arm64" data-kind="AppImage" href="https://downloads.aifree.sg/desktop/0.2.0/linux-aarch64-appimage/aifree_0.2.0_aarch64.AppImage">ARM64 AppImage</a>
+              </div>
+            </details>
+          </div>
+        </article>
+
+        <article class="card panel account-panel" id="account-email" aria-labelledby="h-mail" hidden>
+          <h2 id="h-mail" tabindex="-1" data-t="mail_title">企业邮箱</h2>
+          <div id="mail-body"></div>
+        </article>
+
+        <article class="card panel account-panel" id="account-security" aria-labelledby="h-security" hidden>
+          <h2 id="h-security" tabindex="-1" data-t="security_title">修改密码</h2>
+          <p class="sub" data-t="security_sub">修改后，其他设备和浏览器上的登录会失效。</p>
+          <div class="notice" id="password-notice" role="alert" aria-live="assertive"></div>
+          <form id="password-form" novalidate style="max-width:440px">
+            <div class="field"><label for="pw-current" data-t="current_password">当前密码</label><input id="pw-current" type="password" autocomplete="current-password" required></div>
+            <div class="field"><label for="pw-new" data-t="new_password">新密码</label><input id="pw-new" type="password" autocomplete="new-password" minlength="8" required aria-describedby="pw-hint"><div class="hint" id="pw-hint" data-t="password_hint">至少 8 个字符。</div></div>
+            <div class="field"><label for="pw-new2" data-t="password_again">再次输入密码</label><input id="pw-new2" type="password" autocomplete="new-password" minlength="8" required></div>
+            <button class="btn btn-primary" type="submit" data-t="change_password">修改密码</button>
+          </form>
+        </article>
+      </div>
     </div>
   </section>
 </main>
+
+<dialog class="card account-dialog" id="mail-password-dialog" aria-labelledby="mail-password-title">
+  <h2 id="mail-password-title" data-t="mail_generate">Generate mailbox password</h2>
+  <form id="mail-password-form" novalidate>
+    <p class="muted" data-t="mail_generate_notice">A new password replaces the old mailbox password and signs out existing Webmail sessions.</p>
+    <div class="field">
+      <label for="mail-current-password" data-t="mail_current_password">Current aifree password</label>
+      <input id="mail-current-password" type="password" autocomplete="current-password" autofocus required>
+    </div>
+    <div class="notice" id="mail-password-notice" role="alert"></div>
+    <div class="btns">
+      <button class="btn btn-primary" type="submit" data-t="mail_generate">Generate mailbox password</button>
+      <button class="btn btn-outline" type="button" data-mail-password-close data-t="mail_close">Close</button>
+    </div>
+  </form>
+  <div id="mail-password-result" hidden>
+    <p class="muted" data-t="mail_password_once">Copy and save this password. It is shown once.</p>
+    <div class="field">
+      <label for="mail-generated-password" data-t="mail_login_password">Mailbox login password</label>
+      <input id="mail-generated-password" class="mail-secret" type="text" autocomplete="off" spellcheck="false" readonly>
+    </div>
+    <div class="notice" id="mail-copy-notice" role="status"></div>
+    <div class="btns">
+      <button class="btn btn-primary" type="button" id="mail-copy-password" data-t="mail_copy_password">Copy password</button>
+      <button class="btn btn-outline" type="button" data-mail-password-close data-t="mail_close">Close</button>
+    </div>
+  </div>
+</dialog>
 
 <footer>
   <div class="wrap row-between">
@@ -353,6 +267,9 @@ footer .row-between{gap:8px 20px}
 
   var T = {
     zh: {
+      sections_nav: "用户中心栏目", section_subscription: "订阅", section_devices: "设备",
+      section_orders: "订单", section_downloads: "下载", section_email: "邮箱", section_security: "安全",
+      language_toggle: "EN. Switch to English",
       title: "用户中心 · aifree", skip: "跳到正文", nav: "账户导航", home: "aifree 首页",
       loading: "加载中…", logout: "退出登录", email: "邮箱", password: "密码", new_password: "新密码",
       current_password: "当前密码", password_again: "再次输入密码", password_hint: "至少 8 个字符。",
@@ -405,8 +322,13 @@ footer .row-between{gap:8px 20px}
       download_unavailable: "暂时无法加载最新的安装包列表。请重试，或在下方选择与你的设备匹配的旧版安装包。", download_retry: "重试加载安装包",
       download_title: "下载客户端", download_lead: "在电脑上安装 aifree 桌面客户端，用本账号的邮箱和密码登录即可使用。",
       mail_title: "企业邮箱", mail_none: "订阅后可联系客服申请 @aifree.sg 邮箱。",
-      mail_address: "地址", open_webmail: "打开网页邮箱", mail_disabled_note: "如需恢复邮箱访问，请联系客服。",
-      mail_hint: "使用企业邮箱的密码登录网页邮箱。",
+      mail_login_account: "登录账号", mail_login_site: "登录入口", open_webmail: "打开网页邮箱",
+      mail_disabled_note: "如需恢复邮箱访问，请联系客服。",
+      mail_generate: "生成邮箱密码", mail_current_password: "当前 aifree 密码", mail_close: "关闭",
+      mail_generate_notice: "生成新密码会替换原邮箱密码，并退出已登录的网页邮箱会话。",
+      mail_password_once: "密码只显示这一次，请复制并保存。", mail_login_password: "邮箱登录密码",
+      mail_copy_password: "复制密码", mail_copied: "密码已复制。", mail_copy_failed: "请手动复制选中的密码。",
+      mail_wrong_password: "当前 aifree 密码不正确。",
       security_title: "修改密码", security_sub: "修改后，其他设备和浏览器上的登录会失效。", change_password: "修改密码",
       password_changed: "密码已修改。",
       never: "—", unavailable: "暂时无法加载，请稍后刷新。",
@@ -432,6 +354,7 @@ footer .row-between{gap:8px 20px}
       e_address_taken: "这个邮箱地址已被占用。",
       e_invalid_local_part: "邮箱名不符合要求。",
       e_mail_unavailable: "邮件服务暂时不可用，请稍后再试。",
+      e_mailbox_inactive: "邮箱当前不可用。请刷新页面查看邮箱状态。",
       e_stripe_unavailable: "支付服务暂时不可用，请稍后再试。",
       e_unauthorized: "登录已过期，请重新登录。",
       e_network: "网络连接失败，请检查网络后重试。",
@@ -439,6 +362,9 @@ footer .row-between{gap:8px 20px}
       e_generic: "请求没有成功，请检查输入后重试。"
     },
     en: {
+      sections_nav: "Account sections", section_subscription: "Subscription", section_devices: "Devices",
+      section_orders: "Orders", section_downloads: "Downloads", section_email: "Email", section_security: "Security",
+      language_toggle: "中文，切换到中文",
       title: "Account · aifree", skip: "Skip to content", nav: "Account navigation", home: "aifree home",
       loading: "Loading…", logout: "Sign out", email: "Email", password: "Password", new_password: "New password",
       current_password: "Current password", password_again: "Repeat password", password_hint: "At least 8 characters.",
@@ -491,8 +417,13 @@ footer .row-between{gap:8px 20px}
       download_unavailable: "The latest installer list is temporarily unavailable. Retry, or choose an earlier installer below if it matches your device.", download_retry: "Retry loading installers",
       download_title: "Download the client", download_lead: "Install the aifree desktop client and sign in with this account's email and password.",
       mail_title: "Business email", mail_none: "Subscribers can contact support to request an @aifree.sg mailbox.",
-      mail_address: "Address", open_webmail: "Open webmail", mail_disabled_note: "Contact support if you need help restoring access.",
-      mail_hint: "Sign in to webmail with your mailbox password.",
+      mail_login_account: "Login account", mail_login_site: "Webmail", open_webmail: "Open webmail",
+      mail_disabled_note: "Contact support if you need help restoring access.",
+      mail_generate: "Generate mailbox password", mail_current_password: "Current aifree password", mail_close: "Close",
+      mail_generate_notice: "A new password replaces the old mailbox password and signs out existing Webmail sessions.",
+      mail_password_once: "Copy and save this password. It is shown once.", mail_login_password: "Mailbox login password",
+      mail_copy_password: "Copy password", mail_copied: "Password copied.", mail_copy_failed: "Copy the selected password manually.",
+      mail_wrong_password: "Your current aifree password is incorrect.",
       security_title: "Change password", security_sub: "Other devices and browsers will be signed out.", change_password: "Change password",
       password_changed: "Password changed.",
       never: "—", unavailable: "Couldn't load this right now. Please refresh in a moment.",
@@ -518,6 +449,7 @@ footer .row-between{gap:8px 20px}
       e_address_taken: "That address is already taken.",
       e_invalid_local_part: "That mailbox name isn't allowed.",
       e_mail_unavailable: "The mail service is unavailable. Please try again later.",
+      e_mailbox_inactive: "The mailbox is unavailable. Refresh the page to check its status.",
       e_stripe_unavailable: "Payments are temporarily unavailable. Please try again later.",
       e_unauthorized: "Your session has expired. Please sign in again.",
       e_network: "Network error. Check your connection and try again.",
@@ -566,7 +498,7 @@ footer .row-between{gap:8px 20px}
     var toggle = document.getElementById("lang-toggle");
     toggle.textContent = state.lang === "en" ? "中文" : "EN";
     toggle.lang = state.lang === "en" ? "zh-CN" : "en";
-    toggle.setAttribute("aria-label", state.lang === "en" ? "切换到中文" : "Switch to English");
+    toggle.setAttribute("aria-label", t("language_toggle"));
   }
 
   // ---------- API ----------
@@ -666,22 +598,43 @@ footer .row-between{gap:8px 20px}
 
   // ---------- routing ----------
   var VIEWS = ["login", "register", "forgot", "reset", "verify", "dash"];
+  var accountNavigation = document.getElementById("account-sections");
+  var accountSectionLinks = Array.from(accountNavigation.querySelectorAll("a[aria-controls]"));
+
+  function currentAccountSection() {
+    return accountSectionLinks.find(function (link) { return link.hash === location.hash; }) || accountSectionLinks[0];
+  }
+
+  function showAccountSection(moveFocus) {
+    var current = currentAccountSection();
+    accountSectionLinks.forEach(function (link) {
+      var selected = link === current;
+      var panel = document.getElementById(link.getAttribute("aria-controls"));
+      panel.hidden = !selected;
+      if (selected) link.setAttribute("aria-current", "location");
+      else link.removeAttribute("aria-current");
+    });
+    if (moveFocus) {
+      var heading = document.getElementById(current.getAttribute("aria-controls")).querySelector("h2");
+      heading.focus({ preventScroll: true });
+      heading.scrollIntoView({ block: "nearest" });
+    }
+  }
+
   function show(view) {
+    if (view !== "dash" && mailPasswordDialog.open) closeMailboxPassword();
     state.view = view;
     document.getElementById("booting").hidden = true;
     VIEWS.forEach(function (v) { document.getElementById("view-" + v).hidden = v !== view; });
     var signedIn = !!state.me;
     document.getElementById("logout").hidden = !signedIn;
-    document.getElementById("who").textContent = signedIn ? state.me.customer.email : "";
     var main = document.getElementById("main");
     if (document.activeElement && document.activeElement !== document.body) main.focus({ preventScroll: true });
     window.scrollTo(0, 0);
   }
   function navigate(path, replace) {
-    var url = path;
-    if (state.lang === "en" && new URLSearchParams(location.search).get("lang") === "en" && path.indexOf("lang=") < 0) {
-      url += (path.indexOf("?") < 0 ? "?" : "&") + "lang=en";
-    }
+    var url = new URL(path, location.origin);
+    if (state.lang === "en" && new URLSearchParams(location.search).get("lang") === "en" && !url.searchParams.has("lang")) url.searchParams.set("lang", "en");
     history[replace ? "replaceState" : "pushState"](null, "", url);
     return route();
   }
@@ -827,7 +780,8 @@ footer .row-between{gap:8px 20px}
   function afterSignIn() {
     var plan = pendingPlan();
     if (plan) return navigate("/account/checkout?plan=" + encodeURIComponent(plan), true);
-    return navigate("/account", true);
+    var section = currentAccountSection();
+    return navigate("/account" + (section.hash === location.hash ? section.hash : ""), true);
   }
 
   // ---------- checkout ----------
@@ -921,6 +875,7 @@ footer .row-between{gap:8px 20px}
     ["dash-notice", "devices-notice", "plans-notice", "password-notice"].forEach(function (id) { notice(document.getElementById(id), "", ""); });
     var cb = document.getElementById("checkout-banner");
     if (!state.polling) cb.hidden = true;
+    showAccountSection(false);
     show("dash");
     window.aifreeEnhanceDownloads(document.getElementById("panel-download"));
     renderSubscription(me.subscription);
@@ -963,7 +918,7 @@ footer .row-between{gap:8px 20px}
     else if (sub.status === "pending") body.appendChild(el("div", { class: "notice info" }, [el("p", { text: t("pending_note") })]));
     if (open && sub.cancel_at_period_end) body.appendChild(el("div", { class: "notice info" }, [el("p", { text: t("cancel_note", { date: fmtDate(sub.current_period_end) }) })]));
 
-    var btn = el("button", { type: "button", class: "btn btn-navy", text: t("manage_billing") });
+    var btn = el("button", { type: "button", class: "btn btn-primary", text: t("manage_billing") });
     btn.addEventListener("click", function () { openPortal(btn); });
     body.appendChild(el("div", { class: "btns" }, [btn]));
     body.appendChild(el("p", { class: "muted", style: "font-size:.88rem;margin:10px 0 0", text: t("manage_hint") }));
@@ -1092,18 +1047,99 @@ footer .row-between{gap:8px 20px}
     var body = clear(document.getElementById("mail-body"));
     if (!mb) { body.appendChild(el("p", { class: "empty", text: t("mail_none") })); return; }
     var kv = el("dl", { class: "kv" });
-    kv.appendChild(el("dt", { text: t("mail_address") }));
+    kv.appendChild(el("dt", { text: t("mail_login_account") }));
     kv.appendChild(el("dd", { class: "mono", text: mb.address }));
     kv.appendChild(el("dt", { text: t("status") }));
     kv.appendChild(el("dd", null, [pill(t("m_" + mb.status), mb.status === "active" ? "ok" : "bad")]));
     body.appendChild(kv);
     if (mb.status === "disabled") { body.appendChild(el("p", { class: "muted", text: t("mail_disabled_note") })); return; }
     var url = mb.webmail_url && /^https:\/\//.test(mb.webmail_url) ? mb.webmail_url : WEBMAIL;
-    body.appendChild(el("p", { class: "muted", style: "font-size:.9rem", text: t("mail_hint") }));
-    body.appendChild(el("a", { class: "btn btn-outline btn-sm", href: url, target: "_blank", rel: "noopener noreferrer", text: t("open_webmail") }));
+    var host = url.replace(/^https:\/\//, "");
+    kv.appendChild(el("dt", { text: t("mail_login_site") }));
+    kv.appendChild(el("dd", null, [el("a", {
+      href: url, target: "_blank", rel: "noopener noreferrer",
+      text: host, "aria-label": t("open_webmail") + " " + host
+    })]));
+    body.appendChild(el("button", { class: "btn btn-outline btn-sm", type: "button", text: t("mail_generate"), onclick: function () {
+      clearMailboxPassword();
+      mailPasswordDialog.showModal();
+    } }));
   }
 
   // ---------- dashboard actions ----------
+  var mailPasswordDialog = document.getElementById("mail-password-dialog");
+  var mailPasswordForm = document.getElementById("mail-password-form");
+  var mailPasswordResult = document.getElementById("mail-password-result");
+  var mailPasswordNotice = document.getElementById("mail-password-notice");
+  var mailCopyNotice = document.getElementById("mail-copy-notice");
+  var mailPasswordSubmit = mailPasswordForm.querySelector("button[type=submit]");
+  var mailCurrentPassword = document.getElementById("mail-current-password");
+  var mailGeneratedPassword = document.getElementById("mail-generated-password");
+  var mailCopyPassword = document.getElementById("mail-copy-password");
+  var mailPasswordAttempt = 0;
+
+  function clearMailboxPassword() {
+    mailPasswordAttempt++;
+    mailCurrentPassword.value = "";
+    mailGeneratedPassword.value = "";
+    mailPasswordForm.hidden = false;
+    mailPasswordResult.hidden = true;
+    busy(mailPasswordSubmit, false);
+    notice(mailPasswordNotice, "", "");
+    notice(mailCopyNotice, "", "");
+  }
+
+  function closeMailboxPassword() {
+    clearMailboxPassword();
+    if (mailPasswordDialog.open) mailPasswordDialog.close();
+  }
+
+  mailPasswordDialog.querySelectorAll("[data-mail-password-close]").forEach(function (button) {
+    button.addEventListener("click", closeMailboxPassword);
+  });
+  mailPasswordDialog.addEventListener("close", function () {
+    if (!mailPasswordDialog.open) clearMailboxPassword();
+  });
+  window.addEventListener("pagehide", closeMailboxPassword);
+
+  mailPasswordForm.addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    if (mailPasswordSubmit.disabled) return;
+    if (!mailCurrentPassword.value) { notice(mailPasswordNotice, "err", t("required")); return; }
+    var attempt = ++mailPasswordAttempt;
+    busy(mailPasswordSubmit, true);
+    notice(mailPasswordNotice, "", "");
+    var result = api("POST", "/v1/account/mailbox/password", { current_password: mailCurrentPassword.value });
+    mailCurrentPassword.value = "";
+    result.then(function (data) {
+      if (attempt !== mailPasswordAttempt || !mailPasswordDialog.open) return;
+      if (!data || !data.password) throw new ApiError(502, "mail_unavailable");
+      mailGeneratedPassword.value = data.password;
+      mailPasswordForm.hidden = true;
+      mailPasswordResult.hidden = false;
+      mailCopyPassword.focus();
+    }).catch(function (err) {
+      if (attempt !== mailPasswordAttempt || !mailPasswordDialog.open || handleAuthError(err)) return;
+      notice(mailPasswordNotice, "err", err.code === "invalid_credentials" ? t("mail_wrong_password") : errorText(err));
+      mailCurrentPassword.focus();
+    }).then(function () {
+      if (attempt === mailPasswordAttempt) busy(mailPasswordSubmit, false);
+    });
+  });
+
+  mailCopyPassword.addEventListener("click", function () {
+    var attempt = mailPasswordAttempt;
+    Promise.resolve().then(function () {
+      return navigator.clipboard.writeText(mailGeneratedPassword.value);
+    }).then(function () {
+      if (attempt === mailPasswordAttempt) notice(mailCopyNotice, "ok", t("mail_copied"));
+    }).catch(function () {
+      if (attempt !== mailPasswordAttempt) return;
+      mailGeneratedPassword.select();
+      notice(mailCopyNotice, "info", t("mail_copy_failed"));
+    });
+  });
+
   document.getElementById("resend").addEventListener("click", function () {
     var btn = this, box = document.getElementById("dash-notice");
     busy(btn, true);
@@ -1163,7 +1199,19 @@ footer .row-between{gap:8px 20px}
     ev.preventDefault();
     navigate(a.getAttribute("href"));
   });
-  window.addEventListener("popstate", function () { route(); });
+  accountNavigation.addEventListener("click", function (ev) {
+    var link = ev.target.closest("a[aria-controls]");
+    if (!link || ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    ev.preventDefault();
+    if (location.hash !== link.hash) history.pushState(null, "", link.hash);
+    showAccountSection(true);
+  });
+  window.addEventListener("popstate", function () {
+    if (state.view === "dash" && (location.pathname === "/account" || location.pathname === "/account/") && !new URLSearchParams(location.search).has("checkout")) {
+      return showAccountSection(true);
+    }
+    route();
+  });
 
   // ---------- boot ----------
   // Verify and reset links carry a one-time token. Move it into memory and out of the
