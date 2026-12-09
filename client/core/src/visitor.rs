@@ -44,6 +44,8 @@ const MAX_LOG_BYTES: u64 = 1 << 20;
 /// What `GET /v1/xtcp-visitor` returns. Every field is validated before it reaches a file frpc reads.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VisitorSpec {
+    #[serde(default)]
+    pub stun_address: Option<std::net::SocketAddrV4>,
     pub server_addr: String,
     pub server_port: u16,
     pub tls_server_name: String,
@@ -221,7 +223,7 @@ bindPort = {bind_port}
 serverAddr = "{server}"
 serverPort = {server_port}
 loginFailExit = true
-auth.method = "token"
+{stun}auth.method = "token"
 auth.token = "{{{{ .Envs.FRP_AUTH_TOKEN }}}}"
 transport.tls.enable = true
 transport.tls.trustedCaFile = {ca}
@@ -241,6 +243,7 @@ keepTunnelOpen = true
 maxRetriesAnHour = 8
 minRetryInterval = 90
 "#,
+        stun = spec.stun_address.map(|addr| format!("natHoleStunServer = \"{addr}\"\n")).unwrap_or_default(),
         server = spec.server_addr,
         server_port = spec.server_port,
         ca = toml_string(&ca_file.display().to_string())?,
@@ -373,9 +376,10 @@ pub enum VisitorSync {
 pub fn sync_visitor(paths: &Paths, session: &Session) -> Result<VisitorSync> {
     let api = Api::new(&session.server)?;
     let etag = if paths.visitor_toml().exists() { session::read_file_trimmed(&paths.visitor_etag()) } else { None };
-    let reply = api.xtcp_visitor(&session.token, etag.as_deref())?;
+    let exit_dns = paths.exit_dns()?;
+    let reply = api.xtcp_visitor(&session.token, etag.as_deref(), exit_dns)?;
     let _g = session::lock(paths)?;
-    if !Session::is_current(paths, &session.id) {
+    if !Session::is_current(paths, &session.id) || exit_dns != paths.exit_dns()? {
         return Ok(VisitorSync::Superseded);
     }
     match reply {
@@ -399,6 +403,8 @@ pub fn sync_visitor(paths: &Paths, session: &Session) -> Result<VisitorSync> {
         VisitorFetch::Changed { etag, body } => {
             let spec: VisitorSpec = serde_json::from_slice(&body).context("visitor settings are not valid JSON")?;
             spec.validate()?;
+            anyhow::ensure!(!exit_dns || (spec.server_addr.parse::<std::net::IpAddr>().is_ok() && spec.stun_address.is_some()),
+                "exit DNS requires IP bootstrap addresses from the control plane");
             write_files(paths, &spec)?;
             write_atomic(&paths.visitor_etag(), etag.as_bytes(), false)?;
             Ok(VisitorSync::Updated)
@@ -416,15 +422,17 @@ pub fn sync_relay(paths: &Paths, session: &Session) -> Result<VisitorSync> {
         None
     };
     let route_id = crate::sync::explicit_relay_id(paths, session);
-    let reply = api.relay_route(&session.token, etag.as_deref(), chained, route_id)?;
+    let exit_dns = paths.exit_dns()?;
+    let reply = api.relay_route(&session.token, etag.as_deref(), chained, route_id, exit_dns)?;
     let _g = session::lock(paths)?;
-    if !Session::is_current(paths, &session.id) {
+    if !Session::is_current(paths, &session.id) || exit_dns != paths.exit_dns()? {
         return Ok(VisitorSync::Superseded);
     }
     match reply {
         RelayFetch::NotModified => {
             if read_info(paths).is_some_and(|info| info.transport == "relay" && hops_match(&info.hops)
                 && crate::sync::pinned_relay_id(paths, session) == Some(info.route_id))
+                && (!exit_dns || relay_target(paths).is_some_and(|target| target.server_addr.parse::<std::net::IpAddr>().is_ok()))
             {
                 return Ok(VisitorSync::Unchanged);
             }
@@ -460,6 +468,12 @@ pub fn sync_relay(paths: &Paths, session: &Session) -> Result<VisitorSync> {
                 return Ok(VisitorSync::Unavailable("This control plane did not provide the selected relay route.".into()));
             }
             spec.validate()?;
+            if exit_dns && spec.server_addr.parse::<std::net::IpAddr>().is_err() {
+                remove_config_files(paths);
+                return Ok(VisitorSync::Unavailable(
+                    "The control plane did not provide a numeric relay entry for exit DNS.".into(),
+                ));
+            }
             if !crate::sync::pin_relay_identity_locked(paths, session, spec.route_id, chained)? {
                 remove_config_files(paths);
                 return Ok(VisitorSync::Unavailable(

@@ -276,6 +276,13 @@
     <section class="settings-group" aria-labelledby="settings-network-title">
       <h2 id="settings-network-title" data-i18n="settings_network">Network</h2>
       <div class="settings-list">
+        <label class="setting-row" id="exit-dns-row" hidden>
+          <span class="setting-copy">
+            <b id="exit-dns-label" data-i18n="exit_dns">Use exit DNS</b>
+            <small id="exit-dns-hint" data-i18n="exit_dns_hint"></small>
+          </span>
+          <input id="exit-dns" type="checkbox" aria-labelledby="exit-dns-label" aria-describedby="exit-dns-hint">
+        </label>
         <button id="environment-open" class="setting-row setting-action" aria-controls="environment-page" type="button">
           <svg class="ui-icon setting-icon" aria-hidden="true"><use href="#dashboard-pulse"/></svg>
           <span class="setting-copy"><b data-i18n="environment_check">Environment check</b><small data-i18n="settings_environment_hint">Network, DNS and exit checks</small></span>
@@ -514,6 +521,7 @@ import { createRouteDrawer } from "./routes.mjs";
     $("login").hidden = !mainScreen || !view || view.signed_in;
     $("home").hidden = !mainScreen || !view?.signed_in;
     $("settings-account").hidden = !view?.signed_in;
+    $("exit-dns-row").hidden = !view?.signed_in;
     $("logout-group").hidden = !view?.signed_in;
     if (!mainScreen) routes.close();
     if (!view) return;
@@ -558,6 +566,8 @@ import { createRouteDrawer } from "./routes.mjs";
 
     text("v-user", v.login_username || "—");
     text("v-device", v.device || "—");
+    $("exit-dns").checked = Boolean(v.exit_dns);
+    $("exit-dns").disabled = Boolean(pending || on || stopping);
     text("v-avatar", (v.login_username || "?").trim().charAt(0).toUpperCase());
     if (mainScreen) renderTopology(v, pending, stopping, t, activeLanguage);
     const notice = operationError || v.message || (!v.has_assignment ? { key: "no_egress_assigned" } : null);
@@ -706,6 +716,7 @@ import { createRouteDrawer } from "./routes.mjs";
     });
   });
   $("toggle").addEventListener("click", () => run(view.want_connected || view.tunnel === "running" ? "disconnect" : "connect"));
+  $("exit-dns").addEventListener("change", () => run("set_exit_dns", { enabled: $("exit-dns").checked }));
   $("logout").addEventListener("click", () => run("logout"));
   $("settings-open").addEventListener("click", () => showSettings(true));
   $("settings-back").addEventListener("click", () => showSettings(false));

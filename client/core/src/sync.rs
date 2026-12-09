@@ -132,10 +132,27 @@ fn sync_once_with(paths: &Paths, session: &Session, mode: &str, relayed: bool, t
     let remote_etag = etag.as_deref().and_then(|tag| {
         if relayed { tag.strip_prefix("relay:") } else { (!tag.starts_with("relay:")).then_some(tag) }
     });
-    let reply = api.config(&session.token, mode, remote_etag)?;
+    let exit_dns = paths.exit_dns()?;
+    let reply = api.config(&session.token, mode, remote_etag, exit_dns)?;
     let _g = session::lock(paths)?;
-    if !Session::is_current(paths, &session.id) {
+    if !Session::is_current(paths, &session.id) || exit_dns != paths.exit_dns()? {
         return Ok(SyncOutcome::Superseded);
+    }
+    if mode == "app" && exit_dns {
+        let cached;
+        let body = match &reply {
+            ConfigFetch::Changed { body, .. } => Some(body.as_slice()),
+            ConfigFetch::NotModified if remote_etag.is_some() => {
+                cached = crate::runtime::read_client_config(&paths.config())?;
+                Some(cached.as_slice())
+            }
+            _ => None,
+        };
+        if let Some(body) = body {
+            let config = serde_json::from_slice(body)?;
+            anyhow::ensure!(crate::runtime::extract(&config)?.resolver == crate::runtime::Resolver::Exit,
+                "the control plane did not provide exit DNS; update it before connecting");
+        }
     }
     match reply {
         ConfigFetch::NotModified if remote_etag.is_some() => Ok(SyncOutcome::Unchanged),

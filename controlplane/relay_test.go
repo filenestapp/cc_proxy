@@ -31,7 +31,7 @@ func TestRelayLineScopesVisitorsAndTracksAgentReadiness(t *testing.T) {
 	}
 	h := newAPI(s, testAdminToken, "", []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")})
 	ca := testCertPEM(t, true)
-	body := `{"name":"Singapore relay","region":"Singapore","server_addr":"relay.example.com","server_port":7003,"ca_pem":` + stringJSON(ca) + `,"auth_token":"relay-token-0123456789abcdef","proxy_name":"ccproxy-exit-relay"}`
+	body := `{"name":"Singapore relay","region":"Singapore","server_addr":"localhost","server_port":7003,"tls_server_name":"relay.example.com","ca_pem":` + stringJSON(ca) + `,"auth_token":"relay-token-0123456789abcdef","proxy_name":"ccproxy-exit-relay"}`
 	if rec := relayCall(h, http.MethodPut, "/admin/hosts/exit/relay", testAdminToken, body); rec.Code != 200 {
 		t.Fatalf("configure relay: HTTP %d %s", rec.Code, rec.Body)
 	}
@@ -79,6 +79,15 @@ func TestRelayLineScopesVisitorsAndTracksAgentReadiness(t *testing.T) {
 	code, alice, rawAlice := visitor(clientToken["alice"])
 	if code != 200 || alice.BindAddr != relayBindAddr || alice.BindPort != 20440 || alice.ExitState != "ready" {
 		t.Fatalf("ready visitor: HTTP %d %+v", code, alice)
+	}
+	strict := relayCall(h, http.MethodGet, "/v1/relay-route?exit_dns=1", clientToken["alice"], "")
+	if strict.Code != http.StatusOK {
+		t.Fatalf("exit DNS relay: HTTP %d", strict.Code)
+	}
+	var pinned deviceRelay
+	require(t, json.Unmarshal(strict.Body.Bytes(), &pinned))
+	if alice.ServerAddr != "localhost" || pinned.ServerAddr != "127.0.0.1" || pinned.TLSServerName != alice.TLSServerName {
+		t.Fatal("exit DNS must pin the relay address and retain its TLS identity")
 	}
 	code, bob, rawBob := visitor(clientToken["bob"])
 	if code != 200 || bob.BindPort != 20441 || bob.SecretKey == alice.SecretKey || bob.ProxyName == alice.ProxyName {

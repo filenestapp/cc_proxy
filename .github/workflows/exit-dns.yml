@@ -1,0 +1,41 @@
+name: Desktop exit DNS
+on:
+  pull_request:
+    paths:
+      - 'client/core/**'
+      - '.github/workflows/exit-dns.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-system-resolver:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the native resolver test
+        working-directory: client
+        run: |
+          cargo test --locked -p ccproxy-core --test macos_exit_dns --no-run --message-format=json |
+            jq -r 'select(.executable != null and .target.name == "macos_exit_dns") | .executable' > "$RUNNER_TEMP/dns-test"
+          test -s "$RUNNER_TEMP/dns-test"
+      - name: Check native resolution, upstream failure and restoration
+        run: |
+          set -euo pipefail
+          dev=$(/sbin/route -n get default | awk '/interface:/ {print $2; exit}')
+          sudo ifconfig lo0 alias 172.19.0.2 255.255.255.255
+          sudo /bin/sh -c 'echo $$ > "$1"; exec /usr/sbin/tcpdump -i "$2" -p -n -l "port 53"' sh "$RUNNER_TEMP/dns-capture.pid" "$dev" > "$RUNNER_TEMP/dns-capture" 2> "$RUNNER_TEMP/dns-capture-status" &
+          capture=$!
+          cleanup() {
+            if test -s "$RUNNER_TEMP/dns-capture.pid"; then sudo kill -INT "$(cat "$RUNNER_TEMP/dns-capture.pid")" || true; fi
+            wait "$capture" || true
+            sudo ifconfig lo0 -alias 172.19.0.2
+          }
+          trap cleanup EXIT
+          for i in {1..50}; do grep -q 'listening on' "$RUNNER_TEMP/dns-capture-status" && break; sleep 0.1; done
+          grep -q 'listening on' "$RUNNER_TEMP/dns-capture-status"
+          sudo env AIFREE_DISPOSABLE_DNS_TEST=1 "$(cat "$RUNNER_TEMP/dns-test")" --ignored
+          sleep 1
+          if grep -i 'aifree-dns-ci-' "$RUNNER_TEMP/dns-capture"; then exit 1; fi

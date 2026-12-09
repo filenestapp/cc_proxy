@@ -83,6 +83,8 @@ export default {
   connected_help: "Selected domains use the proxy.",
   disconnect_wait: "Waiting for the tunnel to stop.",
   connection_failed_help: "Check the connection and try again.",
+  exit_dns: "Use exit DNS",
+  exit_dns_hint: "Send system DNS through your exit while connected. Change while disconnected. Apps with their own secure DNS may use another resolver.",
   public_exit_ip: "Exit IP",
   exit_ip_checking: "Checking…",
   exit_ip_unavailable: "Could not verify",

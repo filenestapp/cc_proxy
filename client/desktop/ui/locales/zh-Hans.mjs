@@ -83,6 +83,8 @@ export default {
   connected_help: "命中规则的域名正在使用代理。",
   disconnect_wait: "正在等待隧道停止。",
   connection_failed_help: "请检查连接后重试。",
+  exit_dns: "使用出口机解析 DNS",
+  exit_dns_hint: "连接期间，系统 DNS 由出口机解析。断开后可更改。自带加密 DNS 的应用可能使用其他解析器。",
   public_exit_ip: "出口 IP",
   exit_ip_checking: "正在检测…",
   exit_ip_unavailable: "暂无法确认",

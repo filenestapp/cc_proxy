@@ -209,11 +209,15 @@ fn measure_route(
     session: &Session,
     route: RouteChoice,
     method: latency::TotalMethod,
+    exit_dns: bool,
 ) -> io::Result<Duration> {
     let reserved = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = reserved.local_addr()?.port();
     let scratch = tempfile::tempdir()?;
     let paths = Paths::new(Some(scratch.path().to_owned())).map_err(io::Error::other)?;
+    if exit_dns {
+        paths.set_exit_dns(true).map_err(io::Error::other)?;
+    }
     prepare_route_probe(&paths, session, route.preference, route.route_id, port)
         .map_err(io::Error::other)?;
     std::fs::remove_file(paths.session())?;
@@ -255,6 +259,10 @@ fn compare(app: &App) -> Result<Comparison, AppMessage> {
         .map(|(_, catalog)| catalog.clone())
         .unwrap_or_default();
     let method = latency::comparison_method(app, &session.id);
+    let exit_dns = app
+        .paths
+        .exit_dns()
+        .map_err(|error| AppMessage::OperationFailed(error.to_string()))?;
     let mut readings = Vec::new();
     for batch in choices(&catalog).chunks(PROBE_BATCH_SIZE) {
         if !current() {
@@ -268,7 +276,7 @@ fn compare(app: &App) -> Result<Comparison, AppMessage> {
                     let session = &session;
                     (
                         route,
-                        scope.spawn(move || measure_route(session, route, method)),
+                        scope.spawn(move || measure_route(session, route, method, exit_dns)),
                     )
                 })
                 .collect::<Vec<_>>();

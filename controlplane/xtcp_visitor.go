@@ -40,6 +40,7 @@ type deviceVisitor struct {
 	BindAddr      string `json:"bind_addr"`
 	BindPort      int    `json:"bind_port"`
 	ExitState     string `json:"exit_state"`
+	STUNAddress   string `json:"stun_address,omitempty"`
 }
 
 func (a *api) deviceXTCPVisitor(r *apiRequest) (response, error) {
@@ -94,6 +95,17 @@ func (a *api) deviceXTCPVisitor(r *apiRequest) (response, error) {
 	})
 	if err != nil || v == nil {
 		return noContent, err
+	}
+	if r.URL.Query().Get("exit_dns") == "1" {
+		v.ServerAddr, err = bootstrapAddress(ctx, v.ServerAddr)
+		if err != nil {
+			return response{}, err
+		}
+		stun, err := bootstrapAddress(ctx, "stun.easyvoip.com")
+		if err != nil {
+			return response{}, err
+		}
+		v.STUNAddress = stun + ":3478"
 	}
 	body, err := json.Marshal(v)
 	if err != nil {

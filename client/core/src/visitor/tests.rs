@@ -4,6 +4,7 @@ pub(crate) const CA: &str = "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIBAT
 
 pub(crate) fn spec() -> VisitorSpec {
     VisitorSpec {
+        stun_address: None,
         server_addr: "frps.example.com".into(),
         server_port: 7003,
         tls_server_name: "frps.example.com".into(),

@@ -25,6 +25,7 @@ fn real_frpc_accepts_the_rendered_visitor() {
     let pem = String::from_utf8(pem.stdout).unwrap();
     fs::write(&ca, &pem).unwrap();
     let spec = VisitorSpec {
+        stun_address: Some("192.0.2.1:3478".parse().unwrap()),
         server_addr: "frps.example.com".into(),
         server_port: 7003,
         tls_server_name: "frps.example.com".into(),

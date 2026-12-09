@@ -23,6 +23,8 @@ pub mod runtime;
 pub mod session;
 pub mod supervisor;
 pub mod sync;
+#[cfg(target_os = "macos")]
+pub mod macos_dns;
 pub mod sysdns;
 pub mod visitor;
 

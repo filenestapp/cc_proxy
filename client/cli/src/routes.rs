@@ -168,12 +168,18 @@ fn measure(
     method: TotalMethod,
     launcher: &Launcher,
     singbox: &Path,
+    exit_dns: bool,
 ) -> Result<Duration, ProbeError> {
     let setup_error = |error| ("route_setup", error);
     let reserved = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(setup_error)?;
     let scratch = tempfile::tempdir().map_err(setup_error)?;
     let paths = Paths::new(Some(scratch.path().to_owned()))
         .map_err(|error| setup_error(io::Error::other(error)))?;
+    if exit_dns {
+        paths
+            .set_exit_dns(true)
+            .map_err(|error| setup_error(io::Error::other(error)))?;
+    }
     prepare_route_probe(
         &paths,
         session,
@@ -225,6 +231,7 @@ fn test(
         TotalMethod::Https
     };
     let singbox = find_sidecar(None, "sing-box");
+    let exit_dns = paths.exit_dns()?;
     let launcher = Launcher {
         cli: executable()?,
         frpc: find_sidecar(None, "frpc"),
@@ -236,7 +243,7 @@ fn test(
             "The device session changed during the comparison."
         );
         let (state, ms, failed_at) = if route.ready {
-            match measure(session, &route, method, &launcher, &singbox) {
+            match measure(session, &route, method, &launcher, &singbox, exit_dns) {
                 Ok(duration) if duration <= probe::DEADLINE => (
                     "ok",
                     Some((duration.as_secs_f64() * 1000.).max(0.001)),

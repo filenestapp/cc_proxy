@@ -606,6 +606,12 @@ func (a *api) deviceRelayRoute(req *apiRequest) (response, error) {
 	if summary {
 		return ok(view, nil)
 	}
+	if req.URL.Query().Get("exit_dns") == "1" {
+		out.ServerAddr, err = bootstrapAddress(ctx, out.ServerAddr)
+		if err != nil {
+			return response{}, err
+		}
+	}
 	body, err := json.Marshal(out)
 	if err != nil {
 		return response{}, err

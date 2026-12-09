@@ -30,16 +30,24 @@ pub const FAKEIP_RANGE: &str = "198.18.0.0/15";
 pub const TUN_ADDRESS: &str = "172.19.0.1/30";
 const TUN_IPV6_ADDRESS: &str = "fdcc:50b5:6f77::1/126";
 pub(crate) const STUN_RULE_INDEX: usize = 2;
+const EXIT_DNS_ADDRESS: &str = "192.0.2.53";
 const FLOW: &str = "xtls-rprx-vision";
 const FINGERPRINTS: &[&str] = &["chrome", "firefox", "edge", "safari", "ios", "android", "random"];
 const MAX_CONFIG_BYTES: u64 = 1 << 20;
 const MAX_RULE_ITEMS: usize = 500;
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum DirectDns {
+pub enum Resolver {
+    Exit,
     Dhcp,
     Local,
     Udp(IpAddr),
+}
+
+impl Resolver {
+    fn tag(&self) -> &'static str {
+        if *self == Self::Exit { "exit-dns" } else { "direct-dns" }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +72,7 @@ pub struct TunnelSpec {
     pub process_paths: Vec<String>,
     pub block_quic: bool,
     pub stun: Option<StunPolicy>,
-    pub direct_dns: DirectDns,
+    pub resolver: Resolver,
 }
 
 // ---- protected runtime directory ------------------------------------------------------------------------
@@ -245,8 +253,10 @@ pub fn extract(v: &Value) -> Result<TunnelSpec> {
         bail!("config: process rule values must be non-empty text without control characters");
     }
 
-    // The dual-stack TUN and the STUN rule are an indivisible part of the policy.
-    let stun = if v.pointer("/inbounds/0/address/1").and_then(Value::as_str) == Some(TUN_IPV6_ADDRESS) {
+    // Legacy dual-stack configs always carry a STUN rule. Exit DNS also needs IPv6 when STUN is direct.
+    let exit_dns = v.pointer("/dns/final").and_then(Value::as_str) == Some("exit-dns");
+    let stun = if v.pointer("/inbounds/0/address/1").and_then(Value::as_str) == Some(TUN_IPV6_ADDRESS)
+        && (!exit_dns || v["route"]["rules"][STUN_RULE_INDEX]["protocol"] == "stun") {
         let rule = v["route"]["rules"].get(STUN_RULE_INDEX).ok_or_else(|| anyhow!("config: missing STUN rule"))?;
         if rule.get("network").and_then(Value::as_str) != Some("udp")
             || rule.get("protocol").and_then(Value::as_str) != Some("stun")
@@ -262,14 +272,15 @@ pub fn extract(v: &Value) -> Result<TunnelSpec> {
         None
     };
 
-    let dns = v.pointer("/dns/servers/1").ok_or_else(|| anyhow!("config: no direct DNS server"))?;
-    let direct_dns = match dns.get("type").and_then(|t| t.as_str()) {
-        Some("dhcp") => DirectDns::Dhcp,
-        Some("local") => DirectDns::Local,
-        Some("udp") => DirectDns::Udp(
+    let dns = v.pointer("/dns/servers/1").ok_or_else(|| anyhow!("config: missing DNS resolver"))?;
+    let resolver = match dns.get("type").and_then(|t| t.as_str()) {
+        Some("tcp") if exit_dns && server.parse::<IpAddr>().is_ok() => Resolver::Exit,
+        Some("dhcp") => Resolver::Dhcp,
+        Some("local") => Resolver::Local,
+        Some("udp") => Resolver::Udp(
             s(dns, "/server")?.parse().map_err(|_| anyhow!("config: direct DNS server must be an IP address"))?,
         ),
-        _ => bail!("config: unsupported direct DNS type"),
+        _ => bail!("config: unsupported DNS resolver or unpinned exit"),
     };
 
     Ok(TunnelSpec {
@@ -286,7 +297,7 @@ pub fn extract(v: &Value) -> Result<TunnelSpec> {
         process_paths,
         block_quic,
         stun,
-        direct_dns,
+        resolver,
     })
 }
 
@@ -301,11 +312,12 @@ fn with(mut base: Value, extra: Value) -> Value {
     base
 }
 
-fn direct_dns(spec: &TunnelSpec) -> Value {
-    match &spec.direct_dns {
-        DirectDns::Dhcp => json!({"type": "dhcp", "tag": "direct-dns"}),
-        DirectDns::Local => json!({"type": "local", "tag": "direct-dns"}),
-        DirectDns::Udp(ip) => json!({"type": "udp", "tag": "direct-dns", "server": ip.to_string()}),
+fn resolver(spec: &TunnelSpec) -> Value {
+    match &spec.resolver {
+        Resolver::Exit => json!({"type": "tcp", "tag": "exit-dns", "server": EXIT_DNS_ADDRESS, "detour": "egress"}),
+        Resolver::Dhcp => json!({"type": "dhcp", "tag": "direct-dns"}),
+        Resolver::Local => json!({"type": "local", "tag": "direct-dns"}),
+        Resolver::Udp(ip) => json!({"type": "udp", "tag": "direct-dns", "server": ip.to_string()}),
     }
 }
 
@@ -343,8 +355,8 @@ fn probe_config(spec: &TunnelSpec, outbound: Value) -> Value {
     json!({
         "log": {"disabled": true},
         "outbounds": [outbound],
-        "dns": {"servers": [direct_dns(spec)], "final": "direct-dns"},
-        "route": {"final": "egress", "auto_detect_interface": true, "default_domain_resolver": "direct-dns"}
+        "dns": {"servers": [resolver(spec)], "final": spec.resolver.tag()},
+        "route": {"final": "egress", "auto_detect_interface": true, "default_domain_resolver": spec.resolver.tag()}
     })
 }
 
@@ -357,7 +369,9 @@ pub fn render(spec: &TunnelSpec, cache_path: Option<&Path>) -> Value {
             continue;
         }
         dns_rules.push(json!({(kind): domains, "query_type": ["AAAA"], "action": "predefined", "rcode": "NOERROR"}));
-        dns_rules.push(json!({(kind): domains, "server": "fakeip"}));
+        let mut fake = json!({(kind): domains, "server": "fakeip"});
+        if spec.resolver == Resolver::Exit { fake["query_type"] = json!(["A"]); }
+        dns_rules.push(fake);
         matchers.push(json!({(kind): domains}));
     }
     matchers.push(json!({"ip_cidr": [FAKEIP_RANGE]}));
@@ -369,12 +383,18 @@ pub fn render(spec: &TunnelSpec, cache_path: Option<&Path>) -> Value {
     }
     let mut route_rules = vec![json!({"action": "sniff"}), json!({"protocol": "dns", "action": "hijack-dns"})];
     let mut addresses = vec![TUN_ADDRESS];
-    if let Some(policy) = spec.stun {
+    if spec.stun.is_some() || spec.resolver == Resolver::Exit {
         addresses.push(TUN_IPV6_ADDRESS);
+    }
+    if let Some(policy) = spec.stun {
         route_rules.push(match policy {
             StunPolicy::Proxy => json!({"network": "udp", "protocol": "stun", "outbound": "egress"}),
             StunPolicy::Reject => json!({"network": "udp", "protocol": "stun", "action": "reject"}),
         });
+    }
+    if spec.resolver == Resolver::Exit {
+        route_rules.push(json!({"port": 53, "action": "hijack-dns"}));
+        route_rules.push(json!({"port": 853, "outbound": "egress"}));
     }
     if spec.block_quic {
         for m in &matchers {
@@ -388,18 +408,20 @@ pub fn render(spec: &TunnelSpec, cache_path: Option<&Path>) -> Value {
     if let Some(p) = cache_path {
         cache["path"] = json!(p.display().to_string());
     }
+    let mut tun = json!({"type": "tun", "tag": "tun-in", "address": addresses, "auto_route": true,
+                         "stack": "mixed", "strict_route": true});
+    if spec.resolver == Resolver::Exit { tun["dns_mode"] = "hijack".into(); }
     json!({
         "log": {"level": "warn", "timestamp": true},
-        "inbounds": [{"type": "tun", "tag": "tun-in", "address": addresses, "auto_route": true, "stack": "mixed",
-                      "strict_route": true}],
+        "inbounds": [tun],
         "outbounds": [
             egress_outbound(spec),
             {"type": "direct", "tag": "direct"}
         ],
         "route": {"rules": route_rules, "final": "direct", "auto_detect_interface": true,
-                  "default_domain_resolver": "direct-dns", "find_process": true},
-        "dns": {"servers": [{"type": "fakeip", "tag": "fakeip", "inet4_range": FAKEIP_RANGE}, direct_dns(spec)],
-                "rules": dns_rules, "final": "direct-dns"},
+                  "default_domain_resolver": spec.resolver.tag(), "find_process": true},
+        "dns": {"servers": [{"type": "fakeip", "tag": "fakeip", "inet4_range": FAKEIP_RANGE}, resolver(spec)],
+                "rules": dns_rules, "final": spec.resolver.tag()},
         "experimental": {"cache_file": cache}
     })
 }

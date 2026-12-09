@@ -1,4 +1,4 @@
-"""Validate the exit-local DNS challenge over the active authenticated sing-box outbound."""
+"""Check exit DNS and the exit-local RTT responder over the authenticated outbound."""
 
 import os
 import struct
@@ -18,8 +18,8 @@ def challenge(pipe, name):
     return reply
 
 
-if __name__ == "__main__":
-    pipe = subprocess.Popen(
+def connect(destination):
+    return subprocess.Popen(
         [
             "/bin/lab/sing-box",
             "-c",
@@ -28,20 +28,32 @@ if __name__ == "__main__":
             "connect",
             "--outbound",
             "egress",
-            "192.0.2.254:53053",
+            destination,
         ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
     )
-    try:
-        import signal
 
-        signal.alarm(5)
+if __name__ == "__main__":
+    import signal
+
+    signal.alarm(5)
+    pipe = connect("192.0.2.254:53053")
+    try:
+
         for _ in range(2):
             reply = challenge(pipe, b"\x03rtt\x06aifree\x07invalid\x00")
             assert reply[3] & 15 == 0 and reply[-4:] == bytes([192, 0, 2, 42])
         other = challenge(pipe, b"\x07example\x03org\x00")
         assert other[3] & 15 == 5, "other names must be refused before system DNS"
+    finally:
+        pipe.kill()
+        pipe.wait()
+
+    pipe = connect("192.0.2.53:53")
+    try:
+        reply = challenge(pipe, b"\x09localhost\x00")
+        assert reply[3] & 15 == 0 and reply[-4:] == bytes([127, 0, 0, 1]), "exit DNS must resolve while RTT is enrolled"
     finally:
         pipe.kill()
         pipe.wait()
