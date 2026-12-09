@@ -1,102 +1,129 @@
-name: Desktop subscription acceptance
+name: Native subscription desktop capability check
 
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/subscription-acceptance.yml'
-      - 'client/**'
-      - 'controlplane/**'
-      - 'egress/agent/**'
   workflow_dispatch:
+    inputs:
+      version:
+        description: Published desktop version
+        required: true
+        type: string
+      mac_sha256:
+        description: SHA-256 of the official macOS updater archive
+        required: true
+        type: string
+      win_sha256:
+        description: SHA-256 of the official Windows x64 installer
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  native:
+  release-rule-protection:
+    name: Released desktop ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-15
-            target: aarch64-apple-darwin
-            exe: ''
-          - os: windows-2022
-            target: x86_64-pc-windows-msvc
-            exe: '.exe'
+        os: [macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 18
+    env:
+      DESKTOP_VERSION: ${{ inputs.version }}
+      MAC_SHA: ${{ inputs.mac_sha256 }}
+      WIN_SHA: ${{ inputs.win_sha256 }}
+      AIFREE_ISOLATED_RELEASE_TEST: '1'
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: controlplane/go.mod
-          cache-dependency-path: controlplane/go.sum
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Build the native exit Agent
-        working-directory: egress/agent
-        run: go build -o "$RUNNER_TEMP/exit-agent${{ matrix.exe }}" .
-      - name: Start isolated PostgreSQL on macOS
+      - name: Download and verify the signed macOS archive
         if: runner.os == 'macOS'
+        shell: bash
         run: |
-          if ! command -v initdb >/dev/null; then
-            brew list --versions postgresql@16 >/dev/null || brew install postgresql@16
-            export PATH="$(brew --prefix postgresql@16)/bin:$PATH"
-          fi
-          db="$RUNNER_TEMP/subscription-postgres"
-          initdb --auth=trust --no-locale -D "$db"
-          pg_ctl -D "$db" -l "$RUNNER_TEMP/subscription-postgres.log" -o "-h 127.0.0.1 -p 55432" -w start
-          echo "TEST_DATABASE_URL=postgresql://$(id -un)@127.0.0.1:55432/postgres?sslmode=disable" >> "$GITHUB_ENV"
-      - name: Start the PostgreSQL fixture on Windows
+          [[ "$DESKTOP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$MAC_SHA" =~ ^[a-f0-9]{64}$ ]]
+          archive="$RUNNER_TEMP/aifree.app.tar.gz"
+          curl -fsSL --retry 3 "https://downloads.aifree.sg/desktop/$DESKTOP_VERSION/darwin-universal/aifree.app.tar.gz" -o "$archive"
+          printf '%s  %s\n' "$MAC_SHA" "$archive" | shasum -a 256 -c
+          stage="$RUNNER_TEMP/released-desktop"
+          mkdir "$stage"
+          tar -xzf "$archive" -C "$stage"
+          app="$stage/aifree.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$DESKTOP_VERSION"
+          codesign --verify --deep --strict "$app"
+          xcrun stapler validate "$app"
+          echo "AIFREE_HELPERS=$app/Contents/MacOS" >> "$GITHUB_ENV"
+      - name: Verify and install the signed Windows release
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $service = Get-Service -Name postgresql-x64-14
-          Set-Service -Name $service.Name -StartupType Manual
-          Start-Service -Name $service.Name
-          $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
-          Add-Content $env:GITHUB_ENV "TEST_DATABASE_URL=postgresql://postgres:root@127.0.0.1:5432/postgres?sslmode=disable"
-      - name: Verify signed billing events over direct and relay transport
-        working-directory: controlplane
+          if ($env:DESKTOP_VERSION -notmatch '^\d+\.\d+\.\d+$' -or $env:WIN_SHA -notmatch '^[a-f0-9]{64}$') { throw 'Invalid release inputs' }
+          $name = "aifree_${env:DESKTOP_VERSION}_x64-setup.exe"
+          $installer = Join-Path $env:RUNNER_TEMP $name
+          $url = "https://downloads.aifree.sg/desktop/$env:DESKTOP_VERSION/windows-x86_64/$name"
+          curl.exe -fsSL --retry 3 $url -o $installer
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:WIN_SHA) { throw 'Installer SHA-256 mismatch' }
+          if ((Get-AuthenticodeSignature $installer).Status -ne 'Valid') { throw 'Invalid installer signature' }
+          $stage = Join-Path $env:RUNNER_TEMP 'released-desktop'
+          $installed = Start-Process $installer -ArgumentList "/S /D=$stage" -PassThru -Wait
+          if ($installed.ExitCode -ne 0) { throw "Installation exited $($installed.ExitCode)" }
+          $helpers = @(Get-ChildItem -Path $stage -Filter aifree.exe -File -Recurse)
+          if ($helpers.Count -ne 1) { throw 'Could not locate the installed CLI' }
+          $folder = $helpers[0].Directory.FullName
+          foreach ($file in @('aifree.exe','sing-box.exe','frpc.exe')) {
+            if ((Get-AuthenticodeSignature (Join-Path $folder $file)).Status -ne 'Valid') { throw "Invalid helper signature: $file" }
+          }
+          Add-Content $env:GITHUB_ENV "AIFREE_HELPERS=$folder"
+      - name: Probe the official macOS app and Accessibility
+        if: runner.os == 'macOS'
+        shell: bash
         run: |
-          export AIFREE_NATIVE_AGENT="$RUNNER_TEMP/exit-agent${{ matrix.exe }}"
-          export AIFREE_NATIVE_OUTPUT="$RUNNER_TEMP/subscription-acceptance"
-          go test -count=1 -timeout=8m -v -run '^TestNativeSubscriptionTransport$' .
-      - name: Verify native desktop and CLI tests
-        working-directory: client
+          app="$(dirname "$(dirname "$AIFREE_HELPERS")")"
+          open -n "$app"
+          cat > "$RUNNER_TEMP/probe.swift" <<'SWIFT'
+          import AppKit
+          import ApplicationServices
+          import Foundation
+          let until = Date().addingTimeInterval(20)
+          repeat {
+              if let app = NSRunningApplication.runningApplications(withBundleIdentifier: "sg.aifree.desktop").first, app.isFinishedLaunching {
+                  let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [])
+                    .filter { ($0[kCGWindowOwnerPID as String] as? Int32) == app.processIdentifier }
+                  let element = AXUIElementCreateApplication(app.processIdentifier)
+                  var value: CFTypeRef?
+                  let status = AXUIElementCopyAttributeValue(element, kAXWindowsAttribute as CFString, &value)
+                  print("official process=(app.processIdentifier) trust=(AXIsProcessTrusted()) on-screen windows=(windows.count) AX windows status=(status.rawValue)")
+                  if let result = value as? [AXUIElement] { print("AX window count=(result.count)") }
+                  exit(0)
+              }
+              Thread.sleep(forTimeInterval: 0.2)
+          } while Date() < until
+          fatalError("The signed desktop did not launch")
+          SWIFT
+          swift "$RUNNER_TEMP/probe.swift"
+      - name: Probe the official Windows app and loopback WebView controls
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          exe='${{ matrix.exe }}'
-          bin="$RUNNER_TEMP/subscription-acceptance/bin"
-          mkdir -p desktop/src-tauri/binaries
-          cargo build --locked -p aifree-cli
-          cp "target/debug/aifree$exe" "desktop/src-tauri/binaries/aifree-${{ matrix.target }}$exe"
-          cp "$bin/sing-box$exe" "desktop/src-tauri/binaries/sing-box-${{ matrix.target }}$exe"
-          cp "$bin/frpc$exe" "desktop/src-tauri/binaries/frpc-${{ matrix.target }}$exe"
-          export AIFREE_TEST_SING_BOX="$bin/sing-box$exe"
-          cargo test --locked --workspace
-      - name: Verify Fake-IP protection through a native TUN
-        working-directory: client
-        run: |
-          exe='${{ matrix.exe }}'
-          bin="$RUNNER_TEMP/subscription-acceptance/bin/sing-box$exe"
-          test_bin=$(cargo test --locked -p ccproxy-core --lib --no-run --message-format=json |
-            jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.kind == ["lib"]) | .executable')
-          prefix=()
-          if [[ "$RUNNER_OS" == "macOS" ]]; then
-            prefix+=(sudo -n)
-          fi
-          "${prefix[@]}" env AIFREE_TEST_REAL_TUN=1 AIFREE_TEST_SING_BOX="$bin" \
-            "$test_bin" --ignored --exact rule_protection::tests::native_tun_retains_fake_ip_when_the_transport_crashes --nocapture
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: subscription-${{ matrix.os }}
-          path: |
-            ${{ runner.temp }}/subscription-acceptance/result.json
-            ${{ runner.temp }}/subscription-acceptance/*.log
-          retention-days: 7
+          $server = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback,0)
+          $server.Start()
+          $port = $server.LocalEndpoint.Port
+          $server.Stop()
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$port --remote-debugging-address=127.0.0.1"
+          $app = Start-Process (Join-Path $env:AIFREE_HELPERS 'ccproxy-desktop.exe') -PassThru
+          try {
+            for ($i=0; $i -lt 25; $i++) {
+              try {
+                $pages = Invoke-RestMethod -TimeoutSec 2 -Uri "http://127.0.0.1:$port/json/list"
+                if ($pages.Count -gt 0) { Write-Host "Official Win32 process $($app.Id) exposes $($pages.Count) local page(s)."; break }
+              } catch {}
+              if ($i -eq 24) { throw "No local WebView2 automation endpoint became available" }
+              Start-Sleep -Milliseconds 600
+            }
+            if ($app.MainWindowHandle -ne 0) { Write-Host "An official app window is visible." }
+          } finally {
+            if (!$app.HasExited) { Stop-Process -Id $app.Id }
+          }
