@@ -1,0 +1,40 @@
+name: Pilot 125 Windows ARM64 build
+
+on:
+  push:
+    branches: [codex/125-windows-client-build]
+    paths: [.github/workflows/pilot-125-windows-build.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify source provenance and install Rust
+        run: |
+          test "$(git rev-parse HEAD^)" = 66581a3718d50159494a1a599ead27241053c8d3
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/pilot-125-windows-build.yml
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-pc-windows-msvc
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch pinned sidecars
+        run: desktop/scripts/fetch-binaries.sh aarch64-pc-windows-msvc
+      - name: Build the qualification installer
+        working-directory: client/desktop/src-tauri
+        run: npx --yes @tauri-apps/cli@2.12.6 build --target aarch64-pc-windows-msvc --bundles nsis -- --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: issue-125-windows-arm64-pr156
+          path: client/target/aarch64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 7
