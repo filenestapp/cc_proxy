@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>aifree</title>
 <link rel="stylesheet" href="./environment.css">
+<link rel="stylesheet" href="./topology.css">
 <script>
   const appearance = (() => {
     const key = "aifree.appearance";
@@ -32,211 +33,148 @@
   })();
 </script>
 <style>
+  /* Brand palette: brand/README.md. Coral is the brand accent; green means connected or healthy. */
   :root {
     color-scheme: light;
-    --bg: #f3f6fa; --panel: #fff; --ink: #172638; --muted: #52647a; --line: #cbd6e2;
-    --accent: #146650; --accent-ink: #fff; --accent-soft: #e0f2eb; --accent-hover: #0c503e;
-    --warn: #805412; --warn-soft: #faf0d9; --bad: #a52c46; --bad-soft: #fbe9ee;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --bg: #faf7f2; --panel: #fff; --surface-2: #f3efe7; --ink: #14213d; --muted: #5b6577; --faint: #8c93a1; --line: #e7e3da;
+    --accent: #f2643d; --accent-ink: #14213d; --accent-text: #c2451f; --accent-hover: #e8552c;
+    --on: #2e8a57; --on-tint: #edf6f0; --on-line: #cfe6d7;
+    --ok: #2e8a57; --ok-soft: #e3f2e9;
+    --warn: #8a5a12; --warn-soft: #f8eedb; --bad: #b4233c; --bad-soft: #fbe7ea;
+    --track: #dcd7cc; --knob: #fff; --tile: #14213d; --glyph: #f2643d;
+    --shadow: 0 1px 2px rgba(20, 33, 61, .05), 0 0 0 1px rgba(20, 33, 61, .06);
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
   }
   :root[data-theme="dark"] {
     color-scheme: dark;
-    --bg: #0d1522; --panel: #172333; --ink: #edf3f8; --muted: #a7b8cb; --line: #334559;
-    --accent: #76dfb6; --accent-ink: #10291f; --accent-soft: #193a34; --accent-hover: #a5f0d3;
-    --warn: #f5ca80; --warn-soft: #392f24; --bad: #ffa4ae; --bad-soft: #402630;
+    --bg: #0b1426; --panel: #14213d; --surface-2: #1a2947; --ink: #f5f1ea; --muted: #b9c0ce; --faint: #7f8aa0; --line: #22325a;
+    --accent: #f2643d; --accent-ink: #14213d; --accent-text: #f58a6a; --accent-hover: #f57a56;
+    --on: #3fae72; --on-tint: #132b2e; --on-line: rgba(92, 201, 138, .38);
+    --ok: #5cc98a; --ok-soft: #173a2e;
+    --warn: #f0c27a; --warn-soft: #33291c; --bad: #ff8b95; --bad-soft: #3a1c2a;
+    --track: #2a3a60; --knob: #f5f1ea; --tile: #f2643d; --glyph: #14213d;
+    --shadow: 0 0 0 1px #1f2e52;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
   ::selection { background: var(--accent); color: var(--accent-ink); }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  main { padding: 0 22px 22px; max-width: 520px; margin-inline: auto; }
-  .app-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 66px; padding: 8px 0; border-bottom: 1px solid var(--line); margin-bottom: 20px; }
-  .brand { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 680; white-space: nowrap; }
-  .brand svg { color: var(--accent); flex: none; }
-  h1, h2, p, dl { margin: 0; }
-  h1 { font-size: 25px; line-height: 1.15; letter-spacing: -.025em; }
-  h2 { font-size: 15px; letter-spacing: -.01em; }
-  input, button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
-  input { width: 100%; min-height: 40px; padding: 7px 9px; }
-  input::placeholder { color: var(--muted); opacity: 1; }
-  button { cursor: pointer; }
-  button:disabled { opacity: .55; cursor: default; }
-  button.primary { min-height: 43px; width: 100%; background: var(--accent); border-color: var(--accent); font-weight: 680; color: var(--accent-ink); }
-  button.primary:not(:disabled):hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-  button.primary.on { background: var(--accent-soft); color: var(--accent); }
-  button.primary.on:not(:disabled):hover { background: var(--panel); border-color: var(--accent); }
-  .dns-preference { display: flex; align-items: center; gap: 8px; font-weight: 600; }
-  .dns-preference input { width: 18px; min-height: 18px; height: 18px; margin: 0; padding: 0; }
-  .dns-note { font-size: 0.83rem; margin: 5px 0 0; color: var(--muted); }
-  .preferences { display: flex; align-items: center; flex: none; gap: 8px; }
-  .preference-symbols { position: absolute; width: 0; height: 0; pointer-events: none; }
-  .preference-menu { position: relative; }
-  .preference-trigger {
-    display: flex; align-items: center; justify-content: center; gap: 6px;
-    min-width: 36px; min-height: 34px; padding: 0 8px; list-style: none; cursor: pointer;
-    color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  h1, h2, h3, p, dl { margin: 0; }
+  input, button { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 0; background: none; padding: 0; }
+  button:disabled { opacity: .5; cursor: default; }
+  input {
+    width: 100%; min-height: 42px; padding: 8px 12px; border: 0; border-radius: 10px;
+    background: var(--panel); box-shadow: inset 0 0 0 1px var(--line);
   }
-  .preference-trigger::-webkit-details-marker { display: none; }
-  .preference-trigger:hover, .preference-menu[open] .preference-trigger {
-    color: var(--accent); border-color: var(--accent);
+  input:focus { outline: none; box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+  input::placeholder { color: var(--faint); opacity: 1; }
+  .num { font-family: var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+  .ui-icon { width: 18px; height: 18px; flex: none; }
+  .symbols { position: absolute; width: 0; height: 0; pointer-events: none; }
+  [hidden] { display: none !important; }
+
+  button.primary {
+    display: flex; align-items: center; justify-content: center; width: 100%; min-height: 44px; border-radius: 11px;
+    background: var(--accent); color: var(--accent-ink); font-weight: 650; font-size: 15px;
   }
-  .preference-icon { display: block; width: 17px; height: 17px; flex: none; }
-  .preference-flag {
-    display: block; width: 19px; height: 13px; flex: none; border-radius: 2px;
-    outline: 1px solid var(--line); outline-offset: -1px; overflow: hidden;
+  button.primary:not(:disabled):hover { background: var(--accent-hover); }
+  .button {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 0 12px;
+    border-radius: 9px; background: var(--surface-2); color: var(--ink); font-size: 13px; font-weight: 600; white-space: nowrap;
   }
-  .preference-options {
-    position: absolute; z-index: 5; inset-inline-end: 0; top: calc(100% + 7px);
-    min-width: 150px; width: max-content; padding: 4px;
-    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
-  }
-  .preference-option {
-    display: grid; grid-template-columns: 19px 1fr 12px; align-items: center; gap: 9px;
-    width: 100%; min-height: 34px; padding: 4px 8px; border: 0; background: transparent;
-    text-align: start; font-size: 13px; white-space: nowrap;
-  }
-  .preference-option:hover, .preference-option[aria-checked="true"] {
-    color: var(--accent); background: var(--accent-soft);
-  }
-  .preference-option:focus-visible { outline-offset: -2px; }
-  .preference-option[aria-checked="true"]::after {
-    content: ""; width: 5px; height: 9px; justify-self: center;
-    border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-1px) rotate(45deg);
-  }
-  .fields { display: grid; gap: 12px; margin: 17px 0; }
-  .field label { font-weight: 600; font-size: 13px; display: block; margin-bottom: 4px; }
-  .field small { color: var(--muted); font-weight: 400; }
-  .field-hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
-  .password-field { position: relative; }
-  .password-field input { padding-right: 45px; }
-  .password-field button { position: absolute; inset: 3px 3px 3px auto; display: grid; place-items: center; width: 36px; border: 0; background: transparent; color: var(--muted); }
-  .password-field button:hover { color: var(--accent); }
-  .password-field button[aria-pressed=true] { color: var(--accent); }
-  .detail, .note { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
-  .note { margin-top: 12px; }
-  .status { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 16px; }
-  .status-icon { display: grid; place-items: center; width: 42px; height: 42px; flex: none; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); color: var(--muted); }
-  .status[data-state=running] .status-icon { color: var(--accent); background: var(--accent-soft); border-color: transparent; }
-  .status[data-state=connecting] .status-icon { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
-  .status[data-state=failed] .status-icon { color: var(--bad); background: var(--bad-soft); border-color: transparent; }
-  .status .detail { margin-top: 4px; }
-  .exit-ip { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 21px; padding: 14px 0; border-block: 1px solid var(--line); }
-  .exit-ip output { color: var(--muted); font-size: 13px; text-align: right; overflow-wrap: anywhere; }
-  .exit-ip output[data-verified=true] { color: var(--accent); font: 13px/1.6 var(--mono); background: var(--accent-soft); border-radius: 6px; padding: 2px 7px; }
-  .account { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 5px 8px; margin: 13px 0; }
-  .account dt { color: var(--muted); font-size: 12px; }
-  .account dd { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
-  .session-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  .session-actions[data-signed-in=true] { margin-top: 0; border-top: 1px solid var(--line); padding-top: 7px; }
-  #logout { min-height: 34px; border: 0; background: transparent; color: var(--accent); font-size: 13px; white-space: nowrap; padding: 6px 0; text-decoration: underline; text-underline-offset: 3px; }
-  .update-card { display: grid; gap: 8px; margin: 0 0 16px; padding: 13px; background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 11px; }
-  .update-card h2 { color: var(--accent); }
-  .update-card p { color: var(--muted); }
-  .update-actions { display: flex; justify-content: flex-end; align-items: center; gap: 12px; }
-  .update-actions button { min-height: 34px; padding: 5px 10px; font-weight: 620; }
-  .update-actions .link { border: 0; background: transparent; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
-  .notice { margin-top: 12px; border-radius: 8px; padding: 8px 10px; font-size: 13px; background: var(--warn-soft); color: var(--warn); overflow-wrap: anywhere; }
+  .button:not(:disabled):hover { background: color-mix(in srgb, var(--surface-2) 80%, var(--ink) 8%); }
+  .button.primary-small { background: var(--accent); color: var(--accent-ink); }
+  .button.primary-small:not(:disabled):hover { background: var(--accent-hover); }
+  .button .ui-icon { width: 14px; height: 14px; }
+  .text-button { min-height: 28px; color: var(--accent-text); font-size: 13px; font-weight: 600; }
+  .text-button:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
+
+  .notice { margin-top: 10px; border-radius: 9px; padding: 8px 11px; font-size: 13px; background: var(--warn-soft); color: var(--warn); overflow-wrap: anywhere; }
   .notice.bad { background: var(--bad-soft); color: var(--bad); }
   .notice:empty { display: none; }
   .diagnostics { color: var(--muted); margin-top: 8px; font-size: 12px; }
   .diagnostics summary { cursor: pointer; }
   .diagnostics p { margin-top: 4px; font-family: var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-  [hidden] { display: none !important; }
+  .detail { color: var(--muted); font-size: 13px; }
+  #loading { padding: 24px 4px; }
+
+  /* Sign in */
+  .login { flex: 1; display: flex; flex-direction: column; padding: 0 20px 4px; }
+  .login-spacer { flex: 1; min-height: 12px; }
+  .login-mark { display: block; width: 56px; height: 56px; margin: 0 auto; }
+  .login h1 { margin-top: 16px; text-align: center; font-size: 22px; letter-spacing: -.01em; }
+  .login-tagline { margin-top: 4px; text-align: center; color: var(--muted); font-size: 13px; }
+  .fields { display: grid; gap: 14px; margin: 22px 0 20px; }
+  .field label { display: block; margin-bottom: 5px; color: var(--muted); font-size: 12px; font-weight: 600; }
+  .field-hint { color: var(--faint); font-size: 12px; margin-top: 5px; }
+  .password-field { position: relative; }
+  .password-field input { padding-right: 44px; }
+  .password-field button { position: absolute; inset: 3px 3px 3px auto; display: grid; place-items: center; width: 38px; color: var(--faint); border-radius: 8px; }
+  .password-field button:hover, .password-field button[aria-pressed=true] { color: var(--ink); }
+  #login-err:not(.bad) { background: none; color: var(--ok); text-align: center; padding: 0; font-size: 12px; }
+  .login-advanced { margin-top: 14px; }
+  .login-advanced > summary {
+    display: flex; align-items: center; justify-content: center; gap: 4px; list-style: none; cursor: pointer;
+    color: var(--muted); font-size: 12px;
+  }
+  .login-advanced > summary::-webkit-details-marker { display: none; }
+  .login-advanced > summary::after {
+    content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0;
+    transform: translateY(-2px) rotate(45deg); transition: transform .15s;
+  }
+  .login-advanced[open] > summary::after { transform: translateY(1px) rotate(225deg); }
+  .login-advanced .field { margin-top: 10px; }
+  .login .note { margin-top: 12px; text-align: center; color: var(--faint); font-size: 11px; }
 </style>
+<link rel="stylesheet" href="./dashboard.css">
 </head>
 <body>
-<svg class="preference-symbols" width="0" height="0" aria-hidden="true">
+<svg class="symbols" width="0" height="0" aria-hidden="true">
   <defs>
-    <symbol id="preference-globe" viewBox="0 0 24 24">
-      <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-        <circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><ellipse cx="12" cy="12" rx="4" ry="9"/>
-      </g>
-    </symbol>
-    <symbol id="preference-system" viewBox="0 0 24 24">
-      <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/>
-      </g>
-    </symbol>
-    <symbol id="preference-light" viewBox="0 0 24 24">
-      <g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-        <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2m10-10h-2M4 12H2m17.1-7.1-1.4 1.4M6.3 17.7l-1.4 1.4m14.2 0-1.4-1.4M6.3 6.3 4.9 4.9"/>
-      </g>
-    </symbol>
-    <symbol id="preference-dark" viewBox="0 0 24 24">
-      <path fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M20.9 14.1A8.8 8.8 0 0 1 9.9 3.1 9 9 0 1 0 20.9 14.1Z"/>
-    </symbol>
-    <pattern id="preference-en-stars" width="3.8" height="3.2" patternUnits="userSpaceOnUse">
-      <circle cx=".9" cy=".8" r=".47" fill="#fff"/><circle cx="2.8" cy="2.4" r=".47" fill="#fff"/>
-    </pattern>
-    <symbol id="preference-flag-en" viewBox="0 0 30 20">
-      <rect width="30" height="20" fill="#B31942"/>
-      <path d="M0 2.3h30M0 5.38h30M0 8.46h30M0 11.54h30M0 14.62h30M0 17.69h30" stroke="#fff" stroke-width="1.54"/>
-      <rect width="12.6" height="10.77" fill="#0A3161"/><rect width="12.6" height="10.77" fill="url(#preference-en-stars)"/>
-    </symbol>
-    <symbol id="preference-flag-zh" viewBox="0 0 30 20">
-      <rect width="30" height="20" fill="#DE2910"/>
-      <g fill="#FFDE00">
-        <path d="m5 2.2.672 2.069h2.176l-1.76 1.279.672 2.069L5 6.338 3.24 7.617l.672-2.069-1.76-1.279h2.176Z"/>
-        <path d="m9.4 2 .32.61.68-.1-.48.49.31.6-.61-.28-.5.48.08-.68-.61-.3.67-.13Zm2.1 2.2.03.68.64.25-.65.19-.04.69-.4-.55-.66.17.39-.55-.37-.57.64.2Zm.06 2.8-.14.67.6.34-.68.1-.14.67-.31-.61-.68.07.49-.48-.3-.62.61.3ZM9.5 9.4l.08.68.67.16-.62.29.06.68-.48-.5-.64.28.33-.6-.46-.51.69.12Z"/>
-      </g>
-    </symbol>
+    <symbol id="dashboard-back" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="dashboard-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="dashboard-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v3h3M4 13a8 8 0 0 0 14.6 4.5M20 20v-3h-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="dashboard-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="dashboard-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="dashboard-pulse" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="dashboard-sign-out" viewBox="0 0 24 24"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="dashboard-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></g></symbol>
+    <symbol id="dashboard-eye" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/></g></symbol>
+    <!-- aifree mark, brand/aifree-icon.svg. Tile and glyph colours swap in dark mode per the brand kit. -->
+    <symbol id="brand-tile" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="var(--tile)"/><circle cx="28" cy="38" r="10.5" fill="none" stroke="var(--glyph)" stroke-width="6"/><path d="M39 30V49" fill="none" stroke="var(--glyph)" stroke-width="6" stroke-linecap="round"/><circle cx="39" cy="18" r="4.5" fill="var(--glyph)"/></symbol>
+    <!-- Wordmark, brand/aifree-wordmark.svg, drawn in the current text colour with the coral i-dot. -->
+    <symbol id="brand-word" viewBox="0 8 112 42"><g fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round"><circle cx="11" cy="37" r="8"/><path d="M19 29V45M31 29V45M43 45V20a7 7 0 0 1 7-7h3M37 29h13M59 45V38c0-5 4-9 10-9M73 37h16a8 8 0 1 0-2.34 5.66M93 37h16a8 8 0 1 0-2.34 5.66"/></g><circle cx="31" cy="17" r="4" fill="#f2643d"/></symbol>
   </defs>
 </svg>
-<main>
+<div class="app-shell" id="app-shell" data-drawer="false" data-network="false">
+<main class="main-pane" id="main-pane">
   <header class="app-header">
-    <div class="brand">
-      <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7l-1.6 1.6M14 11a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.7l1.6-1.6"/></svg>
-      aifree
+    <button class="icon-button" id="settings-back" type="button" aria-label="Back" data-i18n-label="environment_back" hidden><svg class="ui-icon" aria-hidden="true"><use href="#dashboard-back"/></svg></button>
+    <h1 class="settings-heading" id="settings-title" data-i18n="settings" hidden>Settings</h1>
+    <button class="icon-button" id="environment-back" type="button" aria-label="Back" data-i18n-label="environment_back" hidden><svg class="ui-icon" aria-hidden="true"><use href="#dashboard-back"/></svg></button>
+    <h1 class="settings-heading" id="environment-title" tabindex="-1" data-i18n="environment_check" hidden>Network check</h1>
+    <button id="environment-run" class="button environment-retry" type="button" data-i18n="environment_retry" hidden>Run again</button>
+    <div class="brand" id="app-brand" role="img" aria-label="aifree">
+      <svg class="brand-tile" aria-hidden="true"><use href="#brand-tile"/></svg>
+      <svg class="brand-word" aria-hidden="true"><use href="#brand-word"/></svg>
     </div>
-    <div class="preferences">
-      <details id="language" class="preference-menu">
-        <summary class="preference-trigger" aria-label="Language" aria-haspopup="menu" aria-expanded="false">
-          <svg class="preference-icon" aria-hidden="true"><use href="#preference-globe"/></svg>
-          <svg class="preference-flag" aria-hidden="true"><use id="active-language-flag" href="#preference-flag-en"/></svg>
-        </summary>
-        <div class="preference-options" role="menu" aria-label="Language" data-i18n-label="language">
-          <button class="preference-option" type="button" role="menuitemradio" tabindex="-1" data-value="system" aria-checked="true">
-            <svg class="preference-icon" aria-hidden="true"><use href="#preference-system"/></svg><span data-i18n="system">System</span>
-          </button>
-          <button class="preference-option" type="button" role="menuitemradio" tabindex="-1" data-value="en" aria-checked="false">
-            <svg class="preference-flag" aria-hidden="true"><use href="#preference-flag-en"/></svg><span lang="en" data-i18n="english">English</span>
-          </button>
-          <button class="preference-option" type="button" role="menuitemradio" tabindex="-1" data-value="zh-Hans" aria-checked="false">
-            <svg class="preference-flag" aria-hidden="true"><use href="#preference-flag-zh"/></svg><span lang="zh-Hans" data-i18n="simplified_chinese"></span>
-          </button>
-        </div>
-      </details>
-      <details id="appearance" class="preference-menu">
-        <summary class="preference-trigger" aria-label="Appearance" aria-haspopup="menu" aria-expanded="false">
-          <svg class="preference-icon" aria-hidden="true"><use id="active-appearance-icon" href="#preference-system"/></svg>
-        </summary>
-        <div class="preference-options" role="menu" aria-label="Appearance" data-i18n-label="appearance">
-          <button class="preference-option" type="button" role="menuitemradio" tabindex="-1" data-value="system" aria-checked="true">
-            <svg class="preference-icon" aria-hidden="true"><use href="#preference-system"/></svg><span data-i18n="system">System</span>
-          </button>
-          <button class="preference-option" type="button" role="menuitemradio" tabindex="-1" data-value="light" aria-checked="false">
-            <svg class="preference-icon" aria-hidden="true"><use href="#preference-light"/></svg><span data-i18n="light">Light</span>
-          </button>
-          <button class="preference-option" type="button" role="menuitemradio" tabindex="-1" data-value="dark" aria-checked="false">
-            <svg class="preference-icon" aria-hidden="true"><use href="#preference-dark"/></svg><span data-i18n="dark">Dark</span>
-          </button>
-        </div>
-      </details>
-    </div>
+    <span class="header-spacer" id="header-spacer"></span>
+    <button class="icon-button" id="settings-open" type="button" aria-label="Settings" data-i18n-label="settings" aria-controls="settings-page">
+      <svg class="ui-icon" aria-hidden="true"><use href="#dashboard-gear"/></svg>
+    </button>
   </header>
 
   <p id="loading" class="detail" role="status">Loading session…</p>
-  <section id="update-card" class="update-card" hidden aria-labelledby="update-title">
-    <h2 id="update-title" data-i18n="update_available">Update available</h2>
-    <p id="update-detail"></p>
-    <p id="update-error" class="notice bad" role="status"></p>
-    <div class="update-actions">
-      <button id="update-later" class="link" type="button" data-i18n="update_later">Later</button>
-      <button id="update-install" type="button" data-i18n="update_install">Install and restart</button>
-    </div>
-  </section>
-  <form id="login" hidden novalidate>
-    <h1 data-i18n="sign_in">Sign in</h1>
+  <form id="login" class="login" hidden novalidate>
+    <div class="login-spacer"></div>
+    <svg class="login-mark" aria-hidden="true"><use href="#brand-tile"/></svg>
+    <h1 data-i18n="sign_in_title">Sign in to aifree</h1>
+    <p class="login-tagline" data-i18n="sign_in_tagline">Use your aifree account.</p>
     <div class="fields">
       <div class="field">
         <label for="username" data-i18n="username">Username</label>
@@ -247,14 +185,9 @@
         <div class="password-field">
           <input id="password" name="password" type="password" autocomplete="current-password" required data-required-message="password_required">
           <button id="show-password" type="button" aria-label="Show password" aria-pressed="false" data-i18n-label="show_password">
-            <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/></svg>
+            <svg class="ui-icon" aria-hidden="true"><use href="#dashboard-eye"/></svg>
           </button>
         </div>
-      </div>
-      <div class="field">
-        <label for="device"><span data-i18n="device_name">Device name</span> <small data-i18n="optional">(optional)</small></label>
-        <input id="device" name="device" placeholder="This computer" aria-describedby="device-hint">
-        <p class="field-hint" id="device-hint" data-i18n="device_name_hint">Up to 64 characters without spaces or slashes.</p>
       </div>
     </div>
     <button class="primary" id="login-btn" type="submit">Sign in</button>
@@ -263,52 +196,175 @@
       <summary data-i18n="technical_details">Technical details</summary>
       <p id="login-details-text"></p>
     </details>
+    <details class="login-advanced" id="login-advanced">
+      <summary data-i18n="advanced_options">Advanced: device name</summary>
+      <div class="field">
+        <label for="device"><span data-i18n="device_name">Device name</span> <small data-i18n="optional">(optional)</small></label>
+        <input id="device" name="device" placeholder="This computer" aria-describedby="device-hint">
+        <p class="field-hint" id="device-hint" data-i18n="device_name_hint">Up to 64 characters without spaces or slashes.</p>
+      </div>
+    </details>
+    <div class="login-spacer"></div>
     <p class="note" data-i18n="credential_note">This app saves a revocable device credential after sign-in.</p>
   </form>
 
   <section id="home" hidden>
-    <div class="status" id="connection-status">
-      <span class="status-icon">
-        <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7l-1.6 1.6M14 11a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.7l1.6-1.6"/></svg>
-      </span>
-      <div role="status"><h1 id="state-title">Disconnected</h1><p class="detail" id="state-sub"></p></div>
+    <div class="hero" id="hero" data-state="stopped">
+      <div class="hero-copy">
+        <span class="hero-label" data-i18n="proxy_connection">Proxy connection</span>
+        <b class="hero-title" id="state-title" role="status">Disconnected</b>
+        <p class="hero-sub" id="state-sub"></p>
+      </div>
+      <button class="switch" id="toggle" type="button" role="switch" aria-checked="false" aria-describedby="state-title" data-i18n-label="proxy_connection"><span class="switch-knob" aria-hidden="true"></span></button>
+      <div class="verdict" id="verdict" data-tone="idle">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="verdict-text"></span>
+        <output id="service-claude" class="num"></output>
+      </div>
+      <div class="hero-actions" id="hero-actions" hidden>
+        <button type="button" id="route-retry" class="button primary-small" data-i18n="route_retry">Retry</button>
+        <button type="button" id="route-direct" class="button" data-i18n="switch_to_direct">Use direct</button>
+        <button type="button" id="route-network" class="button" data-i18n="environment_check">Network check</button>
+      </div>
     </div>
-    <button class="primary" id="toggle" type="button">Connect</button>
     <div class="notice" id="msg" role="status"></div>
-    <details id="home-details" class="diagnostics" hidden>
-      <summary data-i18n="technical_details">Technical details</summary>
-      <p id="home-details-text"></p>
-    </details>
-    <section class="exit-ip" aria-labelledby="exit-ip-heading">
-      <h2 id="exit-ip-heading" data-i18n="public_exit_ip">Public exit IP</h2>
-      <output id="v-public-exit">—</output>
+    <button type="button" id="connection-details" class="text-button connection-details" data-i18n="technical_details" hidden>Technical details</button>
+
+    <button class="route-row" id="route-choice" type="button" aria-expanded="false" aria-controls="route-drawer">
+      <span class="route-row-label" data-i18n="route_choice">Route</span>
+      <b id="route-choice-name"></b>
+      <span class="tag" id="route-kind" hidden></span>
+      <svg class="ui-icon route-row-chevron" aria-hidden="true"><use href="#dashboard-chevron"/></svg>
+    </button>
+
+    <section id="topology" class="map-card" aria-label="Live link topology" data-i18n-label="route_topology">
+      <div class="route-plot" id="route-plot" data-active="false">
+        <div class="route-map-frame" id="route-map-frame" hidden>
+          <svg class="route-map" id="route-map" viewBox="0 0 360 164" role="img" data-i18n-label="route_map_label"></svg>
+        </div>
+        <button type="button" id="route-test" class="icon-button map-refresh" aria-label="Test latency" data-i18n-label="route_test"><svg class="ui-icon" aria-hidden="true"><use href="#dashboard-refresh"/></svg></button>
+      </div>
+      <dl class="stats" id="route-stats" hidden>
+        <div><dt data-i18n="public_exit_ip">Exit IP</dt><dd><output id="v-public-exit"></output></dd></div>
+        <div><dt data-i18n="route_exit_area">Exit region</dt><dd id="v-exit-area"></dd></div>
+        <div><dt id="route-total-label"></dt><dd><output id="route-total" class="num"></output></dd></div>
+      </dl>
     </section>
-    <label class="dns-preference"><input id="exit-dns" type="checkbox" aria-describedby="exit-dns-hint"><span data-i18n="exit_dns">Use exit DNS</span></label>
-    <p class="dns-note" id="exit-dns-hint" data-i18n="exit_dns_hint"></p>
-    <dl class="account">
-      <dt data-i18n="account">Account</dt><dd id="v-user">—</dd>
-      <dt data-i18n="device">Device</dt><dd id="v-device">—</dd>
-    </dl>
-  </section>
-  <footer id="session-actions" class="environment-entry session-actions">
-    <button id="environment-open" class="environment-link" aria-controls="environment-page" type="button" data-i18n="environment_check">Environment check</button>
-    <button id="logout" type="button" hidden>Sign out</button>
-  </footer>
-  <section id="environment-page" aria-labelledby="environment-title" hidden>
-    <div class="environment-actions">
-      <button id="environment-back" class="environment-link environment-back" type="button" data-i18n="environment_back">Back</button>
-      <button id="environment-run" class="environment-retry" type="button" data-i18n="environment_retry">Run again</button>
+
+    <div class="others" id="route-services" aria-label="AI services" data-i18n-label="route_services">
+      <span class="service" data-service="chatgpt"><i class="dot" aria-hidden="true"></i>ChatGPT <output id="service-chatgpt" class="num"></output></span>
+      <span class="service" data-service="gemini"><i class="dot" aria-hidden="true"></i>Gemini <output id="service-gemini" class="num"></output></span>
+      <span class="service" data-service="grok"><i class="dot" aria-hidden="true"></i>Grok <output id="service-grok" class="num"></output></span>
+      <span class="route-tested" id="route-tested" role="status"></span>
     </div>
-    <h1 id="environment-title" tabindex="-1" data-i18n="environment_check">Environment check</h1>
-    <p class="environment-note" data-i18n="environment_note">Netcheck compares network paths using observed addresses, system language, time zone and timings. Local network settings stay on this device.</p>
-    <p id="environment-status" class="environment-status" role="status" aria-live="polite"></p>
-    <div id="environment-results"></div>
+    <p class="others last-test" id="last-test" hidden></p>
+  </section>
+
+  <section id="settings-page" class="settings-page" aria-labelledby="settings-title" hidden>
+    <section class="settings-group" id="settings-account" aria-labelledby="settings-account-title" hidden>
+      <h2 id="settings-account-title" data-i18n="settings_account">Account info</h2>
+      <div class="settings-list">
+        <div class="setting-row account-row">
+          <span class="avatar" id="v-avatar" aria-hidden="true"></span>
+          <dl class="setting-copy">
+            <dt class="visually-hidden" data-i18n="account">Account</dt><dd class="account-name" id="v-user">—</dd>
+            <dt class="visually-hidden" data-i18n="device">Device</dt><dd class="account-device" id="v-device">—</dd>
+          </dl>
+        </div>
+      </div>
+    </section>
+    <section class="settings-group" aria-labelledby="settings-network-title">
+      <h2 id="settings-network-title" data-i18n="settings_network">Network</h2>
+      <div class="settings-list">
+        <label class="setting-row" id="exit-dns-row" hidden>
+          <span class="setting-copy">
+            <b id="exit-dns-label" data-i18n="exit_dns">Use exit DNS</b>
+            <small id="exit-dns-hint" data-i18n="exit_dns_hint"></small>
+          </span>
+          <input id="exit-dns" type="checkbox" aria-labelledby="exit-dns-label" aria-describedby="exit-dns-hint">
+        </label>
+        <button id="environment-open" class="setting-row setting-action" aria-controls="environment-page" type="button">
+          <svg class="ui-icon setting-icon" aria-hidden="true"><use href="#dashboard-pulse"/></svg>
+          <span class="setting-copy"><b data-i18n="environment_check">Environment check</b><small data-i18n="settings_environment_hint">Network, DNS and exit checks</small></span>
+          <svg class="ui-icon setting-chevron" aria-hidden="true"><use href="#dashboard-chevron"/></svg>
+        </button>
+        <details id="home-details" class="diagnostics" hidden>
+          <summary data-i18n="technical_details">Technical details</summary>
+          <p id="home-details-text"></p>
+        </details>
+      </div>
+    </section>
+    <section class="settings-group" aria-labelledby="settings-preferences-title">
+      <h2 id="settings-preferences-title" data-i18n="settings_preferences">Preferences</h2>
+      <div class="settings-list">
+        <div class="setting-row"><span data-i18n="appearance">Appearance</span>
+          <div class="segmented" id="appearance" role="radiogroup" aria-label="Appearance" data-i18n-label="appearance">
+            <button type="button" role="radio" data-value="system" data-i18n="system">System</button>
+            <button type="button" role="radio" data-value="light" data-i18n="light">Light</button>
+            <button type="button" role="radio" data-value="dark" data-i18n="dark">Dark</button>
+          </div>
+        </div>
+        <div class="setting-row"><span data-i18n="language">Language</span>
+          <div class="segmented" id="language" role="radiogroup" aria-label="Language" data-i18n-label="language">
+            <button type="button" role="radio" data-value="system" data-i18n="system">System</button>
+            <button type="button" role="radio" data-value="zh-Hans" lang="zh-Hans" data-i18n="simplified_chinese"></button>
+            <button type="button" role="radio" data-value="en" lang="en" data-i18n="english">English</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="settings-group" aria-labelledby="settings-update-title">
+      <h2 id="settings-update-title" data-i18n="settings_updates">Version and updates</h2>
+      <div class="settings-list">
+        <div class="setting-row">
+          <span class="setting-copy"><span><span data-i18n="settings_version">Current version</span> <code id="desktop-version" class="num">—</code></span><small id="update-check-status" class="settings-check-status" role="status"></small></span>
+          <button class="text-button" id="update-check" type="button" data-i18n="settings_check_update">Check for updates</button>
+        </div>
+        <section id="update-card" class="update-card" hidden aria-labelledby="update-title">
+          <h3 id="update-title" data-i18n="update_available">Update available</h3>
+          <p id="update-detail"></p>
+          <p id="update-error" class="notice bad" role="status"></p>
+          <div class="update-actions">
+            <button id="update-later" class="button" type="button" data-i18n="update_later">Later</button>
+            <button id="update-install" class="button primary-small" type="button" data-i18n="update_install">Install and restart</button>
+          </div>
+        </section>
+      </div>
+    </section>
+    <div class="settings-list" id="logout-group" hidden>
+      <button id="logout" class="setting-row setting-action danger" type="button"><svg class="ui-icon" aria-hidden="true"><use href="#dashboard-sign-out"/></svg><span id="logout-label" data-i18n="sign_out">Sign out</span></button>
+    </div>
+  </section>
+  <section id="environment-page" aria-labelledby="environment-title" hidden>
+    <div class="environment-overview">
+      <p class="environment-note" data-i18n="environment_note">HTTPS timings include connection setup.</p>
+      <p id="environment-status" class="environment-status" role="status" aria-live="polite"></p>
+    </div>
+    <div class="environment-views" id="environment-views" role="group" aria-label="Network check views" data-i18n-label="environment_views">
+      <button type="button" aria-pressed="true" aria-controls="environment-results" data-view="overview" data-i18n="environment_overview">Overview</button>
+      <button type="button" aria-pressed="false" aria-controls="environment-results" data-view="risk" data-i18n="environment_safety">Exit security</button>
+      <button type="button" aria-pressed="false" aria-controls="environment-results" data-view="network" data-i18n="environment_dns_udp">DNS / UDP</button>
+    </div>
+    <div id="environment-results" data-view="overview"></div>
   </section>
 </main>
+<aside class="route-drawer" id="route-drawer" aria-labelledby="route-drawer-title" hidden>
+  <header>
+    <h2 id="route-drawer-title" data-i18n="route_drawer">Choose a route</h2>
+    <button type="button" class="button" id="route-test-all"><svg class="ui-icon" aria-hidden="true"><use href="#dashboard-refresh"/></svg><span id="route-test-all-label" data-i18n="route_test_all">Test all routes</span></button>
+    <button class="icon-button" id="route-drawer-close" type="button" data-i18n-label="route_drawer_close"><svg class="ui-icon" aria-hidden="true"><use href="#dashboard-close"/></svg></button>
+  </header>
+  <p id="route-sort"></p>
+  <ul id="route-options"></ul>
+  <p id="route-compare-error" class="notice bad" role="status"></p>
+</aside>
+</div>
 <script type="module">
 import { createEnvironmentPage } from "./environment.mjs";
 import { messages, resolveLanguage } from "./locale.mjs";
-import { createPreferenceMenu } from "./preferences.mjs";
+import { createSegmented } from "./preferences.mjs";
+import { renderTopology } from "./topology.mjs";
+import { createRouteDrawer } from "./routes.mjs";
 
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -320,25 +376,34 @@ import { createPreferenceMenu } from "./preferences.mjs";
   let languagePreference = "system", activeLanguage, readingSystemLanguage = false;
   let view, pending = "", operationError = null, stopping = false, revision = 0;
   let availableUpdate = null, updateError = "", updateBusy = false, updateDismissed = false;
-  let loadingFailed = false;
+  let loadingFailed = false, settingsOpen = false, desktopInfo = null;
+  let updateChecking = false, updateChecked = false;
 
   const STATES = {
-    stopped: ["disconnected", "connect_help"],
-    starting: ["connecting", "connect_wait"],
-    connecting: ["connecting", "connect_wait"],
-    running: ["connected", "connected_help"],
-    failed: ["connection_failed", "connection_failed_help"],
+    stopped: "disconnected",
+    starting: "connecting",
+    connecting: "connecting",
+    running: "connected",
+    failed: "connection_failed",
+  };
+  const HELP = {
+    stopped: "connect_help",
+    connecting: "connect_wait",
+    stopping: "disconnect_wait",
+    running: "connected_help",
+    failed: "connection_failed_help",
   };
 
   const t = (key) => messages[activeLanguage][key] ?? messages.en.operation_failed;
   const environment = createEnvironmentPage({ invoke, translate: t, onNavigate: render });
-  const languageMenu = createPreferenceMenu($("language"), (value) => {
+  const routes = createRouteDrawer({ invoke, translate: t, select: (choice) => run("set_route_preference", choice) });
+  const languageControl = createSegmented($("language"), (value) => {
     languagePreference = value;
     try { localStorage.setItem(languageKey, value); } catch { /* Keep the in-memory selection. */ }
     applyLanguage();
     readSystemLanguages();
   });
-  const appearanceMenu = createPreferenceMenu($("appearance"), (value) => {
+  const appearanceControl = createSegmented($("appearance"), (value) => {
     appearance.select(value);
     syncPreferences();
   });
@@ -348,10 +413,8 @@ import { createPreferenceMenu } from "./preferences.mjs";
   };
 
   function syncPreferences() {
-    languageMenu.update(languagePreference, t("language"));
-    appearanceMenu.update(appearance.value, t("appearance"));
-    $("active-language-flag").setAttribute("href", activeLanguage === "zh-Hans" ? "#preference-flag-zh" : "#preference-flag-en");
-    $("active-appearance-icon").setAttribute("href", "#preference-" + appearance.value);
+    languageControl.update(languagePreference);
+    appearanceControl.update(appearance.value);
   }
 
   function applyLanguage() {
@@ -404,6 +467,18 @@ import { createPreferenceMenu } from "./preferences.mjs";
   function renderUpdate() {
     const card = $("update-card");
     const visible = Boolean(availableUpdate || updateError) && !updateDismissed;
+    const offer = Boolean(availableUpdate) && !updateDismissed;
+    $("settings-open").dataset.update = String(offer);
+    const settingsLabel = t(offer ? "settings_update_available" : "settings");
+    $("settings-open").setAttribute("aria-label", settingsLabel);
+    $("settings-open").title = settingsLabel;
+    text("desktop-version", desktopInfo?.version || "—");
+    $("update-check").disabled = !desktopInfo?.updates_enabled || updateBusy || updateChecking;
+    $("update-check").hidden = Boolean(desktopInfo && !desktopInfo.updates_enabled);
+    text("update-check", t(updateChecking ? "settings_checking_update" : "settings_check_update"));
+    text("update-check-status", desktopInfo && !desktopInfo.updates_enabled ? t("settings_updates_disabled")
+      : updateChecked && !availableUpdate && !updateError ? t("settings_up_to_date") : "");
+
     card.hidden = !visible;
     if (!visible) return;
     text("update-detail", availableUpdate
@@ -417,63 +492,88 @@ import { createPreferenceMenu } from "./preferences.mjs";
     $("update-later").disabled = updateBusy;
   }
 
+  function showSettings(open) {
+    settingsOpen = open;
+    routes.close();
+    render();
+    $("main-pane").scrollTop = 0;
+    $(open ? "settings-back" : "settings-open").focus({ preventScroll: true });
+  }
+
   function render() {
     renderUpdate();
-    text("loading", t(loadingFailed ? "loading_failed" : "loading"));
     const inspecting = environment.isOpen();
-    const actions = $("session-actions");
-    actions.hidden = inspecting;
-    actions.dataset.signedIn = String(Boolean(view?.signed_in));
-    $("logout").hidden = !view?.signed_in;
-    $("loading").hidden = inspecting || Boolean(view);
-    if (!view || inspecting) {
-      $("login").hidden = true;
-      $("home").hidden = true;
-      return;
-    }
+    const settings = settingsOpen && !inspecting;
+    const mainScreen = !settings && !inspecting;
+    const network = String(inspecting);
+    if ($("app-shell").dataset.network !== network) $("app-shell").dataset.network = network;
+    $("settings-page").hidden = !settings;
+    $("settings-title").hidden = !settings;
+    $("settings-back").hidden = !settings;
+    $("environment-title").hidden = !inspecting;
+    $("environment-back").hidden = !inspecting;
+    $("environment-run").hidden = !inspecting;
+    $("app-brand").hidden = !mainScreen || !view?.signed_in;
+    $("header-spacer").hidden = inspecting;
+    $("settings-open").hidden = settings || inspecting;
+    text("loading", t(loadingFailed ? "loading_failed" : "loading"));
+    $("loading").hidden = !mainScreen || Boolean(view);
+    $("login").hidden = !mainScreen || !view || view.signed_in;
+    $("home").hidden = !mainScreen || !view?.signed_in;
+    $("settings-account").hidden = !view?.signed_in;
+    $("exit-dns-row").hidden = !view?.signed_in;
+    $("logout-group").hidden = !view?.signed_in;
+    if (!mainScreen) routes.close();
+    if (!view) return;
+
     const v = view;
     const state = v.tunnel;
     const on = v.want_connected || state === "running";
     if (!on) stopping = false;
-    $("login").hidden = v.signed_in;
-    $("home").hidden = !v.signed_in;
     $("login-btn").disabled = Boolean(pending);
     text("login-btn", t(pending === "login" ? "signing_in" : "sign_in"));
+    routes.render(v, Boolean(pending || stopping));
     if (!v.signed_in) {
       $("device").placeholder = v.device || t("this_computer");
       const notice = operationError || v.message;
       showNotice("login-err", "login-details", notice);
       $("login-err").classList.toggle("bad", Boolean(notice && notice.key !== "signed_out"));
+      $("home-details").hidden = true;
       return;
     }
 
-    const [title, sub] = STATES[state] || STATES.stopped;
     const connecting = pending === "connect";
     const disconnecting = pending === "disconnect" || stopping;
-    $("connection-status").dataset.state = connecting ? "connecting" : state;
-    text("state-title", t(connecting ? "connecting" : disconnecting ? "disconnecting" : title));
-    text("state-sub", t(connecting ? "connect_wait" : disconnecting ? "disconnect_wait" : sub));
-    $("toggle").classList.toggle("on", on || disconnecting);
-    text("toggle", t(connecting ? "connecting" : disconnecting ? "disconnecting" : on ? "disconnect" : "connect"));
-    $("toggle").disabled = Boolean(pending || stopping || (!v.has_assignment && !on));
+    const shown = disconnecting ? "stopping" : connecting ? "connecting"
+      : state === "starting" ? "connecting" : STATES[state] ? state : "stopped";
+    const toggle = $("toggle");
+    toggle.dataset.state = shown;
+    $("hero").dataset.state = shown;
+    toggle.setAttribute("aria-checked", String(!disconnecting && (on || connecting)));
+    toggle.disabled = Boolean(pending || stopping || (!v.has_assignment && !on));
+    text("state-title", t(connecting ? "connecting" : disconnecting ? "disconnecting" : STATES[state] || "disconnected"));
+    text("state-sub", t(HELP[shown]));
     $("logout").disabled = Boolean(pending);
-    text("logout", t(pending === "logout" ? "signing_out" : "sign_out"));
+    text("logout-label", t(pending === "logout" ? "signing_out" : "sign_out"));
+
+    const failed = shown === "failed";
+    const relayRequested = v.route?.requested && v.route.requested !== "direct";
+    $("hero-actions").hidden = !failed;
+    $("verdict").hidden = failed;
+    $("route-retry").disabled = Boolean(pending || stopping);
+    $("route-direct").hidden = !relayRequested;
+    $("route-direct").disabled = Boolean(pending || stopping);
 
     text("v-user", v.login_username || "—");
     text("v-device", v.device || "—");
     $("exit-dns").checked = Boolean(v.exit_dns);
-    $("exit-dns").disabled = Boolean(pending || v.want_connected || v.tunnel === "running" || stopping);
-    const exit = disconnecting || pending === "logout" ? null : v.public_exit;
-    $("v-public-exit").dataset.verified = String(exit?.state === "verified");
-    const exitText = {
-      verified: exit?.ip,
-      checking: t("exit_ip_checking"),
-      unavailable: t("exit_ip_unavailable"),
-    };
-    text("v-public-exit", exitText[exit?.state] ?? "—");
+    $("exit-dns").disabled = Boolean(pending || on || stopping);
+    text("v-avatar", (v.login_username || "?").trim().charAt(0).toUpperCase());
+    if (mainScreen) renderTopology(v, pending, stopping, t, activeLanguage);
     const notice = operationError || v.message || (!v.has_assignment ? { key: "no_egress_assigned" } : null);
     showNotice("msg", "home-details", notice, connecting || disconnecting ? "" : v.tunnel_message);
-    $("msg").classList.toggle("bad", Boolean(operationError));
+    $("msg").classList.toggle("bad", Boolean(operationError || state === "failed"));
+    $("connection-details").hidden = $("home-details").hidden;
   }
 
   async function refresh(online) {
@@ -506,6 +606,7 @@ import { createPreferenceMenu } from "./preferences.mjs";
         showPassword(false);
       }
       if (command === "disconnect") stopping = true;
+      if (command === "logout" && !view.signed_in) settingsOpen = false;
     } catch (error) {
       operationError = error;
     } finally {
@@ -514,7 +615,10 @@ import { createPreferenceMenu } from "./preferences.mjs";
     }
   }
 
-  async function checkForUpdate() {
+  async function checkForUpdate(manual = false) {
+    if (updateChecking) return;
+    updateChecking = true;
+    renderUpdate();
     try {
       availableUpdate = await invoke("check_for_update");
       updateError = "";
@@ -522,6 +626,8 @@ import { createPreferenceMenu } from "./preferences.mjs";
       updateError = String(error);
     }
     await syncUpdateState();
+    updateChecked ||= manual;
+    updateChecking = false;
     render();
   }
 
@@ -582,6 +688,7 @@ import { createPreferenceMenu } from "./preferences.mjs";
   } catch { /* Storage may be unavailable. */ }
   window.addEventListener("languagechange", readSystemLanguages);
   window.addEventListener("focus", readSystemLanguages);
+  window.addEventListener("resize", () => render());
   applyLanguage();
   readSystemLanguages();
 
@@ -598,6 +705,8 @@ import { createPreferenceMenu } from "./preferences.mjs";
       const key = checkLoginInput(input);
       input.dataset.validationError = key;
       input.setCustomValidity(key ? t(key) : "");
+      // The device field sits in a collapsed section; open it so the browser can point at the problem.
+      if (key && input.id === "device") $("login-advanced").open = true;
       if (!input.reportValidity()) return;
     }
     run("login", {
@@ -609,9 +718,31 @@ import { createPreferenceMenu } from "./preferences.mjs";
   $("toggle").addEventListener("click", () => run(view.want_connected || view.tunnel === "running" ? "disconnect" : "connect"));
   $("exit-dns").addEventListener("change", () => run("set_exit_dns", { enabled: $("exit-dns").checked }));
   $("logout").addEventListener("click", () => run("logout"));
-  $("update-install").addEventListener("click", () => availableUpdate ? installUpdate() : checkForUpdate());
+  $("settings-open").addEventListener("click", () => showSettings(true));
+  $("settings-back").addEventListener("click", () => showSettings(false));
+  $("connection-details").addEventListener("click", () => {
+    showSettings(true);
+    if (!$("home-details").hidden) {
+      $("home-details").open = true;
+      $("home-details").querySelector("summary").focus();
+    }
+  });
+  $("route-retry").addEventListener("click", () => {
+    const relay = view.route?.requested && view.route.requested !== "direct";
+    if (relay && view.want_connected) run("set_route_preference", routes.selection());
+    else run("connect");
+  });
+  $("route-direct").addEventListener("click", () => run("set_route_preference", { preference: "direct", routeId: null }));
+  $("route-test").addEventListener("click", async () => {
+    $("route-test").disabled = true;
+    try { await invoke("test_route_latency"); await refresh(false); }
+    catch (error) { operationError = error; render(); }
+  });
+  $("update-check").addEventListener("click", () => checkForUpdate(true));
+  $("update-install").addEventListener("click", () => availableUpdate ? installUpdate() : checkForUpdate(true));
   $("update-later").addEventListener("click", deferUpdate);
 
+  void invoke("desktop_info").then((info) => { desktopInfo = info; renderUpdate(); }).catch(() => {});
   refresh(true);
   checkForUpdate();
   setTimeout(checkForUpdate, 15000);

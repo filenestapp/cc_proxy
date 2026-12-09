@@ -56,6 +56,10 @@ $FrpcExe = Join-Path $App 'frpc.exe'
 $FrpcConf = Join-Path $Data 'frpc.toml'
 $FrpCa = Join-Path $Data 'frp-ca.pem'
 $FrpcTask = 'CCProxyExitFrpc'
+$RelayTask = 'CCProxyExitRelayFrpc'
+$RelayConf = Join-Path $Data 'relay-frpc.toml'
+$RelayCa = Join-Path $Data 'relay-ca.pem'
+$RelayCtl = Join-Path $App 'relay-frpc-control.ps1'
 $FrpcFirewallRule = 'aifree exit node frpc (XTCP)'
 $FrpcAdminPort = 9097                                     # frpc's admin API on loopback, for the agent's XTCP sync
 $FrpcAdminSecret = Join-Path $State 'frpc-admin.secret'
@@ -122,7 +126,7 @@ function Set-RestrictedAcl([string]$Path, [bool]$UsersRead) {
 }
 
 function Stop-ExitNode {
-    foreach ($task in @($TaskName, $FrpcTask)) {
+    foreach ($task in @($TaskName, $FrpcTask, $RelayTask)) {
         if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) {
             Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
         }
@@ -157,13 +161,13 @@ function Add-FrpcAdmin([string]$Text) {
     return $Text + "`n" + $block
 }
 
-# A host that left the XTCP transport (or an uninstall): remove frpc's task, firewall rule, binary and credentials.
+# Remove XTCP registration material. The relay uses the same verified executable.
 function Remove-Frpc {
     if (Get-ScheduledTask -TaskName $FrpcTask -ErrorAction SilentlyContinue) {
         Unregister-ScheduledTask -TaskName $FrpcTask -Confirm:$false
     }
     Get-NetFirewallRule -DisplayName $FrpcFirewallRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    foreach ($f in @($FrpcExe, (Join-Path $App 'frpc.sha256'), $FrpcConf, $FrpCa, $FrpcAdminSecret, (Join-Path $State 'xtcp-state.json'),
+    foreach ($f in @($FrpcConf, $FrpCa, $FrpcAdminSecret, (Join-Path $State 'xtcp-state.json'),
             (Join-Path $State 'frpc-confirmed.toml'), (Join-Path $State 'frpc-confirmed-ca.pem'), (Join-Path $State 'frpc-previous.toml'),
             (Join-Path $State 'frpc-previous-ca.pem'), (Join-Path $State 'frpc-candidate.toml'))) {
         if (Test-Path -LiteralPath $f) { Remove-Item -Force -LiteralPath $f }
@@ -177,6 +181,9 @@ function Remove-ExitNode {
     }
     Get-NetFirewallRule -DisplayName $FirewallRule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     Remove-Frpc
+    if (Get-ScheduledTask -TaskName $RelayTask -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName $RelayTask -Confirm:$false
+    }
     foreach ($dir in @($App, $Data)) { if (Test-Path $dir) { Remove-Item -Recurse -Force $dir } }
     Say "removed the scheduled tasks, the firewall rules, $App and $Data (including the agent token and any frpc credentials)."
     Say 'the host still exists in the control plane: rotate its token or delete it in the console.'
@@ -307,27 +314,28 @@ function Install-ExitNode {
         if ($xtcp.Status -eq 200) {
             $ca = Get-ControlPlaneText "$cp/install/xtcp/ca.pem" $token
             if ($ca.Status -ne 200 -or -not $ca.Text) { Fail 'cannot read the CA for frps; nothing was changed' }
-            $frpcAsset = $FrpcAssets[$platform]
-            $frpcMarker = Join-Path $App 'frpc.sha256'
-            if ((Test-Path $FrpcExe) -and (Test-Path $frpcMarker) -and ((Get-Content -LiteralPath $frpcMarker -TotalCount 1) -eq $frpcAsset.Sha256)) {
-                Say "frpc $FrpcVersion already installed"
-            } else {
-                Say "downloading frpc $FrpcVersion ($platform)"
-                $base = $FrpcBaseUrl
-                if ($env:CCPROXY_EXIT_FRPC_BASE_URL) { $base = $env:CCPROXY_EXIT_FRPC_BASE_URL }  # still digest-checked
-                if (-not $base.StartsWith('https://')) { Fail 'frpc must be downloaded over https' }
-                $frpZip = Join-Path $work $frpcAsset.File
-                Invoke-WebRequest -UseBasicParsing -Uri "$base/$($frpcAsset.File)" -OutFile $frpZip
-                if (-not (Test-Sha256 $frpZip $frpcAsset.Sha256)) { Fail 'frpc SHA-256 does not match the pinned digest; nothing was changed' }
-                Expand-Archive -LiteralPath $frpZip -DestinationPath (Join-Path $work 'frp') -Force
-                $frpcNew = Join-Path $work ('frp\' + [IO.Path]::GetFileNameWithoutExtension($frpcAsset.File) + '\frpc.exe')
-                if (-not (Test-Path $frpcNew)) { Fail "frpc.exe missing from $($frpcAsset.File)" }
-            }
             Say 'transport: XTCP (frpc proxy for sing-box; direct connections only, no relay)'
         } elseif ($xtcp.Status -eq 204) {
-            Say 'transport: public entry (no frpc)'
+            Say 'direct transport: public entry'
         } else {
             Fail "the control plane answered HTTP $($xtcp.Status) for the transport settings; nothing was changed"
+        }
+
+        $frpcAsset = $FrpcAssets[$platform]
+        $frpcMarker = Join-Path $App 'frpc.sha256'
+        if ((Test-Path $FrpcExe) -and (Test-Path $frpcMarker) -and ((Get-Content -LiteralPath $frpcMarker -TotalCount 1) -eq $frpcAsset.Sha256)) {
+            Say "frpc $FrpcVersion already installed"
+        } else {
+            Say "downloading frpc $FrpcVersion ($platform)"
+            $base = $FrpcBaseUrl
+            if ($env:CCPROXY_EXIT_FRPC_BASE_URL) { $base = $env:CCPROXY_EXIT_FRPC_BASE_URL }  # still digest-checked
+            if (-not $base.StartsWith('https://')) { Fail 'frpc must be downloaded over https' }
+            $frpZip = Join-Path $work $frpcAsset.File
+            Invoke-WebRequest -UseBasicParsing -Uri "$base/$($frpcAsset.File)" -OutFile $frpZip
+            if (-not (Test-Sha256 $frpZip $frpcAsset.Sha256)) { Fail 'frpc SHA-256 does not match the pinned digest; nothing was changed' }
+            Expand-Archive -LiteralPath $frpZip -DestinationPath (Join-Path $work 'frp') -Force
+            $frpcNew = Join-Path $work ('frp\' + [IO.Path]::GetFileNameWithoutExtension($frpcAsset.File) + '\frpc.exe')
+            if (-not (Test-Path $frpcNew)) { Fail "frpc.exe missing from $($frpcAsset.File)" }
         }
 
         Stop-ExitNode
@@ -343,11 +351,11 @@ function Install-ExitNode {
         }
         Write-Text $TokenPath $token
         $token = $null
+        if ($frpcNew) {
+            Copy-Item -LiteralPath $frpcNew -Destination $FrpcExe -Force
+            Write-Text (Join-Path $App 'frpc.sha256') $frpcAsset.Sha256
+        }
         if ($xtcp.Status -eq 200) {
-            if ($frpcNew) {
-                Copy-Item -LiteralPath $frpcNew -Destination $FrpcExe -Force
-                Write-Text (Join-Path $App 'frpc.sha256') $frpcAsset.Sha256
-            }
             Write-Text $FrpCa $ca.Text
             $pending = Join-Path $Data 'frpc.toml.check'
             Write-Text $pending (Add-FrpcAdmin $xtcp.Text)
@@ -361,7 +369,21 @@ function Install-ExitNode {
         Write-Text $ConfPath (([ordered]@{ ControlPlane = $cp; Name = $agentName; AgentVersion = $AgentVersion; SingBoxVersion = $SingBoxVersion; Transport = $(if ($xtcp.Status -eq 200) { 'xtcp' } else { 'public' }) }) | ConvertTo-Json)
         Set-RestrictedAcl $App $true
         Set-RestrictedAcl $Data $false
-        $trustedFiles = @($AgentExe, $SingBoxExe, $TokenPath, $State)
+        Write-Text $RelayCtl @'
+param([ValidateSet('restart','stop')] [string]$Operation)
+$ErrorActionPreference = 'Stop'
+$name = 'CCProxyExitRelayFrpc'
+if ((Get-ScheduledTask -TaskName $name).State -eq 'Running') {
+    Stop-ScheduledTask -TaskName $name
+    $deadline = [datetime]::UtcNow.AddSeconds(10)
+    while ((Get-ScheduledTask -TaskName $name).State -eq 'Running') {
+        if ([datetime]::UtcNow -ge $deadline) { throw 'The previous relay process is still running.' }
+        Start-Sleep -Milliseconds 100
+    }
+}
+if ($Operation -eq 'restart') { Start-ScheduledTask -TaskName $name }
+'@
+        $trustedFiles = @($AgentExe, $SingBoxExe, $FrpcExe, $RelayCtl, $TokenPath, $State)
         if ($xtcp.Status -eq 200) { $trustedFiles += @($FrpcExe, $FrpcConf, $FrpCa, $FrpcAdminSecret) }
         foreach ($f in $trustedFiles) { Assert-Trusted $f }
 
@@ -369,10 +391,14 @@ function Install-ExitNode {
             '--state-dir', $State, '--singbox', $SingBoxExe, '--run', '--run-reload', 'restart',
             '--log-file', (Join-Path $Logs 'agent.log'))
         if ($agentName) { $agentArgs += @('--name', $agentName) }
+        $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $relayControl = "'$powershell' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '$RelayCtl'"
+        $agentArgs += @('--relay-frpc', $FrpcExe, '--relay-frpc-config', $RelayConf, '--relay-frpc-ca', $RelayCa,
+            '--relay-frpc-log', (Join-Path $Logs 'relay-frpc.log'), '--relay-frpc-restart-cmd', "$relayControl restart",
+            '--relay-frpc-stop-cmd', "$relayControl stop")
         if ($xtcp.Status -eq 200) {
             # XTCP sync: the agent hot-reloads frpc through its loopback admin API and restarts the frpc task only when
             # the frps settings change. Single quotes keep the path literal for the agent's command splitting.
-            $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
             $restart = "'$powershell' -NoProfile -NonInteractive -Command Stop-ScheduledTask -TaskName $FrpcTask; Start-ScheduledTask -TaskName $FrpcTask"
             $agentArgs += @('--frpc', $FrpcExe, '--frpc-config', $FrpcConf, '--frpc-ca', $FrpCa, '--frpc-log', $frpcLog,
                 '--frpc-admin', "127.0.0.1:$FrpcAdminPort", '--frpc-restart-cmd', $restart)
@@ -398,6 +424,10 @@ function Install-ExitNode {
             New-NetFirewallRule -DisplayName $FrpcFirewallRule -Direction Inbound -Program $FrpcExe -Action Allow -Profile Any | Out-Null
             Start-ScheduledTask -TaskName $FrpcTask
         }
+        # The Agent starts this task after writing and verifying its private configuration.
+        $relayAction = New-ScheduledTaskAction -Execute $FrpcExe -Argument ('-c "' + $RelayConf + '"') -WorkingDirectory $Data
+        Register-ScheduledTask -TaskName $RelayTask -Action $relayAction -Principal $principal -Settings $settings `
+            -Description 'aifree exit relay transport' -Force | Out-Null
         Start-ScheduledTask -TaskName $TaskName
         Say 'installed. The host shows a fresh heartbeat in the console within a minute.'
         Say "logs: Get-Content -Wait '$(Join-Path $Logs 'agent.log')'"

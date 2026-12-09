@@ -21,7 +21,7 @@
 //! Start order: the supervisor brings the TUN up first, then frpc starts. With auto_route, frpc's own packets pass
 //! through sing-box's direct outbound; a path punched before the TUN existed would change its source port and break.
 
-use crate::api::{Api, VisitorFetch};
+use crate::api::{Api, RelayFetch, RelayHop, VisitorFetch};
 use crate::session::{self, write_atomic, Paths, Session};
 use crate::supervisor::{process_exists, Status};
 use anyhow::{anyhow, bail, Context, Result};
@@ -57,6 +57,28 @@ pub struct VisitorSpec {
     pub bind_port: u16,
     #[serde(default)]
     pub exit_state: String,
+    #[serde(default = "xtcp_transport")]
+    pub transport: String,
+    #[serde(default, rename = "id")]
+    pub route_id: u64,
+    #[serde(default, rename = "revision")]
+    pub route_revision: u64,
+    #[serde(default, rename = "name")]
+    pub route_name: String,
+    #[serde(default, rename = "region")]
+    pub route_region: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hops: Vec<RelayHop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingress_probe: Option<RelayIngressProbe>,
+}
+
+fn xtcp_transport() -> String { "xtcp".into() }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayIngressProbe {
+    pub tls_server_name: String,
+    pub ca_pem: String,
 }
 
 /// The part of the spec kept for display: no credentials.
@@ -65,6 +87,20 @@ pub struct VisitorInfo {
     pub proxy_name: String,
     pub bind_port: u16,
     pub exit_state: String,
+    #[serde(default = "xtcp_transport")]
+    pub transport: String,
+    #[serde(default)]
+    pub route_id: u64,
+    #[serde(default)]
+    pub route_revision: u64,
+    #[serde(default)]
+    pub route_name: String,
+    #[serde(default)]
+    pub route_region: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hops: Vec<RelayHop>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingress_probe: Option<RelayIngressProbe>,
 }
 
 fn host_ok(h: &str) -> bool {
@@ -120,11 +156,28 @@ impl VisitorSpec {
         if self.bind_port == 0 {
             bail!("visitor: bind_port out of range");
         }
+        if self.transport != "xtcp" && self.transport != "relay" {
+            bail!("visitor: transport must be xtcp or relay");
+        }
+        if self.transport == "relay" && (self.route_id == 0 || self.route_name.is_empty() || self.route_revision == 0) {
+            bail!("visitor: relay route identity is incomplete");
+        }
+        if !self.hops.is_empty() && (self.transport != "relay" || self.hops.len() < 2 ||
+            self.hops.iter().any(|hop| hop.name.trim().is_empty())) {
+            bail!("visitor: invalid ordered relay information");
+        }
+        if self.ingress_probe.as_ref().is_some_and(|probe| self.hops.is_empty() ||
+            !host_ok(&probe.tls_server_name) || !ca_ok(&probe.ca_pem)) {
+            bail!("visitor: invalid relay probe certificate or host name");
+        }
         Ok(())
     }
 
     pub fn info(&self) -> VisitorInfo {
-        VisitorInfo { proxy_name: self.proxy_name.clone(), bind_port: self.bind_port, exit_state: self.exit_state.clone() }
+        VisitorInfo { proxy_name: self.proxy_name.clone(), bind_port: self.bind_port, exit_state: self.exit_state.clone(),
+            transport: self.transport.clone(), route_id: self.route_id, route_revision: self.route_revision,
+            route_name: self.route_name.clone(), route_region: self.route_region.clone(), hops: self.hops.clone(),
+            ingress_probe: self.ingress_probe.clone() }
     }
 }
 
@@ -141,6 +194,30 @@ fn toml_string(value: &str) -> Result<String> {
 /// the first connection; it retries at most 8 times an hour, never through a relay.
 pub fn render_toml(spec: &VisitorSpec, ca_file: &Path) -> Result<String> {
     spec.validate()?;
+    if spec.transport == "relay" {
+        return Ok(format!(r#"# frpc relay visitor written by the aifree app.
+serverAddr = "{server}"
+serverPort = {server_port}
+loginFailExit = true
+auth.method = "token"
+auth.token = "{{{{ .Envs.FRP_AUTH_TOKEN }}}}"
+transport.tls.enable = true
+transport.tls.trustedCaFile = {ca}
+transport.tls.serverName = "{tls}"
+log.to = "console"
+log.level = "info"
+
+[[visitors]]
+name = "{proxy}-relay"
+type = "stcp"
+serverName = "{proxy}"
+secretKey = "{secret}"
+bindAddr = "{bind_addr}"
+bindPort = {bind_port}
+"#, server = spec.server_addr, server_port = spec.server_port,
+             ca = toml_string(&ca_file.display().to_string())?, tls = spec.tls_server_name,
+             proxy = spec.proxy_name, secret = spec.secret_key, bind_addr = spec.bind_addr, bind_port = spec.bind_port));
+    }
     Ok(format!(
         r#"# frpc XTCP visitor written by the aifree app. Direct connections only: there is no relay fallback.
 serverAddr = "{server}"
@@ -219,6 +296,46 @@ pub fn read_info(paths: &Paths) -> Option<VisitorInfo> {
     serde_json::from_slice(&fs::read(paths.visitor_info()).ok()?).ok()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayTarget {
+    pub route_id: u64,
+    pub revision: u64,
+    pub name: String,
+    pub region: Option<String>,
+    pub server_addr: String,
+    pub server_port: u16,
+    pub tls_server_name: String,
+    pub hops: Vec<RelayHop>,
+    pub ingress_probe: Option<RelayIngressProbe>,
+}
+
+pub fn relay_target(paths: &Paths) -> Option<RelayTarget> {
+    let info = read_info(paths).filter(|info| info.transport == "relay")?;
+    let toml = fs::read_to_string(paths.visitor_toml()).ok()?;
+    let server_addr = toml
+        .lines()
+        .find_map(|line| line.strip_prefix("serverAddr = \"")?.strip_suffix('"'))?
+        .to_owned();
+    let server_port = toml
+        .lines()
+        .find_map(|line| line.strip_prefix("serverPort = ")?.parse::<u16>().ok())?;
+    let tls_server_name = toml
+        .lines()
+        .find_map(|line| line.strip_prefix("transport.tls.serverName = \"")?.strip_suffix('"'))?
+        .to_owned();
+    (host_ok(&server_addr) && host_ok(&tls_server_name) && server_port != 0).then_some(RelayTarget {
+        route_id: info.route_id,
+        revision: info.route_revision,
+        name: info.route_name,
+        region: info.route_region,
+        server_addr,
+        server_port,
+        tls_server_name,
+        hops: info.hops,
+        ingress_probe: info.ingress_probe,
+    })
+}
+
 /// Write the visitor files for `spec`. Only files whose content changed are replaced.
 fn write_files(paths: &Paths, spec: &VisitorSpec) -> Result<()> {
     let toml = render_toml(spec, &paths.visitor_ca())?;
@@ -295,6 +412,81 @@ pub fn sync_visitor(paths: &Paths, session: &Session) -> Result<VisitorSync> {
     }
 }
 
+pub fn sync_relay(paths: &Paths, session: &Session) -> Result<VisitorSync> {
+    let chained = crate::sync::route_preference(paths, session) == crate::sync::RoutePreference::RelayChain;
+    let hops_match = |hops: &[RelayHop]| if chained { hops.len() >= 2 } else { hops.is_empty() };
+    let api = Api::new(&session.server)?;
+    let etag = if paths.visitor_toml().exists() {
+        session::read_file_trimmed(&paths.visitor_etag())
+    } else {
+        None
+    };
+    let route_id = crate::sync::explicit_relay_id(paths, session);
+    let exit_dns = paths.exit_dns()?;
+    let reply = api.relay_route(&session.token, etag.as_deref(), chained, route_id, exit_dns)?;
+    let _g = session::lock(paths)?;
+    if !Session::is_current(paths, &session.id) || exit_dns != paths.exit_dns()? {
+        return Ok(VisitorSync::Superseded);
+    }
+    match reply {
+        RelayFetch::NotModified => {
+            if read_info(paths).is_some_and(|info| info.transport == "relay" && hops_match(&info.hops)
+                && crate::sync::pinned_relay_id(paths, session) == Some(info.route_id))
+                && (!exit_dns || relay_target(paths).is_some_and(|target| target.server_addr.parse::<std::net::IpAddr>().is_ok()))
+            {
+                return Ok(VisitorSync::Unchanged);
+            }
+            remove_config_files(paths);
+            Ok(VisitorSync::Unavailable("The selected relay route needs fresh configuration.".into()))
+        }
+        RelayFetch::NotAvailable => {
+            remove_config_files(paths);
+            Ok(VisitorSync::Unavailable(
+                "The selected relay is not available for this exit.".into(),
+            ))
+        }
+        RelayFetch::Unauthorized => {
+            Session::clear_locked(paths);
+            Ok(VisitorSync::SignedOut)
+        }
+        RelayFetch::Unavailable(message) => {
+            remove_config_files(paths);
+            Ok(VisitorSync::Unavailable(message))
+        }
+        RelayFetch::Unsupported => {
+            remove_config_files(paths);
+            Ok(VisitorSync::Unavailable(
+                "This control plane does not support relay routes yet.".into(),
+            ))
+        }
+        RelayFetch::Changed { etag, body } => {
+            let mut spec: VisitorSpec =
+                serde_json::from_slice(&body).context("relay settings are not valid JSON")?;
+            spec.transport = "relay".into();
+            if !hops_match(&spec.hops) {
+                remove_config_files(paths);
+                return Ok(VisitorSync::Unavailable("This control plane did not provide the selected relay route.".into()));
+            }
+            spec.validate()?;
+            if exit_dns && spec.server_addr.parse::<std::net::IpAddr>().is_err() {
+                remove_config_files(paths);
+                return Ok(VisitorSync::Unavailable(
+                    "The control plane did not provide a numeric relay entry for exit DNS.".into(),
+                ));
+            }
+            if !crate::sync::pin_relay_identity_locked(paths, session, spec.route_id, chained)? {
+                remove_config_files(paths);
+                return Ok(VisitorSync::Unavailable(
+                    "The selected relay was reassigned. Select its current line to reconnect.".into(),
+                ));
+            }
+            write_files(paths, &spec)?;
+            write_atomic(&paths.visitor_etag(), etag.as_bytes(), false)?;
+            Ok(VisitorSync::Updated)
+        }
+    }
+}
+
 /// The sing-box client config must dial the visitor: server 127.0.0.1 and the visitor's port.
 pub fn check_entry(paths: &Paths) -> Result<()> {
     let Some(info) = read_info(paths) else { return Ok(()) };
@@ -328,10 +520,10 @@ impl Reason {
     pub fn message(self, detail: &str, port: u16) -> String {
         let detail = if detail.is_empty() { String::new() } else { format!(" ({detail})") };
         match self {
-            Reason::ServerUnreachable => format!("Could not reach the XTCP rendezvous server (frps){detail}. The app tries again in a minute."),
-            Reason::TokenRefused => format!("The XTCP rendezvous server refused the access token{detail}. If the administrator rotated it, the app reconnects once it receives the new one."),
-            Reason::CertificateRejected => format!("The XTCP rendezvous server's certificate is not signed by the expected CA{detail}."),
-            Reason::ExitNotOnline => format!("Your exit host is not registered with the XTCP rendezvous server; it may be offline{detail}."),
+            Reason::ServerUnreachable => format!("Could not reach the transport server (frps){detail}. The app tries again in a minute."),
+            Reason::TokenRefused => format!("The transport server refused the access token{detail}. If the administrator rotated it, the app reconnects once it receives the new one."),
+            Reason::CertificateRejected => format!("The transport server's certificate is not signed by the expected CA{detail}."),
+            Reason::ExitNotOnline => format!("Your exit host is not registered with the transport server; it may be offline{detail}."),
             Reason::HolePunchFailed => format!("Could not open a direct connection to your exit host (hole punching failed){detail}. Traffic is never relayed; frpc retries at most 8 times an hour."),
             Reason::LocalPortBusy => format!("Local port {port} is already in use by another program, so the XTCP visitor cannot listen on it{detail}."),
             Reason::FrpcExited => format!("The XTCP visitor (frpc) stopped unexpectedly{detail}."),
@@ -393,15 +585,16 @@ pub fn tunnel_view(paths: &Paths, guard: Option<u32>) -> Option<(String, String)
     let waiting = |what: &str| {
         let mut m = what.to_string();
         if let Some(i) = info.as_ref().filter(|i| !i.exit_state.is_empty() && i.exit_state != "ready") {
-            m.push_str(&format!(" Your exit host has not confirmed its XTCP mapping yet ({}).", i.exit_state));
+            m.push_str(&format!(" Your exit host has not confirmed its mapping yet ({}).", i.exit_state));
         }
         ("connecting".to_string(), m)
     };
     let status = guard.and_then(|g| read_status(paths).filter(|s| s.fingerprint == fp && s.guard == g));
     Some(match status {
-        None => waiting("Starting the XTCP visitor."),
+        None => waiting(if info.as_ref().is_some_and(|i| i.transport == "relay") { "Starting the relay visitor." } else { "Starting the XTCP visitor." }),
         Some(s) => match s.state.as_str() {
             "ready" => ("running".into(), String::new()),
+            "listening" if info.as_ref().is_some_and(|info| info.transport == "relay") => ("running".into(), String::new()),
             "starting" => waiting("Connecting to the XTCP rendezvous server."),
             "listening" => waiting("Opening a direct connection to your exit host."),
             "failed" => ("failed".into(), s.message),
@@ -686,7 +879,7 @@ pub struct Launcher {
 #[derive(PartialEq, Eq)]
 struct VisitorTarget {
     fingerprint: String,
-    route: (u32, u64),
+    route: Option<(u32, u64)>,
     route_key: Option<String>,
 }
 
@@ -705,7 +898,7 @@ impl VisitorProcess {
         let target = status.and_then(|status| {
             Some(VisitorTarget {
                 fingerprint: fingerprint(paths)?,
-                route: status.running_route()?,
+                route: Some(status.running_route()?),
                 route_key: route_key(status),
             })
         });
@@ -742,12 +935,44 @@ impl VisitorProcess {
         self.exited = None;
     }
 
+    /// Start a visitor for a separately prepared route probe, without a TUN.
+    pub fn start_probe(paths: &Paths, launcher: &Launcher, timeout: Duration) -> std::io::Result<Self> {
+        if paths.connection_id().exists() || paths.heartbeat().exists() {
+            return Err(std::io::Error::other("a visitor probe requires isolated state"));
+        }
+        let fingerprint = fingerprint(paths).ok_or_else(|| std::io::Error::other("the probe visitor configuration is missing"))?;
+        let mut process = Self::default();
+        process.start(paths, launcher, VisitorTarget { fingerprint, route: None, route_key: None })
+            .map_err(std::io::Error::other)?;
+        let guard = process.guard.as_ref().map(|(child, _, _)| child.id());
+        let until = Instant::now() + timeout;
+        while Instant::now() < until {
+            if let Some((state, _)) = tunnel_view(paths, guard) {
+                if state == "running" {
+                    return Ok(process);
+                }
+                if state == "failed" {
+                    break;
+                }
+            }
+            if !process.is_running() {
+                return Err(std::io::Error::other("the probe visitor stopped before it was ready"));
+            }
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        if Instant::now() >= until {
+            Err(std::io::ErrorKind::TimedOut.into())
+        } else {
+            Err(std::io::Error::other("the probe visitor reported a failed connection"))
+        }
+    }
+
     /// The guard for these TUN routes, including its last failed attempt for error reporting.
     pub fn guard_pid(&self, status: Option<&Status>) -> Option<u32> {
         let route = status?.running_route()?;
         match (&self.guard, &self.exited) {
-            (Some((child, _, target)), _) if target.route == route => Some(child.id()),
-            (None, Some((target, _, _, pid))) if target.route == route => Some(*pid),
+            (Some((child, _, target)), _) if target.route == Some(route) => Some(child.id()),
+            (None, Some((target, _, _, pid))) if target.route == Some(route) => Some(*pid),
             _ => None,
         }
     }

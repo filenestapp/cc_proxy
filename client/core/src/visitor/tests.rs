@@ -15,6 +15,13 @@ pub(crate) fn spec() -> VisitorSpec {
         bind_addr: "127.0.0.1".into(),
         bind_port: 20440,
         exit_state: "ready".into(),
+        transport: "xtcp".into(),
+        route_id: 0,
+        route_revision: 0,
+        route_name: String::new(),
+        route_region: None,
+        hops: Vec::new(),
+        ingress_probe: None,
     }
 }
 

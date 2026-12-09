@@ -26,11 +26,11 @@ For an upgrade, verify and extract the new archive into its versioned directory.
 
 ## Desktop exit DNS
 
-While disconnected, select **Use exit DNS** on the device's connection card. This preference is stored in the local OS user's aifree state directory and applies on the next connection. With the option off, the existing split DNS policy applies.
+While disconnected, select **Use exit DNS** under **Settings → Network**. This preference is stored in the local OS user's aifree state directory and applies on the next connection. With the option off, the existing split DNS policy applies.
 
 With exit DNS on, the client sends intercepted unicast DNS queries as DNS-over-TCP through its authenticated VLESS outbound. The managed exit handles the reserved destination `192.0.2.53:53` internally using its existing resolver; it opens no public DNS listener. Existing matched IPv4 domains still receive FakeIP answers and their hostnames travel through the proxy. Other domains receive the exit resolver's answers and follow their usual traffic routes. A resolver failure can therefore interrupt name resolution until the exit recovers. On macOS the supervisor owns a temporary system resolver and a dedicated PF anchor under the standard Apple anchor. On Linux an owner-bound nftables table blocks DNS sent directly on physical interfaces. Windows uses the bundled TUN's strict-route DNS filtering. Disconnecting releases the tunnel DNS settings.
 
-Deploy the updated control plane and let the exit Agent confirm its new server config before enabling upgraded clients. The control plane supplies numeric public-entry, rendezvous and STUN bootstrap endpoints for this mode. DNS protection applies during the tunnel connection. Applications using their own HTTPS DNS resolver follow the routing policy for that HTTPS connection. Local multicast name discovery is outside the system unicast DNS path.
+Deploy the updated control plane and let the exit Agent confirm its new server config before enabling upgraded clients. The control plane supplies numeric public-entry, relay, rendezvous, and STUN bootstrap endpoints for this mode. DNS protection applies during the tunnel connection. Applications using their own HTTPS DNS resolver follow the routing policy for that HTTPS connection. Local multicast name discovery is outside the system unicast DNS path.
 
 ## Use the terminal client
 
@@ -48,6 +48,51 @@ aifree logout
 The login command prompts without echoing the password. In a script, pipe the password through standard input or provide `AIFREE_PASSWORD` from the environment. The default control plane is `https://cp.aifree.sg`. Use `--server` to select a different endpoint for sign-in, or set `AIFREE_CONTROL_PLANE_URL` for both frontends. The saved session uses its original endpoint.
 
 `connect` runs in the foreground and supports both public and XTCP exits. Stop it with Ctrl-C or `aifree disconnect` from another terminal. An XTCP connection reports running after its visitor establishes the direct path. A revoked device loses its session and the tunnel stops. Existing scripts can switch to the `aifree` executable and retain `login --server`, `up`, `sync`, `status`, and `logout` syntax. `up` retains the legacy privileged, manually managed tunnel behavior. `CCPROXY_PASSWORD` remains an accepted login environment variable.
+
+### Collect a read-only report
+
+The Linux archive includes `doctor.sh`. It also runs on a machine without aifree when Bash and curl are available.
+
+```sh
+bash ./doctor.sh
+aifree doctor
+aifree doctor --json
+```
+
+The script checks the TUN device, proxy environment, control-plane route, and DNS, TCP, TLS, and HTTP timing. The
+command also reads the saved device session and live tunnel status. With an active connection, it compares the assigned
+and observed exit, reports IPv4 STUN, and checks the system HTTPS path to Claude, ChatGPT, Gemini, and Grok. Public exit
+addresses in the report are masked. An HTTP status proves the host replied. Traces with a verified address also show
+whether the domain followed the configured route.
+
+Both entries accept `--server URL` to test another control plane. Use the service user and its `--state-dir` with
+`aifree doctor` to include that session in the report. The JSON report marks completed, failed, and skipped checks.
+
+### Manage routes from the terminal
+
+```sh
+aifree routes list
+aifree routes select direct
+aifree routes select 17
+aifree routes test
+aifree routes test 17 --json
+```
+
+Use a route ID from the list or an exact, unique display name. A running CLI controller applies a new selection in
+the foreground connection. The selected route is saved for the next connection when the client is idle. Check
+`aifree status` or `aifree doctor` for the applied path.
+
+`routes test` compares ready routes through separate temporary visitors and leaves the selected route in place.
+The report identifies the method used for the comparison. It uses the exit-local round trip when the control plane
+supports the responder and HTTPS through the exit otherwise. Failed measurements identify the stage that failed.
+
+To exercise the CLI against the isolated relay lab, use a Linux binary for Docker's architecture and stage the
+official pinned relay and sing-box archives. The lab uses the `ccx-tools` and `ccx-desktop` images from the XTCP
+suite and needs Docker to expose `/dev/net/tun` to the test client.
+
+```sh
+controlplane/test/relay/run-e2e.sh --assets "$RELAY_LINUX_ARCHIVES" --headless-cli "$AIFREE_LINUX_BINARY"
+```
 
 ### Run with systemd
 
@@ -102,6 +147,9 @@ The desktop home screen shows the account, device, connection state, and verifie
 The bundle identifier is `sg.aifree.desktop`. macOS treats it as a new app relative to the old CC Proxy bundle. Open **Environment check** for exit, DNS, network, and TLS measurements. The Rust client uses the [Netcheck report interface](https://netcheck.wenbo.io/cli) for reputation and findings. It submits observed addresses, language, time zone, OS version, and timings. Local routes, adapters, configured proxies, and certificates appear in the local result.
 
 ## Connection behavior
+
+For relay setup, route selection, topology readings, observer operation, and
+rollback, see [Relay routes](../docs/relay-routes.md).
 
 - The control plane issues a revocable token per device. The client stores it in the existing `cc-proxy/session.json` user config directory with mode 0600 on Unix.
 - The frontend fetches app-mode sing-box settings and uses ETags for subsequent config checks. A changed assignment reloads the tunnel. Revocation, a lost assignment, and sign-out stop it.

@@ -1,5 +1,6 @@
-//! User-initiated desktop diagnostics. Only the Netcheck report fields leave this device.
+//! User-initiated desktop diagnostics with local results and limited provider lookups.
 
+mod claude;
 mod http;
 mod local;
 mod packets;
@@ -20,8 +21,10 @@ use tokio::time::{timeout_at, Instant as Deadline};
 
 const SERVICE: &str = "netcheck.wenbo.io";
 const CHECK_TIMEOUT: Duration = Duration::from_secs(45);
+const ENRICHMENT_BUDGET: Duration = Duration::from_secs(12);
 const TRACE_HOSTS: &[(&str, &str)] = &[
-    ("anthropic", "claude.ai"),
+    ("anthropic", claude::HOST),
+    ("anthropic", claude::ANTHROPIC),
     ("anthropic", "api.anthropic.com"),
     ("anthropic", "console.anthropic.com"),
     ("anthropic", "claude.com"),
@@ -34,7 +37,7 @@ const TRACE_HOSTS: &[(&str, &str)] = &[
     ("openai", "api.oaistatsig.com"),
     ("statsig", "featureassets.org"),
     ("hcaptcha", "js.hcaptcha.com"),
-    ("cloudflare", "1.1.1.1"),
+    ("cloudflare", claude::CLOUDFLARE),
 ];
 const IPV6_HOSTS: &[(&str, &str)] = &[
     ("anthropic", "claude.ai"),
@@ -58,6 +61,11 @@ enum Probe {
     Exit(usize),
     Dns,
     Stun(usize),
+    Domestic,
+    DnsResolvers,
+    ClaudeStatus,
+    ClaudeRisk,
+    Geo,
     Resolutions,
     Analysis,
 }
@@ -204,6 +212,7 @@ pub(crate) struct Report {
     server: Option<Value>,
     server_error: Option<Failure>,
     incomplete: bool,
+    claude: claude::Report,
 }
 
 enum ResultPart {
@@ -212,6 +221,9 @@ enum ResultPart {
     Exit(usize, ExitReading),
     Dns(Vec<NetworkReading>, Vec<NetworkReading>),
     Stun(usize, NetworkReading),
+    Domestic(ExitReading),
+    DnsResolvers(Option<Vec<IpAddr>>),
+    ClaudeStatus(Option<claude::ServiceStatus>),
 }
 
 #[tauri::command]
@@ -274,14 +286,50 @@ async fn collect(slots: &'static ProbeSlots, app: &App) -> Report {
             ResultPart::Stun(index, packets::stun(host, port, family))
         });
     }
+    let domestic_client = direct.clone();
+    incomplete |= !slots.spawn(&mut jobs, Probe::Domestic, move || {
+        ResultPart::Domestic(claude::domestic(&domestic_client))
+    });
+    let dns_client = direct.clone();
+    incomplete |= !slots.spawn(&mut jobs, Probe::DnsResolvers, move || {
+        ResultPart::DnsResolvers(claude::dns_resolvers(&dns_client))
+    });
+    let status_client = direct.clone();
+    slots.spawn(&mut jobs, Probe::ClaudeStatus, move || {
+        ResultPart::ClaudeStatus(claude::service_status(&status_client))
+    });
     let mut resolutions = JoinSet::new();
     slots.spawn(&mut resolutions, Probe::Resolutions, packets::resolutions);
 
-    let mut report = read_probes(slots, jobs, deadline, incomplete).await;
+    let mut report = read_probes(slots, jobs, deadline - ENRICHMENT_BUDGET, incomplete).await;
 
-    // DNS comparison is independent of the service report, which can start while it finishes.
+    // Look up only addresses observed by the probes. Optional providers run independently.
+    let mut risk = JoinSet::new();
+    let mut geo = JoinSet::new();
     let mut analysis = JoinSet::new();
     if Deadline::now() < deadline {
+        let exit_address = |host| {
+            report.exits.iter()
+                .find(|row| row.host == host && row.via == "direct" && row.family.is_none())
+                .and_then(|row| row.ip)
+        };
+        let claude_ip = exit_address(claude::HOST);
+        if let Some(ip) = claude_ip {
+            let risk_client = direct.clone();
+            slots.spawn(&mut risk, Probe::ClaudeRisk, move || claude::risk(&risk_client, ip));
+        }
+        let addresses: Vec<_> = [
+            claude_ip,
+            exit_address(claude::CLOUDFLARE),
+            report.claude.domestic.as_ref().and_then(|row| row.ip),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(report.claude.dns_resolvers.iter().flatten().copied())
+        .chain(report.udp.iter().filter(|row| row.method == "stun").filter_map(|row| row.ip))
+        .collect();
+        slots.spawn(&mut geo, Probe::Geo, move || claude::locations(&direct, addresses.into_iter()));
+
         let payload = http::payload(
             &report.local,
             &report.transport,
@@ -302,6 +350,12 @@ async fn collect(slots: &'static ProbeSlots, app: &App) -> Report {
         Some(Ok(results)) => report.resolutions = results,
         _ => report.incomplete = true,
     }
+    if let Some(Ok(result)) = next_before(&mut risk, deadline).await {
+        report.claude.risk = result;
+    }
+    if let Some(Ok(result)) = next_before(&mut geo, deadline).await {
+        report.claude.geo = result;
+    }
     match next_before(&mut analysis, deadline).await {
         Some(Ok(Ok(result))) => report.server = Some(result),
         Some(Ok(Err(error))) => report.server_error = Some(error),
@@ -310,7 +364,9 @@ async fn collect(slots: &'static ProbeSlots, app: &App) -> Report {
     }
     // A refresh or reconnect can change the exit during the check. Compare only readings
     // from the same route generation and keep verdicts in the local report.
-    if let Some(target) = active_route.filter(|target| Target::active(app).as_ref() == Some(target)) {
+    let latest_route = Target::active(app);
+    report.claude.route_changed = active_route != latest_route;
+    if let Some(target) = active_route.filter(|_| !report.claude.route_changed) {
         let exit = match target.public_exit(app) {
             PublicExit::Verified(ip) => Some(ip),
             _ => None,
@@ -367,6 +423,9 @@ async fn read_probes(
                 dns_udp = udp;
             }
             ResultPart::Stun(index, result) => stun.push((index, result)),
+            ResultPart::Domestic(result) => report.claude.domestic = Some(result),
+            ResultPart::DnsResolvers(result) => report.claude.dns_resolvers = result,
+            ResultPart::ClaudeStatus(result) => report.claude.service = result,
         }
     }
     exits.sort_by_key(|(index, _)| *index);

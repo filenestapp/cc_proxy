@@ -169,6 +169,7 @@ func newAPIWithMailAndPublicURL(s *store, adminToken, probeToken string, proxies
 	a.installRoutes()
 	a.agentUpdateRoutes()
 	a.xtcpRoutes()
+	a.relayRoutes()
 	a.mux.HandleFunc("/", noRoute)
 	return routeByHost(a.mux)
 }
@@ -380,6 +381,8 @@ func (a *api) authorize(r *apiRequest, role string) error {
 		if r.Token != "" && equalSecret(r.Token, a.probeToken) {
 			return nil
 		}
+	case "relay-observer":
+		return a.authorizeRelayObserver(r)
 	}
 	return failure(401, "unauthorized")
 }

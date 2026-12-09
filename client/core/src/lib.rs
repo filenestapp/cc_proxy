@@ -18,6 +18,7 @@ pub mod elevate;
 pub mod fsguard;
 #[cfg(target_os = "linux")]
 mod linux_stun;
+pub mod probe;
 pub mod runtime;
 pub mod session;
 pub mod supervisor;

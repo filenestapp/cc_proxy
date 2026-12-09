@@ -12,13 +12,18 @@ on:
         description: Optional customer-facing update notes
         required: false
         type: string
+      windows_only:
+        description: Rebuild only the Windows packages for this version
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   build:
-    if: ${{ github.ref == 'refs/heads/main' }}
+    if: ${{ github.ref == 'refs/heads/main' && !inputs.windows_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -65,7 +70,6 @@ jobs:
       - name: Build signed updater artifacts
         working-directory: client/desktop/src-tauri
         env:
-          AIFREE_UPDATER_PUBLIC_KEY: ${{ secrets.AIFREE_UPDATER_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           RELEASE_VERSION: ${{ inputs.version }}
@@ -93,7 +97,7 @@ jobs:
           retention-days: 30
 
   macos:
-    if: ${{ github.ref == 'refs/heads/main' }}
+    if: ${{ github.ref == 'refs/heads/main' && !inputs.windows_only }}
     runs-on: macos-15
     environment: release
     timeout-minutes: 35
@@ -235,7 +239,7 @@ jobs:
           }
       - name: Bundle signed Windows installer
         working-directory: client/desktop/src-tauri
-        run: npx --yes @tauri-apps/cli@2.12.6 bundle --target ${{ matrix.target }} --bundles nsis --config tauri.release.conf.json --no-sign
+        run: npx --yes @tauri-apps/cli@2.12.6 bundle --target ${{ matrix.target }} --bundles nsis --config tauri.release.conf.json --no-sign --no-binary-patching
       - name: Collect Windows installer
         id: installer
         shell: pwsh
@@ -272,6 +276,17 @@ jobs:
           if ($signature.Status -ne "Valid" -or -not $signature.TimeStamperCertificate) {
             throw "Windows installer signature verification failed ($($signature.Status))"
           }
+          $contents = Join-Path $env:RUNNER_TEMP "aifree-installer-contents"
+          & 7z x -y $env:SIGNED_INSTALLER "-o$contents" | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Could not extract the signed Windows installer" }
+          foreach ($name in @("ccproxy-desktop.exe", "aifree.exe", "sing-box.exe", "frpc.exe")) {
+            $files = @(Get-ChildItem -LiteralPath $contents -Recurse -Filter $name -File)
+            if ($files.Count -ne 1) { throw "Expected one packaged executable named $name" }
+            $embedded = Get-AuthenticodeSignature -LiteralPath $files[0].FullName
+            if ($embedded.Status -ne "Valid" -or -not $embedded.TimeStamperCertificate) {
+              throw "Packaged executable signature verification failed for $name ($($embedded.Status))"
+            }
+          }
           npx --yes @tauri-apps/cli@2.12.6 signer sign --app-version $env:RELEASE_VERSION $env:SIGNED_INSTALLER
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath "$env:SIGNED_INSTALLER.sig" -PathType Leaf)) {
             throw "The Windows updater signature was not produced"
@@ -286,53 +301,13 @@ jobs:
           retention-days: 30
 
   cli:
-    if: ${{ github.ref == 'refs/heads/main' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-22.04
-            target: x86_64-unknown-linux-musl
-            arch: x86_64
-          - os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
-            arch: arm64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    env:
-      RUSTUP_TOOLCHAIN: stable
-      RELEASE_VERSION: ${{ inputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Linux musl toolchain
-        run: |
-          rustup toolchain install stable --profile minimal
-          rustup target add ${{ matrix.target }}
-          sudo apt-get update
-          sudo apt-get install -y musl-tools
-      - name: Package the standalone CLI
-        run: client/cli/package-linux.sh "$RELEASE_VERSION" ${{ matrix.target }} dist
-      - name: Verify the archive and version
-        working-directory: dist
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          package="aifree-cli-$RELEASE_VERSION-linux-$ARCH"
-          sha256sum -c "$package.tar.gz.sha256"
-          tar -xzf "$package.tar.gz"
-          "$package/aifree" --version | grep -Fx "aifree $RELEASE_VERSION"
-          "$package/aifree" --help
-          "$package/sing-box" version
-          "$package/frpc" --version
-      - uses: actions/upload-artifact@v4
-        with:
-          name: aifree-cli-${{ inputs.version }}-linux-${{ matrix.arch }}
-          path: dist/*.tar.gz*
-          if-no-files-found: error
-          retention-days: 30
+    if: ${{ github.ref == 'refs/heads/main' && !inputs.windows_only }}
+    uses: ./.github/workflows/cli-release.yml
+    with:
+      version: ${{ inputs.version }}
 
   manifest:
-    if: ${{ github.ref == 'refs/heads/main' }}
+    if: ${{ github.ref == 'refs/heads/main' && !inputs.windows_only }}
     needs: [build, macos, windows]
     runs-on: ubuntu-24.04
     steps:

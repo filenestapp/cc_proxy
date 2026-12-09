@@ -32,7 +32,9 @@ type monitorSettings struct {
 func listEntries(ctx context.Context, db database, monitor monitorSettings) ([]probeEntry, error) {
 	out, err := rowsOf[probeEntry](ctx, db, `SELECT h.name, `+publicEntryHostSQL+` AS host, min(u.port) AS port, 'host' AS kind
 		FROM hosts h JOIN users u ON u.host = h.name
-		WHERE h.public_host <> '' OR h.observed_public_ipv4 IS NOT NULL GROUP BY h.name ORDER BY h.name`)
+		WHERE (h.public_host <> '' OR h.observed_public_ipv4 IS NOT NULL)
+		AND NOT (h.public_host = $1 AND EXISTS (SELECT 1 FROM host_xtcp x WHERE x.host = h.name))
+		GROUP BY h.name ORDER BY h.name`, xtcpVisitorBindAddr)
 	if err != nil {
 		return nil, err
 	}
@@ -60,6 +62,8 @@ type heartbeat struct {
 	LocalEgressIPv4 string  `json:"local_egress_ipv4"`
 	// Sent by agents with XTCP sync (xtcp_sync.go); absent from older agents.
 	XTCP *xtcpReport `json:"xtcp"`
+	// Sent by agents with relay support. Older agents omit it.
+	Relay *relayReport `json:"relay"`
 	// The managed-update outcome (agent_update.go); absent from older agents.
 	Update *agentUpdateReport `json:"update"`
 }
@@ -139,6 +143,11 @@ func (s *store) reportAgent(ctx context.Context, name, token string, address net
 		}
 		if hb.XTCP != nil {
 			if err := recordXTCPReport(ctx, tx, name, s.now(), *hb.XTCP); err != nil {
+				return err
+			}
+		}
+		if hb.Relay != nil {
+			if err := recordRelayReport(ctx, tx, name, s.now(), *hb.Relay); err != nil {
 				return err
 			}
 		}

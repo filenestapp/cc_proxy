@@ -2,7 +2,8 @@
 
 The desktop app uses Tauri's signed updater. A release-only configuration points the app at
 `https://downloads.aifree.sg/desktop/stable.json`. The app keeps the public verification key in
-the signed executable and verifies every downloaded update before it installs anything.
+the signed executable and verifies every downloaded update before it installs anything. The
+embedded release configuration enables the updater on every platform.
 
 ## Release prerequisites
 
@@ -30,8 +31,8 @@ The following are external release inputs and are intentionally absent from the 
    verifies the Windows Authenticode signatures before signing the installer for updates. Linux
    packages rely on the updater signature.
 
-The existing 0.1.0 application did not contain an updater. Customers need a one-time manual
-installation of an updater-capable release before later releases can update themselves.
+The 0.1.0 application and the Windows and macOS packages of 0.2.5 require a one-time manual
+installation of the current package before the app can receive later updates.
 
 ## Publishing
 
@@ -57,10 +58,16 @@ macOS application-bundle archive. The release artifact also includes the univers
 first-install packages. Windows uses Tauri's passive installer mode and may show installer progress
 while it applies the update.
 
-The same workflow produces separate `aifree-cli-<version>-linux-x86_64` and `aifree-cli-<version>-linux-arm64`
-artifacts. Publish their archives and checksum files together at versioned HTTPS URLs under `/cli/`. Link those
-URLs from the server CLI download entry. The [client instructions](../client/README.md) describe the SSH install
-and service setup.
+For a Windows packaging correction before the version is published, the `windows_only` input
+rebuilds both signed NSIS installers. Reuse the other platforms' artifacts only if their
+source and build configuration match, and regenerate the manifest with the verified replacement files.
+
+The desktop workflow also builds standalone Linux CLI archives using `cli-release.yml`. For a CLI-only release,
+dispatch that workflow on `main`, then publish the two verified archives and their checksums at
+`/cli/releases/<version>/linux-<arch>/` on the download host. Publish the tagged read-only script at
+`/cli/releases/<version>/doctor.sh` and point both marketing download pages to the new files. Publish a GitHub
+release tagged `cli/v<version>` and keep the desktop release as GitHub's latest by passing `--latest=false`.
+The [client instructions](../client/README.md) describe the SSH install and service setup.
 
 On Linux, Tauri selects the updater payload that matches the installed bundle type. An AppImage
 replaces the AppImage. A Debian installation uses `pkexec` to run `dpkg`, so the desktop user may

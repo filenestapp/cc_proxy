@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Download · aifree</title>
-<meta name="description" content="Download the aifree desktop client for macOS, Windows and Linux.">
+<meta name="description" content="Download the aifree desktop client for macOS, Windows and Linux, or get the headless Linux CLI and read-only network check.">
 <link rel="canonical" href="https://aifree.sg/en/download/">
 <link rel="alternate" hreflang="zh-CN" href="https://aifree.sg/download/">
 <link rel="alternate" hreflang="en" href="https://aifree.sg/en/download/">
@@ -14,8 +14,10 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta name="theme-color" content="#14213D">
 <link rel="stylesheet" href="/assets/site.css?v=platform-downloads">
+<link rel="stylesheet" href="/assets/cli-downloads.css">
 <script defer src="/assets/site-session.js"></script>
 <script defer src="/assets/desktop-downloads.js?v=installer-retry"></script>
+<script defer src="/assets/cli-downloads.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -73,6 +75,30 @@
   </details>
 </div>
 </div>
+<section class="cli-downloads" id="linux-cli" aria-labelledby="linux-cli-title">
+  <h2 id="linux-cli-title">Linux server CLI <span>0.2.13</span></h2>
+  <p>Connect, switch routes and measure latency on a headless Linux server. Connecting requires <code>/dev/net/tun</code> and <code>sudo</code>.</p>
+  <ul class="cli-archives">
+    <li>
+      <a class="btn btn-outline btn-sm" href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-x86_64/aifree-cli-0.2.13-linux-x86_64.tar.gz">Download x86_64</a>
+      <a href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-x86_64/aifree-cli-0.2.13-linux-x86_64.tar.gz.sha256" aria-label="x86_64 SHA-256 checksum file">SHA-256</a>
+    </li>
+    <li>
+      <a class="btn btn-outline btn-sm" href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-arm64/aifree-cli-0.2.13-linux-arm64.tar.gz">Download ARM64</a>
+      <a href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-arm64/aifree-cli-0.2.13-linux-arm64.tar.gz.sha256" aria-label="ARM64 SHA-256 checksum file">SHA-256</a>
+    </li>
+  </ul>
+  <p><a href="https://github.com/filenestapp/cc_proxy/blob/cli/v0.2.13/client/README.md#install-on-a-headless-linux-host">Installation and commands</a></p>
+  <div class="cli-doctor">
+    <div class="cli-doctor-header">
+      <h3>One-command network check</h3>
+      <button class="btn btn-outline btn-sm" type="button" data-cli-copy aria-controls="cli-doctor-command" aria-describedby="cli-copy-result" hidden>Copy command</button>
+    </div>
+    <p>Run this in a Linux terminal to check control-plane connectivity, DNS, TLS and the TUN device before you install or sign in.</p>
+    <pre><code id="cli-doctor-command">(f=$(mktemp) || exit; trap 'rm -f "$f"' EXIT; curl -q --proto '=https' --max-time 30 -fsS 'https://downloads.aifree.sg/cli/releases/0.2.13/doctor.sh' -o "$f" &amp;&amp; bash "$f")</code></pre>
+    <p id="cli-copy-result" class="cli-copy-result" role="status" data-copied="Copied" data-copy-failed="Copy the selected command manually."></p>
+  </div>
+</section>
 <h2>Install and connect</h2>
 <ol>
   <li>Download and install the package for your system.</li>

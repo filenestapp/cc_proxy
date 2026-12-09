@@ -26,7 +26,11 @@ dependencies = [
  "clap",
  "libc",
  "rpassword",
+ "serde",
  "serde_json",
+ "tempfile",
+ "ureq",
+ "url",
 ]
 
 [[package]]
@@ -534,12 +538,16 @@ dependencies = [
  "crabtables",
  "dirs 5.0.1",
  "gethostname",
+ "getrandom 0.3.4",
  "libc",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "system-configuration",
+ "tempfile",
  "ureq",
+ "webpki-roots 1.0.12",
  "windows-sys 0.61.2",
 ]
 
@@ -561,6 +569,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "tempfile",
  "tokio",
  "ureq",
  "url",

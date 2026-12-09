@@ -71,6 +71,12 @@ func main() {
 			os.Exit(ipsCommand(os.Args[2:]))
 		case "check-args":
 			os.Exit(checkArgs(os.Args[2:]))
+		case "relay-node":
+			if err := relayNodeCommand(os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
+				fmt.Fprintln(os.Stderr, "relay-node:", err)
+				os.Exit(1)
+			}
+			return
 		}
 	}
 	// The stable launcher (launcher.go) picks the release to run; it returns here to run this binary itself.
@@ -153,6 +159,14 @@ func parseArgs(argv []string, stderr io.Writer) (cliOptions, error) {
 	fs.StringVar(&o.FrpcAdmin, "frpc-admin", "127.0.0.1:9097", "with --frpc-config: numeric loopback address:port for frpc's admin API")
 	fs.StringVar(&o.FrpcRestartCmd, "frpc-restart-cmd", "", "with --frpc-config: command that restarts the frpc service")
 	fs.Float64Var(&o.FrpcConfirmTimeout, "frpc-confirm-timeout", 20, "seconds to wait for frpc to register a new generation")
+	fs.StringVar(&o.RelayFrpcConfig, "relay-frpc-config", "", "relay hosts: a separate frpc.toml for the relay transport")
+	fs.StringVar(&o.RelayFrpcBin, "relay-frpc", "frpc", "with --relay-frpc-config: frpc executable (for verify)")
+	fs.StringVar(&o.RelayFrpcCA, "relay-frpc-ca", "", "with --relay-frpc-config: the CA file for the relay frps")
+	fs.StringVar(&o.RelayFrpcLog, "relay-frpc-log", "", "with --relay-frpc-config: relay frpc log file")
+	fs.StringVar(&o.RelayFrpcAdmin, "relay-frpc-admin", "127.0.0.1:9098", "with --relay-frpc-config: loopback frpc admin address")
+	fs.StringVar(&o.RelayFrpcRestartCmd, "relay-frpc-restart-cmd", "", "with --relay-frpc-config: command that restarts the relay frpc service")
+	fs.StringVar(&o.RelayFrpcStopCmd, "relay-frpc-stop-cmd", "", "with --relay-frpc-config: command that stops the relay frpc service")
+	fs.Float64Var(&o.RelayFrpcConfirmTimeout, "relay-frpc-confirm-timeout", 20, "seconds to wait for relay frpc registration")
 	fs.StringVar(&o.Update, "update", "auto", "auto: follow the control plane's rollout of signed agent releases; off: never update")
 	fs.Float64Var(&o.UpdateInterval, "update-interval", 120, "seconds between checks for a rollout target (30-3600)")
 	fs.Float64Var(&o.UpdateHealthTimeout, "update-health-timeout", 600, "seconds a new release has to report healthy before it is rolled back (60-3600)")

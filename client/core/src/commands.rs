@@ -148,6 +148,7 @@ pub enum ConnectError {
     Authorization(String),
     /// The exit host uses XTCP and no working visitor can be set up for this device.
     Xtcp(String),
+    Relay(String),
     Busy,
     Canceled,
 }
@@ -161,6 +162,7 @@ impl fmt::Display for ConnectError {
             Self::Configuration(detail) => write!(f, "Could not load the configuration: {detail}"),
             Self::Authorization(detail) => write!(f, "Administrator authorization was unavailable: {detail}"),
             Self::Xtcp(detail) => write!(f, "The XTCP visitor is unavailable: {detail}"),
+            Self::Relay(detail) => write!(f, "The selected relay is unavailable: {detail}"),
             Self::Busy => f.write_str("A connection is already active or stopping. Use status or disconnect."),
             Self::Canceled => f.write_str("The connection was canceled."),
         }
@@ -185,6 +187,7 @@ pub fn connect(paths: &Paths, tunnel: &Tunnel, fx: &dyn Effects) -> Result<Conne
         SyncOutcome::SignedOut => return Err(ConnectError::SessionExpired),
         SyncOutcome::Unassigned(detail) => return Err(ConnectError::Unassigned(detail)),
         SyncOutcome::XtcpUnavailable(detail) => return Err(ConnectError::Xtcp(detail)),
+        SyncOutcome::RelayUnavailable(detail) => return Err(ConnectError::Relay(detail)),
         SyncOutcome::Superseded => return Ok(Connected::Superseded),
         SyncOutcome::Updated | SyncOutcome::Unchanged => {}
     }

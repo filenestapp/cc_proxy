@@ -342,12 +342,22 @@ pub fn render_exit_probe(client_config: &[u8], active_egress: &str) -> Result<Va
     if egress_fingerprint(&outbound) != active_egress {
         bail!("the client config does not match the active exit");
     }
-    Ok(json!({
+    Ok(probe_config(&spec, outbound))
+}
+
+/// Build a one-outbound probe from a validated, separately synchronized route.
+pub fn render_route_probe(client_config: &[u8]) -> Result<Value> {
+    let spec = extract(&serde_json::from_slice(client_config).context("config is not JSON")?)?;
+    Ok(probe_config(&spec, egress_outbound(&spec)))
+}
+
+fn probe_config(spec: &TunnelSpec, outbound: Value) -> Value {
+    json!({
         "log": {"disabled": true},
         "outbounds": [outbound],
-        "dns": {"servers": [resolver(&spec)], "final": spec.resolver.tag()},
+        "dns": {"servers": [resolver(spec)], "final": spec.resolver.tag()},
         "route": {"final": "egress", "auto_detect_interface": true, "default_domain_resolver": spec.resolver.tag()}
-    }))
+    })
 }
 
 /// The sing-box config for a spec. `cache_path` is set only for the protected copy the supervisor runs.
