@@ -400,6 +400,25 @@ def main(args):
         api = serve(controller(authority, cfg, direct, relay), lab)
         write(profile / "session.json", dict(server=f"http://{LOOPBACK}:{api}", user=access.account,
              device="native-client", token=authority["desktop_token"], id=uuid.uuid4().hex))
+        # Start the normal privileged helper explicitly in the disposable runner. The official frontend stays
+        # unprivileged and reuses this approved rule-protection process when its Connect control is used.
+        bootstrap = uuid.uuid4().hex
+        runtime = Path(os.environ["ProgramData"]) / "CCProxy"
+        write(profile / "sing-box.json", cfg)
+        write(profile / "connection-id", bootstrap)
+        write(profile / "heartbeat", "1")
+        write(profile / "protect-proxy-rules", "1")
+        start(lab, out, "supervisor-launch", [cli, "--state-dir", profile, "tunnel", "--singbox", box,
+              "--heartbeat-timeout", "120", "--connection-id", bootstrap])
+
+        def guard_state(state):
+            status = json.loads((runtime / "status.json").read_text())
+            return status.get("connection_id") == bootstrap and status.get("guard_scope") and status.get("state") == state
+
+        eventually(lambda: guard_state("running"), "the released rule-protection supervisor failed to start", 18)
+        write(profile / "stop", "pre-authorized")
+        eventually(lambda: guard_state("stopped"), "the released rule-protection supervisor did not go idle", 10)
+        lab.callback(lambda: (profile / "protect-proxy-rules").unlink(missing_ok=True))
         witness_port = port()
         witness_out = configuration(root, exit_port, authority["witness_uuid"], public, short)["outbounds"][0]
         start(lab, out, "witness", [box, "run", "-c", write(out / "witness.json", {
