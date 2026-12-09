@@ -44,7 +44,7 @@ function regionLabel(svg, pin, layout, occupied, translate, language) {
     group.lastElementChild.remove();
     spot = position(name.getComputedTextLength() + 8, 17);
   }
-  if (!spot) { group.remove(); return; } // The full location stays in the ordered route below.
+  if (!spot) { group.remove(); return; }
   group.setAttribute("transform", `translate(${spot.x} ${spot.y})`);
   for (const line of group.children) line.setAttribute("x", 4);
   occupied.push(spot);
@@ -135,7 +135,9 @@ export function drawRouteMap(stops, readings, translate, language) {
     if (pin.roles.length > 1) marker.append(element("circle",{ r:2.3, class:"pin-shared" }));
     svg.append(marker);
   }
-  for (const arc of curves) latencyLabel(svg, arc, layout, occupied);
-  for (const pin of layout.pins) regionLabel(svg, pin, layout, occupied, translate, language);
+  if (visible) {
+    for (const pin of layout.pins) regionLabel(svg, pin, layout, occupied, translate, language);
+    for (const arc of curves) latencyLabel(svg, arc, layout, occupied);
+  }
   return Boolean(svg.querySelector(".map-time"));
 }

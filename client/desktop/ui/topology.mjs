@@ -14,12 +14,11 @@ export function readingText(reading, translate) {
   return reading ? translate(keys[reading.state] || "route_unavailable") : "";
 }
 
-function datedReading(el, reading, translate, language) {
-  const value = readingText(reading, translate);
+function datedReading(el, reading, translate, language, value = readingText(reading, translate)) {
   if (el.textContent !== value) el.textContent = value;
   el.dataset.state = reading?.state || "none";
   el.title = [
-    value, reading?.http_status && "HTTP " + reading.http_status,
+    value, reading?.http_status && value !== "HTTP " + reading.http_status && "HTTP " + reading.http_status,
     reading?.at_ms && new Date(reading.at_ms).toLocaleTimeString(language),
   ].filter(Boolean).join(" · ");
   return value;
@@ -47,7 +46,9 @@ function renderVerdict(active, checks, translate, language) {
     tone = "bad"; key = "claude_unreachable";
   }
   verdict.dataset.tone = tone;
-  set("verdict-text", translate(key).replace("{status}", String(status ?? "")));
+  const verdictText = translate(key).replace("{status}", String(status ?? ""));
+  set("verdict-text", verdictText);
+  byId("verdict-text").title = verdictText;
   const output = byId("service-claude");
   if (tone === "ok" || tone === "warn") datedReading(output, reading, translate, language);
   else { set("service-claude", ""); output.title = ""; }
@@ -57,7 +58,9 @@ function rememberServices(checks) {
   const readings = {};
   for (const service of ["claude", ...others]) {
     const reading = checks?.readings?.[service];
-    if (reading?.state === "ok" && Number.isFinite(reading.ms)) readings[service] = Math.round(reading.ms);
+    if (reading?.state === "ok" && !(reading.http_status >= 400) && Number.isFinite(reading.ms)) {
+      readings[service] = Math.round(reading.ms);
+    }
   }
   if (!Object.keys(readings).length) return;
   const at = Math.max(...Object.values(checks.readings).map((r) => r.at_ms || 0)) || Date.now();
@@ -92,7 +95,21 @@ export function renderTopology(view, pending, stopping, translate, language) {
 
   const localCode = knownCode(view.topology_geo?.local);
   const exitCode = active ? knownCode(view.topology_geo?.exit) : null;
-  drawRouteMap([{role: "local", code: localCode}, {role: "exit", code: exitCode}], [], translate, language);
+  const exitRtt = sample?.total_method === "exit" && sample.total?.state === "ok" &&
+    Number.isFinite(sample.total.ms) && sample.total.ms > 0 ? readingText(sample.total, translate) : "";
+  const rttDrawn = drawRouteMap(
+    [{ role: "local", code: localCode }, { role: "exit", code: exitCode }],
+    [exitRtt], translate, language,
+  );
+  const summary = byId("route-map-summary");
+  const hasGeographicLine = localCode && exitCode && localCode !== exitCode;
+  summary.hidden = !active || Boolean(hasGeographicLine && (!exitRtt || rttDrawn));
+  if (!summary.hidden) {
+    set("map-summary-local", localCode ? countryName(localCode, language) : translate("route_unknown_area"));
+    set("map-summary-exit", exitCode ? countryName(exitCode, language) : translate("route_unknown_area"));
+    byId("map-summary-rtt").hidden = !exitRtt;
+    set("map-summary-rtt", exitRtt);
+  }
 
   const exit = active ? view.public_exit : null;
   const ip = byId("v-public-exit");
@@ -108,8 +125,12 @@ export function renderTopology(view, pending, stopping, translate, language) {
   renderVerdict(active, checks, translate, language);
   for (const service of others) {
     const reading = checks?.readings?.[service] || (checks?.measuring ? { state: "pending" } : null);
-    datedReading(byId("service-" + service), reading, translate, language);
-    byId("service-" + service).parentElement.dataset.state = reading?.state || "none";
+    const output = byId("service-" + service);
+    const httpError = reading?.state === "ok" && reading.http_status >= 400;
+    const value = httpError ? "HTTP " + reading.http_status
+      : reading?.state === "unavailable" ? translate("service_no_response") : undefined;
+    datedReading(output, reading, translate, language, value);
+    output.parentElement.dataset.state = httpError ? "http" : reading?.state || "none";
   }
   if (active && checks && !checks.measuring) rememberServices(checks);
 

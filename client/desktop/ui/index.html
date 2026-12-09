@@ -151,7 +151,7 @@
     <symbol id="brand-word" viewBox="0 8 112 42"><g fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round"><circle cx="11" cy="37" r="8"/><path d="M19 29V45M31 29V45M43 45V20a7 7 0 0 1 7-7h3M37 29h13M59 45V38c0-5 4-9 10-9M73 37h16a8 8 0 1 0-2.34 5.66M93 37h16a8 8 0 1 0-2.34 5.66"/></g><circle cx="31" cy="17" r="4" fill="#f2643d"/></symbol>
   </defs>
 </svg>
-<div class="app-shell" id="app-shell" data-drawer="false" data-network="false">
+<div class="app-shell" id="app-shell" data-network="false">
 <main class="main-pane" id="main-pane">
   <header class="app-header">
     <button class="icon-button" id="settings-back" type="button" aria-label="Back" data-i18n-label="environment_back" hidden><svg class="ui-icon" aria-hidden="true"><use href="#dashboard-back"/></svg></button>
@@ -217,10 +217,17 @@
         <p class="hero-sub" id="state-sub"></p>
       </div>
       <button class="switch" id="toggle" type="button" role="switch" aria-checked="false" aria-describedby="state-title" data-i18n-label="proxy_connection"><span class="switch-knob" aria-hidden="true"></span></button>
-      <div class="verdict" id="verdict" data-tone="idle">
-        <span class="dot" aria-hidden="true"></span>
-        <span id="verdict-text"></span>
-        <output id="service-claude" class="num"></output>
+      <div class="status-line">
+        <div class="verdict" id="verdict" data-tone="idle">
+          <span class="dot" aria-hidden="true"></span>
+          <span id="verdict-text"></span>
+          <output id="service-claude" class="num"></output>
+        </div>
+        <button class="route-picker" id="route-choice" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="route-drawer">
+          <span class="visually-hidden" data-i18n="route_choice">Route</span>
+          <b id="route-choice-name"></b>
+          <svg class="ui-icon route-picker-chevron" aria-hidden="true"><use href="#dashboard-chevron"/></svg>
+        </button>
       </div>
       <div class="hero-actions" id="hero-actions" hidden>
         <button type="button" id="route-retry" class="button primary-small" data-i18n="route_retry">Retry</button>
@@ -232,17 +239,19 @@
     <button type="button" class="text-button" id="home-account-center" data-i18n="account_center" hidden>Account center</button>
     <button type="button" id="connection-details" class="text-button connection-details" data-i18n="technical_details" hidden>Technical details</button>
 
-    <button class="route-row" id="route-choice" type="button" aria-expanded="false" aria-controls="route-drawer">
-      <span class="route-row-label" data-i18n="route_choice">Route</span>
-      <b id="route-choice-name"></b>
-      <span class="tag" id="route-kind" hidden></span>
-      <svg class="ui-icon route-row-chevron" aria-hidden="true"><use href="#dashboard-chevron"/></svg>
-    </button>
-
     <section id="topology" class="map-card" aria-label="Live link topology" data-i18n-label="route_topology">
       <div class="route-plot" id="route-plot" data-active="false">
         <div class="route-map-frame" id="route-map-frame" hidden>
           <svg class="route-map" id="route-map" viewBox="0 0 360 164" role="img" data-i18n-label="route_map_label"></svg>
+        </div>
+        <div id="route-map-summary" class="map-route-summary" role="group" aria-label="Connection diagram" data-i18n-label="route_path_summary" hidden>
+          <span class="map-route-endpoint">
+            <b data-i18n="route_local">This device</b><span id="map-summary-local"></span>
+          </span>
+          <span class="map-route-link"><output id="map-summary-rtt" class="num"></output></span>
+          <span class="map-route-endpoint">
+            <b data-i18n="route_exit">Assigned exit</b><span id="map-summary-exit"></span>
+          </span>
         </div>
         <button type="button" id="route-test" class="icon-button map-refresh" aria-label="Test latency" data-i18n-label="route_test"><svg class="ui-icon" aria-hidden="true"><use href="#dashboard-refresh"/></svg></button>
       </div>
@@ -360,7 +369,8 @@
     <div id="environment-results" data-view="overview"></div>
   </section>
 </main>
-<aside class="route-drawer" id="route-drawer" aria-labelledby="route-drawer-title" hidden>
+<div class="route-scrim" id="route-scrim" aria-hidden="true" hidden></div>
+<aside class="route-drawer" id="route-drawer" role="dialog" aria-modal="true" aria-labelledby="route-drawer-title" hidden>
   <header>
     <h2 id="route-drawer-title" data-i18n="route_drawer">Choose a route</h2>
     <button type="button" class="button" id="route-test-all"><svg class="ui-icon" aria-hidden="true"><use href="#dashboard-refresh"/></svg><span id="route-test-all-label" data-i18n="route_test_all">Test all routes</span></button>
