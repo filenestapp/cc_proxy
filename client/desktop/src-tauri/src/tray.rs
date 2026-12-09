@@ -275,6 +275,7 @@ mod tests {
             device: String::new(),
             has_assignment: false,
             public_exit: PublicExit::NotConnected,
+            exit_probe_failure: None,
             route_assignment: None,
             latency: None,
             services: None,

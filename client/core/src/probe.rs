@@ -3,7 +3,7 @@
 use rustls::pki_types::ServerName;
 use serde::Serialize;
 use serde_json::Value;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Read, Seek, Write};
 use std::net::Ipv4Addr;
 #[cfg(windows)]
 use std::net::TcpStream;
@@ -304,6 +304,28 @@ pub fn exit_path(config: Value, binary: &Path) -> io::Result<Duration> {
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FetchFailure {
+    Setup,
+    ConnectTimeout,
+    ReadReset,
+    Timeout,
+    RequestFailed,
+    InvalidResponse,
+}
+
+fn fetch_failure(stderr: &str) -> FetchFailure {
+    let message = stderr.to_ascii_lowercase();
+    if message.contains("dial tcp") && (message.contains("timeout") || message.contains("timed out")) {
+        FetchFailure::ConnectTimeout
+    } else if message.contains("read tcp") && message.contains("connection reset by peer") {
+        FetchFailure::ReadReset
+    } else {
+        FetchFailure::RequestFailed
+    }
+}
+
 pub fn fetch_text(
     binary: &Path,
     probe: &serde_json::Value,
@@ -311,19 +333,32 @@ pub fn fetch_text(
     url: &str,
     timeout: Duration,
 ) -> Option<String> {
+    fetch_text_result(binary, probe, outbound, url, timeout).ok()
+}
+
+/// Report a fixed failure category without retaining helper logs or addresses.
+pub fn fetch_text_result(
+    binary: &Path,
+    probe: &serde_json::Value,
+    outbound: &str,
+    url: &str,
+    timeout: Duration,
+) -> Result<String, FetchFailure> {
+    let mut stderr = tempfile::tempfile().map_err(|_| FetchFailure::Setup)?;
+    let child_stderr = stderr.try_clone().map_err(|_| FetchFailure::Setup)?;
     let mut command = Command::new(binary);
     command
         .args(["-c", "stdin", "tools", "fetch", "--outbound", outbound, url])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::from(child_stderr));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    let mut child = command.spawn().ok()?;
-    if serde_json::to_writer(child.stdin.take().expect("piped stdin"), probe).is_ok() {
+    let mut child = command.spawn().map_err(|_| FetchFailure::Setup)?;
+    let failure = if serde_json::to_writer(child.stdin.take().expect("piped stdin"), probe).is_ok() {
         let start = Instant::now();
         loop {
             match child.try_wait() {
@@ -331,23 +366,33 @@ pub fn fetch_text(
                     let mut body = String::new();
                     child
                         .stdout
-                        .take()?
+                        .take()
+                        .ok_or(FetchFailure::InvalidResponse)?
                         .take(2049)
                         .read_to_string(&mut body)
-                        .ok()?;
-                    return (body.len() <= 2048).then_some(body);
+                        .map_err(|_| FetchFailure::InvalidResponse)?;
+                    return (body.len() <= 2048).then_some(body).ok_or(FetchFailure::InvalidResponse);
                 }
-                Ok(Some(_)) => return None,
+                Ok(Some(_)) => {
+                    let mut diagnostic = Vec::new();
+                    if stderr.rewind().and_then(|_| stderr.take(4096).read_to_end(&mut diagnostic)).is_err() {
+                        return Err(FetchFailure::RequestFailed);
+                    }
+                    return Err(fetch_failure(&String::from_utf8_lossy(&diagnostic)));
+                }
                 Ok(None) if start.elapsed() < timeout => {
                     std::thread::sleep(Duration::from_millis(50))
                 }
-                _ => break,
+                Ok(None) => break FetchFailure::Timeout,
+                Err(_) => break FetchFailure::RequestFailed,
             }
         }
-    }
+    } else {
+        FetchFailure::Setup
+    };
     let _ = child.kill();
     let _ = child.wait();
-    None
+    Err(failure)
 }
 
 pub fn public_ipv4(reply: &str) -> Option<Ipv4Addr> {
@@ -386,6 +431,29 @@ pub fn trace_ipv4(body: &str, host: &str) -> Option<Ipv4Addr> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn reports_safe_fetch_failures_without_returning_helper_text() {
+        use super::{fetch_text_result, FetchFailure};
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Duration;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let helper = scratch.path().join("probe-helper");
+        for (message, expected) in [
+            ("dial tcp 192.0.2.1:443: i/o timeout", FetchFailure::ConnectTimeout),
+            ("read tcp 192.0.2.1:443: connection reset by peer", FetchFailure::ReadReset),
+            ("unclassified helper failure", FetchFailure::RequestFailed),
+        ] {
+            std::fs::write(&helper, format!("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{message}' >&2\nexit 1\n")).unwrap();
+            std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(
+                fetch_text_result(&helper, &serde_json::json!({}), "egress", "https://example.test/", Duration::from_secs(2)),
+                Err(expected),
+            );
+        }
+    }
+
     #[test]
     fn https_requires_complete_successful_headers_on_the_warmed_stream() {
         use std::io::Cursor;
