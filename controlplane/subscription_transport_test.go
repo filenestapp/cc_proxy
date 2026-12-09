@@ -19,7 +19,8 @@ import (
 // The fixture endpoint changes the current Stripe response and delivers a signed webhook.
 func TestNativeSubscriptionTransport(t *testing.T) {
 	agent := os.Getenv("AIFREE_NATIVE_AGENT")
-	if agent == "" {
+	manual := os.Getenv("AIFREE_DESKTOP_AUTHORITY")
+	if agent == "" && manual == "" {
 		t.Skip("set AIFREE_NATIVE_AGENT to run the native transport acceptance")
 	}
 	if os.Getenv("TEST_DATABASE_URL") == "" {
@@ -109,6 +110,23 @@ func TestNativeSubscriptionTransport(t *testing.T) {
 		"witness": "native-witness", "witness_uuid": deviceUUID(witness),
 	})
 	require(t, err)
+	if manual != "" {
+		require(t, os.WriteFile(manual, fixture, 0o600))
+		t.Cleanup(func() { _ = os.Remove(manual) })
+		t.Log("The isolated billing authority is ready.")
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-ticker.C:
+				if _, err := os.Stat(manual + ".done"); err == nil {
+					return
+				}
+			}
+		}
+	}
 	manifest := filepath.Join(t.TempDir(), "authority.json")
 	require(t, os.WriteFile(manifest, fixture, 0o600))
 	command := "python3"

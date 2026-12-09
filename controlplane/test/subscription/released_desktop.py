@@ -211,11 +211,13 @@ class Desktop:
             if result.get("id") == self.serial:
                 break
         if "error" in result or "exceptionDetails" in result["result"]:
-            raise AssertionError("The published desktop rejected a test UI operation.")
+            detail = result.get("error") or result["result"]["exceptionDetails"]
+            message = detail.get("exception", {}).get("description") or detail.get("message") or detail.get("text")
+            raise AssertionError(f"The published desktop rejected a test UI operation: {message}")
         return result["result"]["result"].get("value")
 
     def view(self):
-        return self.eval("window.__TAURI__.core.invoke('get_state')")
+        return self.eval("window.__TAURI__?.core?.invoke ? window.__TAURI__.core.invoke('get_state') : ({})")
 
     def window(self):
         windows = []
