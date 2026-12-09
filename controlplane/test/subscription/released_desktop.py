@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import subprocess
 import time
@@ -295,7 +296,13 @@ def qualify(desktop, authority, witness, route, in_tray):
     mode = "p2p_direct" if route == "direct" else "relay"
     desktop.select(route)
     desktop.click_connection()
-    eventually(lambda: connected(desktop, mode), f"{route} did not reach verified Connected", 48)
+    try:
+        eventually(lambda: connected(desktop, mode), f"{route} did not reach verified Connected", 38)
+    except AssertionError:
+        view = desktop.view()
+        print("Desktop connection state:", json.dumps({key:view.get(key) for key in
+              ("tunnel", "tunnel_message", "message", "want_connected", "has_assignment", "route")}), flush=True)
+        raise
     with eventually(proxy_stream, "the protected stream did not pass through the native tunnel") as stream:
         if in_tray:
             desktop.hide()
@@ -408,6 +415,12 @@ def main(args):
         lab.callback(lambda: process.terminate() if process.poll() is None else None)
         desktop = Desktop(desktop_exe, process, cdp_port)
         lab.callback(desktop.browser.close)
+        def save_diagnostics():
+            runtime = Path(os.environ["ProgramData"]) / "CCProxy"
+            for source in (profile/"frpc.log", profile/"visitor-status.json", runtime/"tunnel.log", runtime/"status.json"):
+                if source.is_file():
+                    shutil.copy2(source, out / (source.name + ".log"))
+        lab.callback(save_diagnostics)
         eventually(lambda: desktop.view(online=True).get("has_assignment"), "signed app did not load the disposable subscription")
         results = []
         for route in ("direct", "relay"):
