@@ -871,22 +871,30 @@ footer .row-between{gap:8px 20px}
   function checkoutReturn() {
     var q = new URLSearchParams(location.search);
     var result = q.get("checkout");
-    if (!result) return;
+    if (!result) return false;
     q.delete("checkout");
     var rest = q.toString();
     history.replaceState(null, "", location.pathname + (rest ? "?" + rest : ""));
     var banner = document.getElementById("checkout-banner");
     banner.hidden = false;
-    if (result === "cancel") { notice(banner, "info", t("checkout_cancel")); return; }
-    if (result !== "success") { banner.hidden = true; return; }
+    if (result === "cancel") { notice(banner, "info", t("checkout_cancel")); return false; }
+    if (result !== "success") { banner.hidden = true; return false; }
     pendingPlan("");
     notice(banner, "info", t("checkout_processing"));
     state.polling = true;
     var started = Date.now();
+    var ordersShown = false;
     (function poll() {
-      api("GET", "/v1/account/subscription").then(function (data) {
-        var sub = unwrap(data, "subscription");
-        if (sub && (sub.status === "active" || sub.status === "past_due")) {
+      Promise.all([api("GET", "/v1/account/subscription"), api("GET", "/v1/account/orders")]).then(function (data) {
+        var sub = unwrap(data[0], "subscription");
+        var orders = unwrap(data[1], "orders") || [];
+        var confirmed = sub && (sub.status === "active" || sub.status === "past_due") &&
+          orders.some(function (order) { return order.subscription_id === sub.id && order.status === "paid"; });
+        if (!ordersShown || confirmed) {
+          renderOrders(orders);
+          ordersShown = true;
+        }
+        if (confirmed) {
           state.polling = false;
           notice(banner, "ok", t("checkout_success"));
           renderSubscription(sub);
@@ -902,6 +910,7 @@ footer .row-between{gap:8px 20px}
         setTimeout(poll, 2000);
       }
     })();
+    return true;
   }
 
   // ---------- dashboard ----------
@@ -917,12 +926,11 @@ footer .row-between{gap:8px 20px}
     renderSubscription(me.subscription);
     renderMailbox(me.mailbox);
     loadDevices();
-    loadOrders();
+    if (!checkoutReturn()) loadOrders();
     api("GET", "/v1/account/subscription").then(function (data) {
       var sub = unwrap(data, "subscription");
       if (sub !== undefined) renderSubscription(sub);
     }, function (err) { handleAuthError(err); });
-    checkoutReturn();
     return Promise.resolve();
   }
 
