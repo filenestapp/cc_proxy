@@ -270,6 +270,9 @@ mod tests {
     fn view(signed_in: bool, tunnel: &str, want_connected: bool) -> View {
         View {
             exit_dns: false,
+            rule_protection_supported: false,
+            rule_protection_enabled: false,
+            protected_traffic_blocked: false,
             signed_in,
             login_username: None,
             subscription: None,

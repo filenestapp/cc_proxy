@@ -184,6 +184,17 @@ pub fn connect(paths: &Paths, tunnel: &Tunnel, fx: &dyn Effects) -> Result<Conne
     if Status::for_paths(paths).is_some_and(|status| status.is_active()) {
         return Err(ConnectError::Busy);
     }
+    let protection_enabled = paths.rule_protection().map_err(state_error)?;
+    if !protection_enabled {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Status::guarded(paths).is_some() {
+            if Instant::now() >= deadline {
+                return Err(ConnectError::Busy);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let reuse_guard = protection_enabled && Status::guarded(paths).is_some();
     let session = Session::load(paths).ok_or(ConnectError::SignInRequired)?;
     let previous_stop = session::read_file_trimmed(&paths.stop());
     match fx.sync(paths, &session).map_err(|error| {
@@ -219,11 +230,13 @@ pub fn connect(paths: &Paths, tunnel: &Tunnel, fx: &dyn Effects) -> Result<Conne
     }
     *tunnel.owner.lock().unwrap() = Some(Connection { _lock: lock, session_id: session.id, started: Instant::now() });
     tunnel.want_connected.store(true, Ordering::SeqCst);
-    if let Err(error) = fx.launch_supervisor(paths, &connection_id) {
-        let _ = tunnel.stop_locked(paths);
-        *tunnel.owner.lock().unwrap() = None;
-        tunnel.want_connected.store(false, Ordering::SeqCst);
-        return Err(ConnectError::Authorization(format!("{error:#}")));
+    if !reuse_guard {
+        if let Err(error) = fx.launch_supervisor(paths, &connection_id) {
+            let _ = tunnel.stop_locked(paths);
+            *tunnel.owner.lock().unwrap() = None;
+            tunnel.want_connected.store(false, Ordering::SeqCst);
+            return Err(ConnectError::Authorization(format!("{error:#}")));
+        }
     }
     Ok(Connected::Started)
 }

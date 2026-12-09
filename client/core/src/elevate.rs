@@ -4,8 +4,8 @@
 //!   Linux    pkexec                                                          (polkit prompt)
 //!   Windows  ShellExecuteExW with the runas verb                             (UAC prompt)
 //!
-//! One prompt per connect. Stopping needs no privileges: the app writes the stop file, and the supervisor also
-//! stops by itself when the app's heartbeat goes stale, so a crashed app never leaves a root sing-box behind.
+//! The frontend writes a stop signal without elevation. A stale heartbeat also stops the exit
+//! transport. With rule protection enabled, the independent policy continues enforcing the rules.
 
 use crate::session::Paths;
 use anyhow::{anyhow, Context, Result};
