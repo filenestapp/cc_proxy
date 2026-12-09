@@ -293,6 +293,17 @@ def proxy_stream():
     return open_stream
 
 
+def require_no_reconnect(desktop):
+    def rejected_by_subscription():
+        error = desktop.eval("window.__TAURI__.core.invoke('connect').then(() => null, error => error)")
+        assert error, "the signed desktop accepted reconnect with a revoked subscription"
+        if error.get("key") == "subscription_blocked":
+            return True
+        assert error.get("key") == "operation_failed" and "already active or stopping" in error.get("detail", ""), error
+        return False
+    eventually(rejected_by_subscription, "the revoked session did not return the billing denial after cleanup", 12)
+
+
 def qualify(desktop, authority, witness, route, in_tray):
     mode = "p2p_direct" if route == "direct" else "relay"
     desktop.select(route)
@@ -323,12 +334,10 @@ def qualify(desktop, authority, witness, route, in_tray):
         exchange(witness)
         if in_tray:
             desktop.reopen()
-        denied = desktop.eval("window.__TAURI__.core.invoke('connect').then(() => null, error => error)")
-        assert denied["key"] == "subscription_blocked", denied
+        require_no_reconnect(desktop)
         alternate = "relay" if route == "direct" else "direct"
         desktop.select(alternate)
-        denied = desktop.eval("window.__TAURI__.core.invoke('connect').then(() => null, error => error)")
-        assert denied["key"] == "subscription_blocked", denied
+        require_no_reconnect(desktop)
         desktop.select(route)
     event(authority, True)
     eventually(lambda: (desktop.view().get("subscription") or {}).get("allowed"),
