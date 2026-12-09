@@ -9,16 +9,16 @@ export function routeSelection(value) {
   return { preference, routeId: id ? Number(id) : null };
 }
 
-function routeOptions(route, translate) {
+export function routeOptions(route, translate) {
   const explicit = Array.isArray(route.paths);
   const available = explicit ? route.paths : [route.relay, route.chain].filter(Boolean);
-  const options = [{ value: "direct", kind: "direct", title: translate("route_direct"), ready: true, revision: null }];
+  const options = [{ value: "direct", title: translate("route_direct"), ready: true, revision: null }];
   for (const line of available) {
     const kind = routeKind(line);
     options.push({
       value: explicit ? kind + ":" + line.id : kind,
-      kind,
-      title: line.display_name || line.name || translate(kind === "relay_chain" ? "route_relay_chain" : "route_relay"),
+      id: line.id,
+      title: line.display_name || line.name || translate("route_unnamed"),
       ready: line.exit_state === "ready",
       revision: line.revision,
     });
@@ -28,7 +28,12 @@ function routeOptions(route, translate) {
   const selected = requested === "direct" || !explicit ? requested
     : requested + ":" + (route.requested_id ?? defaultLine?.id ?? "");
   if (!options.some((option) => option.value === selected)) {
-    options.push({ value: selected, kind: selected.split(":")[0], title: translate("route_relay_unavailable"), ready: false, revision: null });
+    options.push({ value: selected, title: translate("route_missing"), ready: false, revision: null });
+  }
+  const names = new Map();
+  for (const {title} of options) names.set(title, (names.get(title) || 0) + 1);
+  for (const option of options) {
+    if (option.id && names.get(option.title) > 1) option.title += " · #" + option.id;
   }
   return { options, selected };
 }
@@ -40,6 +45,8 @@ export function createRouteDrawer({ invoke, translate, select }) {
   const byId = (id) => document.getElementById(id);
   const trigger = byId("route-choice");
   const drawer = byId("route-drawer");
+  const scrim = byId("route-scrim");
+  const main = byId("main-pane");
   const closeButton = byId("route-drawer-close");
   const list = byId("route-options");
   const test = byId("route-test-all");
@@ -60,10 +67,15 @@ export function createRouteDrawer({ invoke, translate, select }) {
     if (drawer.hidden === !open) return;
     const returnFocus = drawer.contains(document.activeElement);
     drawer.hidden = !open;
+    scrim.hidden = !open;
     trigger.setAttribute("aria-expanded", String(open));
-    byId("app-shell").dataset.drawer = String(open);
     if (open) closeButton.focus({ preventScroll: true });
-    else if (returnFocus) trigger.focus({ preventScroll: true });
+    main.toggleAttribute("inert", open);
+    if (open) main.setAttribute("aria-hidden", "true");
+    else {
+      main.removeAttribute("aria-hidden");
+      if (returnFocus) trigger.focus({ preventScroll: true });
+    }
   }
 
   function render(next, busy) {
@@ -82,11 +94,7 @@ export function createRouteDrawer({ invoke, translate, select }) {
     const choice = routes.options.find(({value}) => value === selected);
     const current = choice.title;
     byId("route-choice-name").textContent = current;
-    trigger.title = current;
-    // A direct route is already named "Direct"; relays carry their own names and get a kind tag.
-    const kind = byId("route-kind");
-    kind.hidden = choice.kind === "direct" || current === translate("route_" + choice.kind);
-    kind.textContent = choice.kind === "direct" ? "" : translate("route_" + choice.kind);
+    trigger.title = translate("route_choice") + " · " + current;
 
     if (drawer.hidden) return;
     const recent = fresh() ? comparison : null;
@@ -124,19 +132,12 @@ export function createRouteDrawer({ invoke, translate, select }) {
       button.setAttribute("aria-pressed", String(option.value === selected));
       const name = document.createElement("strong");
       name.textContent = option.title;
-      const tags = document.createElement("span");
-      tags.className = "route-option-tags";
-      if (option.kind !== "direct" && option.title !== translate("route_" + option.kind)) {
-        const kind = document.createElement("span");
-        kind.className = "tag";
-        kind.textContent = translate("route_" + option.kind);
-        tags.append(kind);
-      }
+      button.append(name);
       if (option.value === fastest) {
         const best = document.createElement("span");
         best.className = "tag tag-best";
         best.textContent = translate("route_fastest");
-        tags.append(best);
+        button.append(best);
       }
       const reading = document.createElement("span");
       reading.className = Number.isFinite(option.ms) ? "route-option-ms" : "route-option-note";
@@ -147,7 +148,7 @@ export function createRouteDrawer({ invoke, translate, select }) {
       const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
       use.setAttribute("href", "#dashboard-check");
       check.append(use);
-      button.append(name, tags, reading, check);
+      button.append(reading, check);
       row.append(button);
       return row;
     }));
@@ -183,6 +184,7 @@ export function createRouteDrawer({ invoke, translate, select }) {
     if (!drawer.hidden && !fresh() && !failed) void compare();
   });
   closeButton.addEventListener("click", () => setOpen(false));
+  scrim.addEventListener("click", () => setOpen(false));
   test.addEventListener("click", compare);
   list.addEventListener("click", (event) => {
     const item = event.target.closest("button[data-route]");
@@ -197,7 +199,7 @@ export function createRouteDrawer({ invoke, translate, select }) {
       setOpen(false);
       return;
     }
-    if (event.key !== "Tab" || !matchMedia("(max-width: 639px)").matches) return;
+    if (event.key !== "Tab") return;
     const stops = [...drawer.querySelectorAll("button:not(:disabled)")];
     if (!drawer.contains(document.activeElement) ||
         (event.shiftKey ? document.activeElement === stops[0] : document.activeElement === stops.at(-1))) {
