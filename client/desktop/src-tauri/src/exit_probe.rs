@@ -39,6 +39,10 @@ impl Target {
         &self.fingerprint
     }
 
+    pub(super) fn relay_key(&self) -> Option<(u64, u64)> {
+        self.relay
+    }
+
     fn new(paths: &Paths, session: &Session, status: &Status) -> Option<Self> {
         let route = status.running_route()?;
         let info = visitor::read_info(paths);

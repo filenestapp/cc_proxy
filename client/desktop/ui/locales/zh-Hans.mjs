@@ -38,6 +38,8 @@ export default {
   route_services: "AI 服务",
   route_service_scope: "经当前出口 · HTTPS",
   route_map_label: "本机和出口 · 公网 IP 地区估算",
+  route_detailed_map_label: "本机、中继和出口 · 公网 IP 地区估算",
+  route_link_details: "链路详情",
   route_path_summary: "本机到出口 · 链路示意",
   route_geo_note: "网络地区 · IP 估算",
   route_unknown_area: "位置未知",

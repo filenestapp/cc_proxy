@@ -260,6 +260,10 @@
         <div><dt data-i18n="route_exit_area">Exit region</dt><dd id="v-exit-area"></dd></div>
         <div><dt id="route-total-label"></dt><dd><output id="route-total" class="num"></output></dd></div>
       </dl>
+      <details class="route-hop-details" id="route-hop-details" hidden>
+        <summary data-i18n="route_link_details">Link details</summary>
+        <dl class="route-segments" id="route-segments"></dl>
+      </details>
     </section>
 
     <div class="others" id="route-services" aria-label="AI services" data-i18n-label="route_services">
@@ -823,6 +827,7 @@ import { createRouteDrawer } from "./routes.mjs";
     else run("connect");
   });
   $("route-direct").addEventListener("click", () => run("set_route_preference", { preference: "direct", routeId: null }));
+  $("route-hop-details").addEventListener("toggle", render);
   $("route-test").addEventListener("click", async () => {
     $("route-test").disabled = true;
     try { await invoke("test_route_latency"); await refresh(false); }

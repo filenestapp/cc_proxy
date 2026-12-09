@@ -38,6 +38,8 @@ export default {
   route_services: "AI services",
   route_service_scope: "HTTPS via this exit",
   route_map_label: "Device and exit · approximate regions from public IPs",
+  route_detailed_map_label: "Device, relays and exit · approximate regions from public IPs",
+  route_link_details: "Link details",
   route_path_summary: "Connection diagram",
   route_geo_note: "Network regions · IP estimates",
   route_unknown_area: "Location unknown",

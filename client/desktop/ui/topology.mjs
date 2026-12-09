@@ -1,4 +1,4 @@
-import { countryName, knownCode } from "./topology-geo.mjs";
+import { countryName, knownCode, relayCode } from "./topology-geo.mjs";
 import { drawRouteMap } from "./topology-map.mjs";
 
 const byId = (id) => document.getElementById(id);
@@ -22,6 +22,47 @@ function datedReading(el, reading, translate, language, value = readingText(read
     reading?.at_ms && new Date(reading.at_ms).toLocaleTimeString(language),
   ].filter(Boolean).join(" · ");
   return value;
+}
+
+export function routeDiagram(view, active, translate, language) {
+  const route = view.route;
+  const kind = active ? route.effective : null;
+  let line = null;
+  if (kind === "relay" || kind === "relay_chain") {
+    line = route.requested_id == null ? (kind === "relay" ? route.relay : route.chain)
+      : route.paths?.find(candidate => candidate.id === route.requested_id
+        && (candidate.hops?.length >= 2) === (kind === "relay_chain"));
+  }
+  const hops = kind === "relay_chain" ? line?.hops || [] : line ? [line] : [];
+  const stops = [
+    { role: "local", code: knownCode(view.topology_geo?.local), name: translate("route_local") },
+    ...hops.map(hop => ({
+      role: "relay",
+      code: relayCode(hop.region, language),
+      name: hop.display_name || hop.name || translate("route_relay"),
+    })),
+    { role: "exit", code: active ? knownCode(view.topology_geo?.exit) : null, name: translate("route_exit") },
+  ];
+  const sample = active ? view.latency : null;
+  const readings = hops.length ? [sample?.ingress, ...hops.map((_, index) =>
+    index === hops.length - 1 ? sample?.backhaul : sample?.relay_links?.[index])] : [];
+  return { stops, readings };
+}
+
+function renderSegments(stops, readings, measuring, translate, language) {
+  const details = byId("route-segments");
+  const signature = JSON.stringify([stops, readings, measuring, language]);
+  if (details.dataset.signature === signature) return;
+  details.dataset.signature = signature;
+  details.replaceChildren(...readings.map((reading, index) => {
+    const row = document.createElement("div");
+    const label = document.createElement("dt");
+    const value = document.createElement("dd");
+    label.textContent = stops[index].name + " → " + stops[index + 1].name;
+    datedReading(value, reading || { state: measuring ? "pending" : "unavailable" }, translate, language);
+    row.append(label, value);
+    return row;
+  }));
 }
 
 const set = (id, value) => {
@@ -93,19 +134,27 @@ export function renderTopology(view, pending, stopping, translate, language) {
   byId("route-total-label").title = translate(https ? "route_https_help" : "route_total_exit_help");
   datedReading(byId("route-total"), sample?.total || (sample?.measuring ? { state: "pending" } : null), translate, language);
 
-  const localCode = knownCode(view.topology_geo?.local);
-  const exitCode = active ? knownCode(view.topology_geo?.exit) : null;
+  const { stops, readings } = routeDiagram(view, active, translate, language);
+  const local = stops[0];
+  const assignedExit = stops.at(-1);
+  const exitCode = assignedExit.code;
+  const details = byId("route-hop-details");
+  details.hidden = !readings.length;
+  if (details.hidden) details.open = false;
+  renderSegments(stops, readings, sample?.measuring, translate, language);
+
   const exitRtt = sample?.total_method === "exit" && sample.total?.state === "ok" &&
     Number.isFinite(sample.total.ms) && sample.total.ms > 0 ? readingText(sample.total, translate) : "";
+  byId("route-map").setAttribute("aria-label", translate(details.open ? "route_detailed_map_label" : "route_map_label"));
   const rttDrawn = drawRouteMap(
-    [{ role: "local", code: localCode }, { role: "exit", code: exitCode }],
-    [exitRtt], translate, language,
+    details.open ? stops : [local, assignedExit],
+    details.open ? [] : [exitRtt], translate, language,
   );
   const summary = byId("route-map-summary");
-  const hasGeographicLine = localCode && exitCode && localCode !== exitCode;
-  summary.hidden = !active || Boolean(hasGeographicLine && (!exitRtt || rttDrawn));
+  const hasGeographicLine = local.code && exitCode && local.code !== exitCode;
+  summary.hidden = details.open || !active || Boolean(hasGeographicLine && (!exitRtt || rttDrawn));
   if (!summary.hidden) {
-    set("map-summary-local", localCode ? countryName(localCode, language) : translate("route_unknown_area"));
+    set("map-summary-local", local.code ? countryName(local.code, language) : translate("route_unknown_area"));
     set("map-summary-exit", exitCode ? countryName(exitCode, language) : translate("route_unknown_area"));
     byId("map-summary-rtt").hidden = !exitRtt;
     set("map-summary-rtt", exitRtt);

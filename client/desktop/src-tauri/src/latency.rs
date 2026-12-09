@@ -1,34 +1,24 @@
 use super::{exit_probe, sidecar, App};
-use ccproxy_core::{probe::{exit_path, https_path, DEADLINE}, runtime};
+use ccproxy_core::{probe::{exit_path, https_path, DEADLINE}, runtime, session::Session, visitor};
 pub(super) use ccproxy_core::probe::{compare_path, service_response, TotalMethod, EXIT_SETUP_BUDGET};
-#[cfg(test)]
-use ccproxy_core::visitor;
-#[cfg(test)]
 use rustls::pki_types::{pem::PemObject, CertificateDer};
-#[cfg(test)]
 use rustls::pki_types::ServerName;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-#[cfg(test)]
 use std::fs;
 use std::io;
-#[cfg(test)]
 use std::io::{Read, Write};
-#[cfg(test)]
 use std::net::{SocketAddr, ToSocketAddrs};
-#[cfg(test)]
 use std::net::TcpStream;
 use std::path::Path;
-#[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-#[cfg(test)]
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const REFRESH: Duration = Duration::from_secs(30);
 const FRESH: Duration = Duration::from_secs(60);
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum State {
     Pending,
@@ -93,6 +83,9 @@ pub(super) struct Display {
     measuring: bool,
     total: Reading,
     total_method: Option<TotalMethod>,
+    ingress: Option<Reading>,
+    relay_links: Vec<Reading>,
+    backhaul: Option<Reading>,
 }
 
 impl Display {
@@ -103,6 +96,9 @@ impl Display {
     fn snapshot(&self, now: u64) -> Self {
         let mut view = self.clone();
         view.total.expire(now);
+        for reading in view.ingress.iter_mut().chain(view.relay_links.iter_mut()).chain(view.backhaul.iter_mut()) {
+            reading.expire(now);
+        }
         if view.measuring && view.total.state != State::Ok {
             view.total = Reading::empty(State::Pending);
         }
@@ -120,6 +116,9 @@ impl Default for Display {
             path_confirmed: false,
             total: Reading::empty(State::Pending),
             total_method: None,
+            ingress: None,
+            relay_links: Vec::new(),
+            backhaul: None,
         }
     }
 }
@@ -175,18 +174,37 @@ pub(super) fn monitor(app: Arc<App>) {
             cache.force = false;
             cache.result.measuring = true;
         }
-        let supported = comparison_method(&app, target.session_id()) == TotalMethod::Exit;
-        let (total, total_method) = choose_total(
-            supported,
-            || exit_rtt(&app.paths.config(), target.fingerprint(), &sidecar("sing-box")),
-            || https_rtt(&app.paths.config(), target.fingerprint(), &sidecar("sing-box")),
-        );
-        let mut result = Display {
-            measuring: false,
-            path_confirmed: matches!(total_method, TotalMethod::Exit) && total.state == State::Ok,
-            total,
-            total_method: Some(total_method),
-        };
+        let relay = visitor::relay_target(&app.paths)
+            .filter(|line| target.relay_key() == Some((line.route_id, line.revision)));
+        let session = Session::load(&app.paths).filter(|session| session.id == target.session_id());
+        let mut result = std::thread::scope(|scope| {
+            let ingress = relay.as_ref()
+                .map(|line| scope.spawn(|| ingress_rtt(line, &app.paths.visitor_ca())));
+            let backhaul = relay.as_ref().zip(session.as_ref())
+                .map(|(line, session)| scope.spawn(|| reported_rtt(session, line)));
+            let supported = comparison_method(&app, target.session_id()) == TotalMethod::Exit;
+            let (total, total_method) = choose_total(
+                supported,
+                || exit_rtt(&app.paths.config(), target.fingerprint(), &sidecar("sing-box")),
+                || https_rtt(&app.paths.config(), target.fingerprint(), &sidecar("sing-box")),
+            );
+            let (relay_links, backhaul) = match backhaul {
+                Some(handle) => {
+                    let (relay_links, backhaul) = handle.join().unwrap();
+                    (relay_links, Some(backhaul))
+                }
+                None => (Vec::new(), None),
+            };
+            Display {
+                measuring: false,
+                path_confirmed: matches!(total_method, TotalMethod::Exit) && total.state == State::Ok,
+                total,
+                total_method: Some(total_method),
+                ingress: ingress.map(|handle| Reading::from_result(handle.join().unwrap())),
+                relay_links,
+                backhaul,
+            }
+        });
         if exit_probe::Target::active(&app).as_ref() == Some(&target) {
             let mut cache = app.latency.lock().unwrap();
             // Loss of a measurement alone does not invalidate a proven, unchanged transport.
@@ -246,7 +264,6 @@ fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid probe response")
 }
 
-#[cfg(test)]
 fn remaining(end: Instant) -> io::Result<Duration> {
     end.checked_duration_since(Instant::now())
         .filter(|v| !v.is_zero())
@@ -255,7 +272,6 @@ fn remaining(end: Instant) -> io::Result<Duration> {
 
 // The system resolver may block past a socket deadline. Keep at most one
 // outstanding lookup per destination role if the OS resolver stops responding.
-#[cfg(test)]
 fn resolve(host: &str, end: Instant, busy: &'static AtomicBool) -> io::Result<Vec<SocketAddr>> {
     if let Ok(address) = host.parse() {
         return Ok(vec![address]);
@@ -277,7 +293,6 @@ fn resolve(host: &str, end: Instant, busy: &'static AtomicBool) -> io::Result<Ve
 
 // frps serves Yamux on a verified TLS connection. Its ping header carries a
 // nonce in the length field and has no payload or stream.
-#[cfg(test)]
 fn relay_ping(stream: &mut (impl Read + Write)) -> io::Result<Duration> {
     let mut frame = [0u8; 12];
     frame[1] = 2; // Ping
@@ -298,7 +313,6 @@ fn relay_ping(stream: &mut (impl Read + Write)) -> io::Result<Duration> {
 
 // A TCP handshake may be completed by a local proxy. Time a response sent by
 // the relay itself after TLS authentication and a warm-up ping.
-#[cfg(test)]
 fn ingress_rtt(line: &visitor::RelayTarget, ca: &Path) -> io::Result<Duration> {
     let end = Instant::now() + DEADLINE;
     let (ca_data, server_name, prefix) = if line.hops.is_empty() {
@@ -355,6 +369,78 @@ fn ingress_rtt(line: &visitor::RelayTarget, ca: &Path) -> io::Result<Duration> {
 
 fn exit_rtt(client_config: &Path, fingerprint: &str, binary: &Path) -> io::Result<Duration> {
     exit_path(active_config(client_config, fingerprint)?, binary)
+}
+
+#[derive(Deserialize)]
+struct Report {
+    line_id: u64,
+    revision: u64,
+    #[serde(flatten)]
+    backhaul: LinkReport,
+    #[serde(default)]
+    relay_links: Vec<LinkReport>,
+    middle: Option<LinkReport>,
+}
+
+#[derive(Deserialize)]
+struct LinkReport {
+    state: State,
+    rtt_ms: Option<f64>,
+    age_ms: u64,
+}
+
+fn missing_relay_readings() -> (Vec<Reading>, Reading) {
+    (Vec::new(), Reading::empty(State::Unavailable))
+}
+
+fn reported_rtt(session: &Session, line: &visitor::RelayTarget) -> (Vec<Reading>, Reading) {
+    static RESOLVING: AtomicBool = AtomicBool::new(false);
+    let end = Instant::now() + DEADLINE;
+    let http = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout(DEADLINE)
+        .resolver(move |host: &str| resolve(host, end, &RESOLVING))
+        .build();
+    let url = format!("{}/v1/relay-latency", session.server.trim_end_matches('/'));
+    let mut request = http.get(&url).set("Authorization", &format!("Bearer {}", session.token))
+        .query("route_id", &line.route_id.to_string());
+    if !line.hops.is_empty() {
+        request = request.query("route", "chain");
+    }
+    let response = match request.call() {
+        Ok(r) if r.status() == 200 => r,
+        _ => return missing_relay_readings(),
+    };
+    let Ok(r) = serde_json::from_reader::<_, Report>(response.into_reader().take(1 << 20)) else {
+        return missing_relay_readings();
+    };
+    if r.line_id != line.route_id || r.revision != line.revision {
+        return missing_relay_readings();
+    }
+    let links = if r.relay_links.is_empty() {
+        r.middle.into_iter().collect()
+    } else {
+        r.relay_links
+    };
+    (links.into_iter().map(LinkReport::reading).collect(), r.backhaul.reading())
+}
+
+impl LinkReport {
+    fn reading(self) -> Reading {
+        let valid = self.rtt_ms.is_some_and(|ms| ms.is_finite() && ms > 0.0 && ms <= 5000.);
+        let state = if self.age_ms >= 60000 {
+            State::Stale
+        } else if self.state == State::Ok && !valid {
+            State::Unavailable
+        } else {
+            self.state
+        };
+        Reading {
+            state,
+            ms: self.rtt_ms.filter(|_| state == State::Ok),
+            at_ms: Some(now_ms().saturating_sub(self.age_ms)),
+        }
+    }
 }
 
 #[cfg(test)]
