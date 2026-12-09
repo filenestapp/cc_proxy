@@ -89,7 +89,8 @@ fn dns_question(
     name: &str,
     query_type: u16,
 ) -> std::io::Result<Option<Ipv4Addr>> {
-    let socket = UdpSocket::bind(("127.0.0.1", 0))?;
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    socket.connect(address)?;
     socket.set_read_timeout(Some(Duration::from_millis(350)))?;
     let mut bytes = vec![0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
     for part in name.split('.') {
@@ -99,7 +100,7 @@ fn dns_question(
     bytes.push(0);
     bytes.extend(query_type.to_be_bytes());
     bytes.extend([0, 1]);
-    socket.send_to(&bytes, address)?;
+    socket.send(&bytes)?;
     let mut response = [0; 512];
     let count = socket.recv(&mut response)?;
     if count < 16 || response[3] & 0x0f != 0 {
@@ -217,8 +218,7 @@ fn exercise(binary: &Path, real_tun: bool) {
         // Scope real OS routing to the benchmark range and the fixture DNS address on the CI host.
         let tun = &mut guard["inbounds"][0];
         tun["route_address"] = json!([runtime::FAKEIP_RANGE, "172.19.0.0/30"]);
-        tun["dns_mode"] = "disabled".into();
-        tun["strict_route"] = false.into();
+        guard["log"]["level"] = "info".into();
         (crate::sysdns::TUN_DNS.parse::<Ipv4Addr>().unwrap(), 53).into()
     } else {
         guard["inbounds"] = json!([
@@ -260,9 +260,8 @@ fn exercise(binary: &Path, real_tun: bool) {
             Err(_) => dns_question(dns, name, 1)?
                 .ok_or_else(|| std::io::Error::other("missing DNS address"))?,
         };
-        let mut socket =
-            TcpStream::connect_timeout(&(ip, origin).into(), Duration::from_millis(500))?;
-        socket.set_read_timeout(Some(Duration::from_millis(500)))?;
+        let mut socket = TcpStream::connect_timeout(&(ip, origin).into(), Duration::from_secs(1))?;
+        socket.set_read_timeout(Some(Duration::from_secs(1)))?;
         exchange(&mut socket)?;
         Ok(socket)
     };
@@ -306,12 +305,20 @@ fn exercise(binary: &Path, real_tun: bool) {
         connect_to(&fake_target).is_err(),
         "a cached fake address escaped during the crash"
     );
+    let new_protected = "new.protected.example.test";
+    let fresh_fake = dns_question(dns, new_protected, 1).unwrap().unwrap();
+    assert!(matches!(fresh_fake.octets(), [198, 18..=19, ..]));
+    assert!(
+        connect_to(new_protected).is_err(),
+        "a new protected name escaped during the crash"
+    );
+    let new_ordinary = "new-ordinary.example.test";
     assert_eq!(
-        dns_question(dns, ordinary, 1).unwrap(),
+        dns_question(dns, new_ordinary, 1).unwrap(),
         Some(Ipv4Addr::LOCALHOST)
     );
     exchange(&mut direct).expect("an ordinary flow should survive the transport crash");
-    connect_to(ordinary).expect("ordinary new connections still work");
+    connect_to(new_ordinary).expect("ordinary new connections still work");
 
     ports.route(false).unwrap();
     transport = process(binary, dir, "transport-recovered", &backend);

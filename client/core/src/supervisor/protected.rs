@@ -301,8 +301,7 @@ fn run_workers(
         }
 
         if let Some(reason) = stop {
-            if last_state != "stopped" {
-                publish(s, &scope, "stopped", false, &reason)?;
+            if last_state != "stopped" && publish(s, &scope, "stopped", false, &reason).is_ok() {
                 last_state = "stopped";
             }
         } else {
@@ -314,7 +313,7 @@ fn run_workers(
                     }
                     Err(error) => {
                         next_attempt = Instant::now() + RETRY;
-                        publish(s, &scope, "starting", false, &format!("{error:#}"))?;
+                        let _ = publish(s, &scope, "starting", false, &format!("{error:#}"));
                         last_state = "starting";
                     }
                 }
@@ -345,9 +344,9 @@ fn run_workers(
                 } else {
                     ("verifying", "Rule protection is verifying the exit.")
                 };
-                if last_state != state {
-                    // The visitor uses the running generation to establish XTCP, even during verification.
-                    publish(s, &scope, "running", verified, detail)?;
+                // The visitor uses the running generation to establish XTCP, even during verification.
+                // A transient status file error does not disarm enforcement.
+                if last_state != state && publish(s, &scope, "running", verified, detail).is_ok() {
                     last_state = state;
                 }
             }
@@ -363,7 +362,8 @@ fn run_workers(
                             Ok(()) => verified = true,
                             Err(error) => {
                                 guard.stop_worker(s);
-                                publish(s, &scope, "starting", false, &format!("{error:#}"))?;
+                                let _ =
+                                    publish(s, &scope, "starting", false, &format!("{error:#}"));
                                 last_state = "starting";
                             }
                         }
@@ -374,13 +374,13 @@ fn run_workers(
                 } else if verified {
                     if guard.ports.route(false).is_err() {
                         guard.stop_worker(s);
-                        publish(
+                        let _ = publish(
                             s,
                             &scope,
                             "starting",
                             false,
                             "The rule protection control socket is unavailable.",
-                        )?;
+                        );
                         last_state = "starting";
                     }
                     clear_exit_dns(s);

@@ -184,7 +184,17 @@ pub fn connect(paths: &Paths, tunnel: &Tunnel, fx: &dyn Effects) -> Result<Conne
     if Status::for_paths(paths).is_some_and(|status| status.is_active()) {
         return Err(ConnectError::Busy);
     }
-    let reuse_guard = paths.rule_protection().map_err(state_error)? && Status::guarded(paths).is_some();
+    let protection_enabled = paths.rule_protection().map_err(state_error)?;
+    if !protection_enabled {
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Status::guarded(paths).is_some() {
+            if Instant::now() >= deadline {
+                return Err(ConnectError::Busy);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let reuse_guard = protection_enabled && Status::guarded(paths).is_some();
     let session = Session::load(paths).ok_or(ConnectError::SignInRequired)?;
     let previous_stop = session::read_file_trimmed(&paths.stop());
     match fx.sync(paths, &session).map_err(|error| {
