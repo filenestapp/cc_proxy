@@ -126,6 +126,21 @@ fn via_config<T: Send>(
     })
 }
 
+/// Run a probe against the Windows helper's one-destination loopback listener.
+#[cfg(windows)]
+pub fn via_exit_listener<T: Send>(
+    config: Value,
+    binary: &Path,
+    destination: &str,
+    probe: impl FnOnce(std::net::SocketAddr) -> io::Result<T> + Send,
+) -> io::Result<T> {
+    via_config(config, binary, destination, EXIT_SETUP_BUDGET, |stream, _| {
+        let listener = stream.peer_addr()?;
+        drop(stream);
+        probe(listener)
+    })
+}
+
 fn response_status(reader: &mut impl BufRead) -> io::Result<u16> {
     let mut remaining = 16 * 1024;
     let mut line = Vec::new();
@@ -420,6 +435,50 @@ pub fn trace_ipv4(body: &str, host: &str) -> Option<Ipv4Addr> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn forwards_windows_requests_to_the_selected_probe_destination() {
+        use super::{invalid, remaining, via_exit_listener, DEADLINE};
+        use std::io::{Read, Write};
+        use std::net::{Ipv4Addr, TcpListener, TcpStream};
+        use std::time::{Duration, Instant};
+
+        let Some(binary) = std::env::var_os("AIFREE_TEST_SING_BOX") else {
+            return;
+        };
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let destination = listener.local_addr().unwrap().to_string();
+        listener.set_nonblocking(true).unwrap();
+        let config = serde_json::json!({
+            "outbounds": [{"type": "direct", "tag": "egress"}],
+            "route": {"final": "egress"}
+        });
+        via_exit_listener(config, binary.as_ref(), &destination, |local| {
+            let end = Instant::now() + DEADLINE;
+            let mut request = TcpStream::connect_timeout(&local, remaining(end)?)?;
+            request.write_all(b"ping request")?;
+            loop {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_read_timeout(Some(remaining(end)?))?;
+                        let mut bytes = [0; 12];
+                        match stream.read_exact(&mut bytes) {
+                            Ok(()) if &bytes == b"ping request" => break Ok(()),
+                            // The readiness connection can reach the test endpoint before the request.
+                            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => continue,
+                            Ok(()) => break Err(invalid()),
+                            Err(error) => break Err(error),
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(remaining(end)?.min(Duration::from_millis(20)));
+                    }
+                    Err(error) => break Err(error),
+                }
+            }
+        }).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn reports_safe_fetch_failures_without_returning_helper_text() {

@@ -350,6 +350,26 @@ impl Api {
         }
     }
 
+    /// Read Ping samples using a local forward while retaining the original HTTPS origin.
+    #[cfg(windows)]
+    pub fn service_pings_at(
+        &self,
+        token: &str,
+        listener: std::net::SocketAddr,
+    ) -> Result<Option<ServicePings>> {
+        anyhow::ensure!(
+            self.base.starts_with("https://") && listener.ip().is_loopback(),
+            "service Ping forwarding requires HTTPS and a loopback listener"
+        );
+        let agent = ureq::AgentBuilder::new()
+            .redirects(0)
+            .try_proxy_from_env(false)
+            .resolver(move |_: &str| Ok(vec![listener]))
+            .user_agent(concat!("aifree/", env!("CARGO_PKG_VERSION")))
+            .build();
+        Self { base: self.base.clone(), agent }.service_pings(token)
+    }
+
     pub fn relay_summary(&self, token: &str, chained: bool) -> Result<Option<RelaySummary>> {
         let mut request = self.agent.get(&format!("{}/v1/relay-route", self.base)).query("view", "summary")
             .set("Authorization", &format!("Bearer {token}"));
