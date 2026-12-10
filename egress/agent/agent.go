@@ -85,6 +85,7 @@ type ProbeResult struct {
 	Detail    string   `json:"detail"`
 	Subject   string   `json:"subject"`
 	Target    string   `json:"target"`
+	PingAt    float64  `json:"measured_at,omitempty"`
 }
 
 type Agent struct {
@@ -337,42 +338,54 @@ func (a *Agent) singboxRunning() any {
 
 // -- probes -------------------------------------------------------------------------------------------------------
 
-func (a *Agent) probeIPs(onResult func(ProbeResult)) error {
+func (a *Agent) probeIPs(ips []string, onResult func(ProbeResult)) error {
 	_, _, body, err := a.get("/agent/probe-targets", "")
 	if err != nil {
 		return err
 	}
 	var targets struct {
-		EgressTargets []string `json:"egress_targets"`
+		EgressTargets  []string `json:"egress_targets"`
+		ServicePingIPs []string `json:"service_ping_ips"`
 	}
 	if err := json.Unmarshal(body, &targets); err != nil {
 		return err
 	}
-	var ips []string
-	if a.ips != nil {
-		ips = strings.Fields(*a.ips)
+	pingIPs := make(map[string]bool, len(targets.ServicePingIPs))
+	for _, ip := range targets.ServicePingIPs {
+		pingIPs[ip] = true
 	}
-	type job struct{ ip, url string }
+	type job struct {
+		ip, target string
+		ping       bool
+	}
 	jobs := make(chan job)
 	var wg sync.WaitGroup
-	workers := probeWorkers
-	if n := len(ips) * len(targets.EgressTargets); n < workers {
-		workers = n
-	}
+	workers := min(probeWorkers, len(ips)*len(targets.EgressTargets)+len(pingIPs)*len(servicePingTargets))
 	for i := 0; i < workers; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for j := range jobs {
-				r := a.probeFunc(j.url, j.ip, time.Duration(a.opt.ProbeTimeout*float64(time.Second)))
-				r.Subject, r.Target = j.ip, j.url
+				var r ProbeResult
+				if j.ping {
+					r = servicePing(j.target, j.ip)
+					r.PingAt = a.now()
+				} else {
+					r = a.probeFunc(j.target, j.ip, time.Duration(a.opt.ProbeTimeout*float64(time.Second)))
+				}
+				r.Subject, r.Target = j.ip, j.target
 				onResult(r)
 			}
 		}()
 	}
 	for _, ip := range ips {
 		for _, u := range targets.EgressTargets {
-			jobs <- job{ip, u}
+			jobs <- job{ip: ip, target: u}
+		}
+		if pingIPs[ip] {
+			for _, target := range servicePingTargets {
+				jobs <- job{ip: ip, target: target, ping: true}
+			}
 		}
 	}
 	close(jobs)
@@ -399,6 +412,10 @@ func (a *Agent) maybeProbe(background bool) bool {
 	}
 	a.lastProbe, a.probeRunning = &now, true
 	a.probeMu.Unlock()
+	var ips []string
+	if a.ips != nil {
+		ips = strings.Fields(*a.ips)
+	}
 	run := func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -408,7 +425,7 @@ func (a *Agent) maybeProbe(background bool) bool {
 			a.probeRunning = false
 			a.probeMu.Unlock()
 		}()
-		if err := a.probeIPs(a.collect); err != nil {
+		if err := a.probeIPs(ips, a.collect); err != nil {
 			a.logf("probe round failed: %v", err)
 		}
 	}
@@ -436,8 +453,15 @@ func (a *Agent) drainProbes() []ProbeResult {
 func (a *Agent) report() error {
 	a.maybeProbe(!a.opt.Once)
 	probes := a.drainProbes()
+	httpProbes := make([]ProbeResult, 0, len(probes))
+	var servicePings []ProbeResult
 	var bad []string
 	for _, p := range probes {
+		if p.PingAt != 0 {
+			servicePings = append(servicePings, p)
+			continue
+		}
+		httpProbes = append(httpProbes, p)
 		if !p.OK {
 			bad = append(bad, fmt.Sprintf("%s %s %s", p.Subject, p.Target, p.Detail))
 		}
@@ -449,13 +473,13 @@ func (a *Agent) report() error {
 	if !a.settled() {
 		candidate = a.installed
 	}
-	if probes == nil {
-		probes = []ProbeResult{}
-	}
 	report := map[string]any{
 		"agent": a.opt.Name, "config_etag": nullable(a.applied), "apply_state": nullable(a.state()),
 		"apply_error": nullable(a.applyError), "candidate_etag": nullable(candidate),
-		"agent_version": version, "singbox_running": a.singboxRunning(), "probes": probes,
+		"agent_version": version, "singbox_running": a.singboxRunning(), "probes": httpProbes,
+	}
+	if len(servicePings) != 0 {
+		report["service_pings"] = servicePings
 	}
 	if a.update != nil {
 		report["update"] = a.update.report()

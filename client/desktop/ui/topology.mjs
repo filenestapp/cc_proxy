@@ -4,7 +4,7 @@ import { drawRouteMap } from "./topology-map.mjs";
 const byId = (id) => document.getElementById(id);
 const others = ["chatgpt", "gemini", "grok"];
 const names = { claude: "Claude", chatgpt: "ChatGPT", gemini: "Gemini", grok: "Grok" };
-const lastTestKey = "aifree.lastServiceTest";
+const lastTestKey = "aifree.lastServicePing";
 
 export function readingText(reading, translate) {
   if (reading?.state === "ok" && Number.isFinite(reading.ms) && reading.ms > 0) {
@@ -17,8 +17,13 @@ export function readingText(reading, translate) {
 function datedReading(el, reading, translate, language, value = readingText(reading, translate)) {
   if (el.textContent !== value) el.textContent = value;
   el.dataset.state = reading?.state || "none";
+  const breakdown = Number.isFinite(reading?.client_to_exit_ms) && Number.isFinite(reading?.exit_to_service_ms)
+    ? translate("service_ping_breakdown")
+      .replace("{path}", reading.client_to_exit_ms.toLocaleString(language, { maximumFractionDigits: 1 }))
+      .replace("{service}", reading.exit_to_service_ms.toLocaleString(language, { maximumFractionDigits: 1 }))
+    : "";
   el.title = [
-    value, reading?.http_status && value !== "HTTP " + reading.http_status && "HTTP " + reading.http_status,
+    value, breakdown,
     reading?.at_ms && new Date(reading.at_ms).toLocaleTimeString(language),
   ].filter(Boolean).join(" · ");
   return value;
@@ -74,24 +79,20 @@ const set = (id, value) => {
 function renderVerdict(active, checks, translate, language) {
   const verdict = byId("verdict");
   const reading = active ? checks?.readings?.claude || { state: "pending" } : null;
-  const status = reading?.http_status;
   let tone = "idle", key = "claude_after_connect";
   if (reading?.state === "pending" || (active && checks?.measuring && !checks?.readings?.claude)) {
     tone = "pending"; key = "claude_checking";
   } else if (reading?.state === "ok") {
-    tone = status >= 400 ? "warn" : "ok";
-    key = status >= 400 ? "claude_http" : "claude_reachable";
-  } else if (reading?.state === "timeout") {
-    tone = "bad"; key = "claude_timeout";
+    tone = "ok"; key = "claude_ping";
   } else if (reading) {
-    tone = "bad"; key = "claude_unreachable";
+    key = "claude_ping_unavailable";
   }
   verdict.dataset.tone = tone;
-  const verdictText = translate(key).replace("{status}", String(status ?? ""));
+  const verdictText = translate(key);
   set("verdict-text", verdictText);
   byId("verdict-text").title = verdictText;
   const output = byId("service-claude");
-  if (tone === "ok" || tone === "warn") datedReading(output, reading, translate, language);
+  if (tone === "ok") datedReading(output, reading, translate, language);
   else { set("service-claude", ""); output.title = ""; }
 }
 
@@ -99,7 +100,7 @@ function rememberServices(checks) {
   const readings = {};
   for (const service of ["claude", ...others]) {
     const reading = checks?.readings?.[service];
-    if (reading?.state === "ok" && !(reading.http_status >= 400) && Number.isFinite(reading.ms)) {
+    if (reading?.state === "ok" && Number.isFinite(reading.ms)) {
       readings[service] = Math.round(reading.ms);
     }
   }
@@ -175,11 +176,8 @@ export function renderTopology(view, pending, stopping, translate, language) {
   for (const service of others) {
     const reading = checks?.readings?.[service] || (checks?.measuring ? { state: "pending" } : null);
     const output = byId("service-" + service);
-    const httpError = reading?.state === "ok" && reading.http_status >= 400;
-    const value = httpError ? "HTTP " + reading.http_status
-      : reading?.state === "unavailable" ? translate("service_no_response") : undefined;
-    datedReading(output, reading, translate, language, value);
-    output.parentElement.dataset.state = httpError ? "http" : reading?.state || "none";
+    datedReading(output, reading, translate, language);
+    output.parentElement.dataset.state = reading?.state || "none";
   }
   if (active && checks && !checks.measuring) rememberServices(checks);
 

@@ -65,7 +65,8 @@ type heartbeat struct {
 	// Sent by agents with relay support. Older agents omit it.
 	Relay *relayReport `json:"relay"`
 	// The managed-update outcome (agent_update.go); absent from older agents.
-	Update *agentUpdateReport `json:"update"`
+	Update       *agentUpdateReport  `json:"update"`
+	ServicePings []servicePingReport `json:"service_pings"`
 }
 
 // IsGlobalUnicast also includes locally scoped and special-purpose IPv4 ranges.
@@ -120,6 +121,9 @@ func (s *store) reportAgent(ctx context.Context, name, token string, address net
 			}
 		}
 		if err := s.recordProbes(ctx, tx, "egress", name, probes); err != nil {
+			return err
+		}
+		if err := recordServicePings(ctx, tx, name, own, s.now(), hb.ServicePings); err != nil {
 			return err
 		}
 		applied := ""

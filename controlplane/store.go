@@ -98,6 +98,9 @@ func (s *store) initializeSchema(ctx context.Context) error {
 		if err := ensureRelayTables(ctx, tx); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, servicePingTableSQL); err != nil {
+			return err
+		}
 		if err := ensureAgentUpdateTables(ctx, tx); err != nil {
 			return err
 		}

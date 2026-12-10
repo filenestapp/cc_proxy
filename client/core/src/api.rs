@@ -33,6 +33,21 @@ pub struct Me {
     pub host: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct ServicePings {
+    pub host: String,
+    pub entry: Entry,
+    pub egress_ip: String,
+    pub readings: Vec<ServicePingSample>,
+}
+
+#[derive(Deserialize)]
+pub struct ServicePingSample {
+    pub target: String,
+    pub latency_ms: Option<f64>,
+    pub valid_for_ms: u64,
+}
+
 /// Result of polling the config.
 #[derive(Debug)]
 pub enum ConfigFetch {
@@ -317,6 +332,21 @@ impl Api {
             Ok(_) => Ok(true),
             Err(ureq::Error::Status(404, _)) => Ok(false),
             Err(error) => Err(anyhow!(error)).context("enabling exit latency"),
+        }
+    }
+
+    pub fn service_pings(&self, token: &str) -> Result<Option<ServicePings>> {
+        let request = self.agent.get(&format!("{}/v1/service-pings", self.base))
+            .set("Authorization", &format!("Bearer {token}"))
+            .timeout(Duration::from_secs(5));
+        match request.call() {
+            Ok(response) if response.status() == 204 => Ok(None),
+            Ok(response) => {
+                let body = std::io::Read::take(response.into_reader(), 4096);
+                Ok(Some(serde_json::from_reader(body)?))
+            }
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Err(error) => Err(anyhow!(error)).context("fetching exit service pings"),
         }
     }
 
