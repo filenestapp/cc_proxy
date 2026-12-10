@@ -20,7 +20,9 @@ An exit-agent release is the `dist/` directory produced by `egress/agent/build.s
 Published Agent versions use `vMAJOR.MINOR.PATCH`, such as `v0.1.0`. The version is stored in
 `egress/agent/RELEASE_VERSION` and its `exit-agent/<version>` Git tag must point at the released source commit.
 Treat a published version's tag as immutable. Existing `agent-<hash>` versions remain supported for installed
-nodes and historical signed releases. The exit-agent workflow uses its run number as the sequence.
+nodes and historical signed releases. The exit-agent workflow uses its run number as the sequence
+by default. If the run number is behind the published registry, set the workflow's `sequence` input
+above the highest published sequence.
 An Agent accepts a target only when
 its signed sequence is greater than the sequence of its current release.
 
