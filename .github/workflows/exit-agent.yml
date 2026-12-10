@@ -2,13 +2,18 @@
 # (CP_AGENT_DIST) and, signed, an agent release for managed automatic updates (CP_AGENT_RELEASES). Running this
 # workflow is how an operator publishes an agent release; see docs/exit-agent-updates.md.
 #
-# The release sequence is this workflow's run number, so a later run is always a newer release. RELEASE_VERSION is
-# the operator-visible version and its exit-agent/<version> tag pins it to one source commit. The main-only release
-# environment holds AGENT_RELEASE_SIGNING_KEY. The workflow verifies its signature against release_keys.txt.
+# The workflow uses its run number unless an operator supplies a higher sequence after a manual release.
+# RELEASE_VERSION is the operator-visible version and its exit-agent/<version> tag pins it to one source commit.
+# The main-only release environment holds AGENT_RELEASE_SIGNING_KEY. The workflow verifies its signature against release_keys.txt.
 name: exit-agent
 
 on:
   workflow_dispatch:
+    inputs:
+      sequence:
+        description: Signed release sequence when the run number is behind the published registry
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -40,7 +45,9 @@ jobs:
           AGENT_RELEASE_BUILD: "1"
         run: ./build.sh --verify
       - name: Release record
-        run: go run ./cmd/agent-release record -dist dist -sequence "$GITHUB_RUN_NUMBER" -commit "$GITHUB_SHA"
+        env:
+          RELEASE_SEQUENCE: ${{ inputs.sequence }}
+        run: go run ./cmd/agent-release record -dist dist -sequence "${RELEASE_SEQUENCE:-$GITHUB_RUN_NUMBER}" -commit "$GITHUB_SHA"
       - name: Sign the release
         env:
           AGENT_RELEASE_SIGNING_KEY: ${{ secrets.AGENT_RELEASE_SIGNING_KEY }}
@@ -55,7 +62,7 @@ jobs:
       - name: Summary
         run: |
           {
-            echo "### ccproxy-exit-agent $(cat dist/VERSION), release sequence $GITHUB_RUN_NUMBER"
+            echo "### ccproxy-exit-agent $(cat dist/VERSION), release sequence $(jq -r .sequence dist/release.json)"
             echo "Signed release: copy the artifact to CP_AGENT_RELEASES/$(cat dist/VERSION)/ on the control plane."
             echo '```'
             cat dist/SHA256SUMS
