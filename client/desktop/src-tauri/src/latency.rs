@@ -52,15 +52,23 @@ impl Reading {
     }
 
     pub(super) fn from_result(result: io::Result<Duration>) -> Self {
-        let (state, ms) = match result {
-            Ok(d) if d <= DEADLINE => (State::Ok, Some((d.as_secs_f64() * 1000.).max(0.001))),
-            Ok(_) => (State::Timeout, None),
-            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => (State::Timeout, None),
-            Err(_) => (State::Unavailable, None),
+        let state = match result {
+            Ok(d) if d <= DEADLINE => return Self::from_response(Some(d)),
+            Ok(_) => State::Timeout,
+            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => State::Timeout,
+            Err(_) => State::Unavailable,
         };
         Self {
             state,
-            ms,
+            ms: None,
+            at_ms: Some(now_ms()),
+        }
+    }
+
+    pub(super) fn from_response(elapsed: Option<Duration>) -> Self {
+        Self {
+            state: State::Ok,
+            ms: elapsed.map(|value| (value.as_secs_f64() * 1000.).max(0.001)),
             at_ms: Some(now_ms()),
         }
     }

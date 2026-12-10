@@ -1,5 +1,6 @@
 use crate::{exit_probe, latency, launcher, sidecar, App, AppMessage, RelayCatalog};
 use ccproxy_core::{
+    probe::DEADLINE,
     runtime,
     session::{Paths, Session},
     sync::{prepare_route_probe, RoutePreference},
@@ -13,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const PROBE_BATCH_SIZE: usize = 2;
+const SERVICE_SAMPLE_COUNT: usize = 10;
 const SERVICES: [(&str, &str); 4] = [
     ("claude", "claude.ai"),
     ("gemini", "gemini.google.com"),
@@ -25,6 +27,44 @@ struct ServiceMeasurement {
     #[serde(flatten)]
     reading: latency::Reading,
     http_status: Option<u16>,
+}
+
+#[derive(Default)]
+struct ServiceSamples {
+    timings: Vec<Duration>,
+    last_status: Option<u16>,
+    last_error: Option<io::Error>,
+}
+
+impl ServiceSamples {
+    fn record(&mut self, result: io::Result<(Duration, u16)>) {
+        match result {
+            Ok((elapsed, status)) if elapsed <= DEADLINE => {
+                self.timings.push(elapsed);
+                self.last_status = Some(status);
+            }
+            Ok(_) => self.last_error = Some(io::ErrorKind::TimedOut.into()),
+            Err(error) => self.last_error = Some(error),
+        }
+    }
+
+    fn finish(mut self) -> ServiceMeasurement {
+        let reading = match self.timings.len() {
+            0 => latency::Reading::from_result(Err(self
+                .last_error
+                .unwrap_or_else(|| io::ErrorKind::NotConnected.into()))),
+            1 | 2 => latency::Reading::from_response(None),
+            count => {
+                self.timings.sort_unstable();
+                let total = self.timings[1..count - 1].iter().sum::<Duration>();
+                latency::Reading::from_response(Some(total / (count - 2) as u32))
+            }
+        };
+        ServiceMeasurement {
+            reading,
+            http_status: self.last_status,
+        }
+    }
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -74,6 +114,42 @@ pub(super) fn request_services(app: &App) {
     }
 }
 
+fn measure_services(
+    is_current: impl Fn() -> bool,
+    probe: impl Fn(&'static str) -> io::Result<(Duration, u16)> + Sync,
+) -> Option<BTreeMap<&'static str, ServiceMeasurement>> {
+    let mut samples: [ServiceSamples; SERVICES.len()] = std::array::from_fn(|_| Default::default());
+    let probe = &probe;
+    for _ in 0..SERVICE_SAMPLE_COUNT {
+        for (batch, samples) in SERVICES
+            .chunks(PROBE_BATCH_SIZE)
+            .zip(samples.chunks_mut(PROBE_BATCH_SIZE))
+        {
+            if !is_current() {
+                return None;
+            }
+            std::thread::scope(|scope| {
+                let jobs = batch
+                    .iter()
+                    .map(|&(_, domain)| scope.spawn(move || probe(domain)))
+                    .collect::<Vec<_>>();
+                for (sample, job) in samples.iter_mut().zip(jobs) {
+                    sample.record(job.join().unwrap_or_else(|_| {
+                        Err(io::Error::other("the service probe stopped unexpectedly"))
+                    }));
+                }
+            });
+        }
+    }
+    is_current().then(|| {
+        SERVICES
+            .iter()
+            .zip(samples)
+            .map(|(&(service, _), samples)| (service, samples.finish()))
+            .collect()
+    })
+}
+
 pub(super) fn monitor_services(app: Arc<App>) {
     let binary = sidecar("sing-box");
     loop {
@@ -97,50 +173,22 @@ pub(super) fn monitor_services(app: Arc<App>) {
             checks.requested = false;
             checks.display.measuring = true;
         }
-        let config = latency::active_config(&app.paths.config(), target.fingerprint()).ok();
-        let mut readings = BTreeMap::new();
-        for batch in SERVICES.chunks(PROBE_BATCH_SIZE) {
-            if verified_target(&app).as_ref() != Some(&target) {
-                break;
-            }
-            std::thread::scope(|scope| {
-                let jobs = batch
-                    .iter()
-                    .map(|&(service, domain)| {
-                        let config = &config;
-                        let binary = &binary;
-                        (
-                            service,
-                            scope.spawn(move || {
-                                let result = config
-                                    .clone()
-                                    .ok_or(io::ErrorKind::NotConnected.into())
-                                    .and_then(|config| {
-                                        latency::service_response(config, binary, domain)
-                                    });
-                                let http_status = result.as_ref().ok().map(|(_, status)| *status);
-                                ServiceMeasurement {
-                                    reading: latency::Reading::from_result(
-                                        result.map(|(elapsed, _)| elapsed),
-                                    ),
-                                    http_status,
-                                }
-                            }),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                for (service, job) in jobs {
-                    if let Ok(measurement) = job.join() {
-                        readings.insert(service, measurement);
-                    }
-                }
-            });
-        }
-        if verified_target(&app).as_ref() == Some(&target) {
-            app.service_checks.lock().unwrap().display = Services {
+        let config = latency::active_config(&app.paths.config(), target.fingerprint());
+        let readings = measure_services(
+            || verified_target(&app).as_ref() == Some(&target),
+            |domain| {
+                let config = config.as_ref().map_err(|error| error.kind())?;
+                latency::service_response(config.clone(), &binary, domain)
+            },
+        );
+        let mut checks = app.service_checks.lock().unwrap();
+        if let Some(readings) = readings {
+            checks.display = Services {
                 measuring: false,
                 readings,
             };
+        } else {
+            *checks = ServiceChecks::default();
         }
     }
 }
@@ -306,4 +354,80 @@ pub(super) async fn test_all_routes(
     tauri::async_runtime::spawn_blocking(move || compare(&app))
         .await
         .map_err(|error| AppMessage::OperationFailed(error.to_string()))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn measures_each_service_ten_times_and_discards_both_extremes() {
+        let calls: [AtomicUsize; SERVICES.len()] = std::array::from_fn(|_| AtomicUsize::new(0));
+        let times = [5000, 700, 100, 800, 200, 900, 300, 600, 400, 500];
+        let readings = measure_services(
+            || true,
+            |host| {
+                let index = SERVICES
+                    .iter()
+                    .position(|&(_, domain)| domain == host)
+                    .unwrap();
+                let sample = calls[index].fetch_add(1, Ordering::Relaxed);
+                Ok((Duration::from_millis(times[sample]), 200))
+            },
+        )
+        .unwrap();
+
+        for ((service, _), calls) in SERVICES.into_iter().zip(calls) {
+            assert_eq!(calls.into_inner(), 10);
+            let reading = serde_json::to_value(&readings[service]).unwrap();
+            assert_eq!(reading["ms"], 550.0);
+        }
+    }
+
+    #[test]
+    fn excludes_timeouts_and_keeps_the_observed_http_status() {
+        let mut samples = ServiceSamples::default();
+        for ms in [50, 100, 160, 200] {
+            samples.record(Ok((Duration::from_millis(ms), 403)));
+        }
+        samples.record(Ok((DEADLINE + Duration::from_millis(1), 200)));
+        for _ in 0..5 {
+            samples.record(Err(io::ErrorKind::TimedOut.into()));
+        }
+        let reading = serde_json::to_value(samples.finish()).unwrap();
+        assert_eq!(reading["ms"], 130.0);
+        assert_eq!(reading["http_status"], 403);
+    }
+
+    #[test]
+    fn preserves_reachability_without_a_mean_for_small_samples() {
+        let mut samples = ServiceSamples::default();
+        samples.record(Ok((Duration::from_millis(10), 302)));
+        samples.record(Err(io::ErrorKind::TimedOut.into()));
+        let reading = serde_json::to_value(samples.finish()).unwrap();
+        assert_eq!(reading["state"], "ok");
+        assert_eq!(reading["http_status"], 302);
+        assert!(reading["ms"].is_null());
+
+        let mut samples = ServiceSamples::default();
+        samples.record(Err(io::ErrorKind::TimedOut.into()));
+        let reading = serde_json::to_value(samples.finish()).unwrap();
+        assert_eq!(reading["state"], "timeout");
+        assert!(reading["ms"].is_null());
+    }
+
+    #[test]
+    fn discards_measurements_when_the_verified_route_changes() {
+        let calls = AtomicUsize::new(0);
+        let readings = measure_services(
+            || calls.load(Ordering::Relaxed) == 0,
+            |_| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                Ok((Duration::from_millis(10), 200))
+            },
+        );
+        assert_eq!(calls.into_inner(), PROBE_BATCH_SIZE);
+        assert!(readings.is_none());
+    }
 }
