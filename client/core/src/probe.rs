@@ -21,6 +21,8 @@ pub const EXIT_SETUP_BUDGET: Duration = Duration::from_secs(12);
 const QUESTION: &[u8] = b"\x03rtt\x06aifree\x07invalid\x00\x00\x01\x00\x01";
 const HTTPS_HOST: &str = "aifree.sg";
 const HTTPS_PATH: &str = "/robots.txt";
+const EXIT_PING_COUNT: usize = 10;
+const EXIT_PING_BUDGET: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -57,7 +59,7 @@ impl Write for ProbeStream {
 }
 
 enum ProbeEvent<T> {
-    Warm,
+    Warm(Duration),
     Finished(io::Result<T>),
 }
 
@@ -111,9 +113,9 @@ fn via_config<T: Send>(
         };
         let result = match remaining(setup_end).and_then(wait) {
             Ok(ProbeEvent::Finished(result)) => result,
-            Ok(ProbeEvent::Warm) => match wait(DEADLINE) {
+            Ok(ProbeEvent::Warm(budget)) => match wait(budget) {
                 Ok(ProbeEvent::Finished(result)) => result,
-                Ok(ProbeEvent::Warm) => Err(invalid()),
+                Ok(ProbeEvent::Warm(_)) => Err(invalid()),
                 Err(error) => Err(error),
             },
             Err(error) => Err(error),
@@ -198,30 +200,8 @@ pub fn https_path(config: Value, binary: &Path) -> io::Result<Duration> {
                 Ok(start.elapsed())
             };
             round_trip()?; // Warm the path before the timed request.
-            send.send(ProbeEvent::Warm).map_err(|_| invalid())?;
+            send.send(ProbeEvent::Warm(DEADLINE)).map_err(|_| invalid())?;
             round_trip()
-        },
-    )
-}
-
-pub fn service_response(
-    config: Value,
-    binary: &Path,
-    host: &'static str,
-) -> io::Result<(Duration, u16)> {
-    via_config(
-        config,
-        binary,
-        &format!("{host}:443"),
-        DEADLINE,
-        |transport, _| {
-            let mut stream = tls_stream(host, transport)?;
-            let request = format!("HEAD / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: aifree/{}\r\nConnection: close\r\n\r\n", env!("CARGO_PKG_VERSION"));
-            let start = Instant::now();
-            stream.get_mut().write_all(request.as_bytes())?;
-            stream.get_mut().flush()?;
-            let status = response_status(&mut stream)?;
-            Ok((start.elapsed(), status))
         },
     )
 }
@@ -288,8 +268,13 @@ fn exchange(connection: &mut (impl Read + Write)) -> io::Result<Duration> {
     Ok(elapsed)
 }
 
-// The first exchange establishes the regular VLESS path. The second measures
-// only a round trip on the warmed connection, excluding helper and tunnel setup.
+fn trimmed_exit_ping(mut samples: [Duration; EXIT_PING_COUNT]) -> Duration {
+    samples.sort_unstable();
+    let total = samples[1..EXIT_PING_COUNT - 1].iter().sum::<Duration>();
+    total / (EXIT_PING_COUNT - 2) as u32
+}
+
+// Establish the VLESS path, then time ten authenticated echo replies on that stream.
 pub fn exit_path(config: Value, binary: &Path) -> io::Result<Duration> {
     via_config(
         config,
@@ -298,8 +283,12 @@ pub fn exit_path(config: Value, binary: &Path) -> io::Result<Duration> {
         EXIT_SETUP_BUDGET,
         |mut transport, send| {
             exchange(&mut transport)?;
-            send.send(ProbeEvent::Warm).map_err(|_| invalid())?;
-            exchange(&mut transport)
+            send.send(ProbeEvent::Warm(EXIT_PING_BUDGET)).map_err(|_| invalid())?;
+            let mut samples = [Duration::ZERO; EXIT_PING_COUNT];
+            for sample in &mut samples {
+                *sample = exchange(&mut transport)?;
+            }
+            Ok(trimmed_exit_ping(samples))
         },
     )
 }
@@ -473,7 +462,7 @@ mod tests {
     }
 
     #[test]
-    fn a_service_response_keeps_the_http_status_and_requires_complete_headers() {
+    fn parses_the_http_status_only_when_headers_are_complete() {
         use std::io::Cursor;
         assert_eq!(
             super::response_status(&mut Cursor::new(
@@ -483,5 +472,12 @@ mod tests {
             403
         );
         assert!(super::response_status(&mut Cursor::new(b"HTTP/1.1 403 Forbidden\r\n")).is_err());
+    }
+
+    #[test]
+    fn exit_ping_averages_the_middle_eight_round_trips() {
+        use std::time::Duration;
+        let samples = [5000, 700, 100, 800, 200, 900, 300, 600, 400, 500].map(Duration::from_millis);
+        assert_eq!(super::trimmed_exit_ping(samples), Duration::from_millis(550));
     }
 }

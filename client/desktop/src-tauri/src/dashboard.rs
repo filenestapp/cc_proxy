@@ -1,5 +1,8 @@
-use crate::{exit_probe, latency, launcher, sidecar, App, AppMessage, RelayCatalog};
+use crate::{
+    assignment_key, exit_probe, latency, launcher, sidecar, App, AppMessage, RelayCatalog,
+};
 use ccproxy_core::{
+    api::{Api, ServicePingSample, ServicePings},
     runtime,
     session::{Paths, Session},
     sync::{prepare_route_probe, RoutePreference},
@@ -10,9 +13,10 @@ use std::collections::BTreeMap;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PROBE_BATCH_SIZE: usize = 2;
+const SERVICE_REFRESH: Duration = Duration::from_secs(30);
 const SERVICES: [(&str, &str); 4] = [
     ("claude", "claude.ai"),
     ("gemini", "gemini.google.com"),
@@ -24,7 +28,8 @@ const SERVICES: [(&str, &str); 4] = [
 struct ServiceMeasurement {
     #[serde(flatten)]
     reading: latency::Reading,
-    http_status: Option<u16>,
+    client_to_exit_ms: Option<f64>,
+    exit_to_service_ms: Option<f64>,
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -33,49 +38,113 @@ pub(super) struct Services {
     readings: BTreeMap<&'static str, ServiceMeasurement>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct ServiceTarget {
+    route: exit_probe::Target,
+    assignment: String,
+}
+
+struct ExitSamples {
+    requested_at: Instant,
+    response: ServicePings,
+}
+
 #[derive(Default)]
 pub(super) struct ServiceChecks {
-    target: Option<exit_probe::Target>,
-    display: Services,
+    target: Option<ServiceTarget>,
+    samples: Option<ExitSamples>,
+    finished: Option<Instant>,
+    measuring: bool,
     requested: bool,
 }
 
-fn verified_target(app: &App) -> Option<exit_probe::Target> {
-    let target = exit_probe::Target::active(app)?;
-    let exit = target.public_exit(app);
+fn verified_target(app: &App) -> Option<ServiceTarget> {
+    let route = exit_probe::Target::active(app)?;
+    let assignment = app.route_assignment(route.session_id())?;
+    let exit = route.public_exit(app);
     let expected = app
         .expected_exit
         .lock()
         .unwrap()
         .as_ref()
-        .filter(|(id, _)| id == target.session_id())
+        .filter(|(id, _)| id == route.session_id())
         .map(|(_, ip)| *ip);
     matches!(exit, exit_probe::PublicExit::Verified(ip) if expected.is_none_or(|expected| expected == ip))
-        .then_some(target)
+        .then_some(ServiceTarget { route, assignment })
+}
+
+fn combined_ping(
+    path: Option<&latency::Reading>,
+    report: Option<&ServicePingSample>,
+    elapsed: Duration,
+    measuring: bool,
+) -> ServiceMeasurement {
+    let client_to_exit_ms = path.and_then(latency::Reading::rtt_ms);
+    let exit_to_service_ms = report
+        .filter(|report| elapsed < Duration::from_millis(report.valid_for_ms))
+        .and_then(|report| report.latency_ms)
+        .filter(|ms| ms.is_finite() && *ms > 0.0 && *ms <= 5000.0);
+    let reading = path
+        .zip(exit_to_service_ms)
+        .and_then(|(path, ms)| path.add_ping(ms))
+        .unwrap_or_else(|| {
+            latency::Reading::empty(if measuring {
+                latency::State::Pending
+            } else {
+                latency::State::Unavailable
+            })
+        });
+    ServiceMeasurement {
+        reading,
+        client_to_exit_ms,
+        exit_to_service_ms,
+    }
 }
 
 pub(super) fn display_services(app: &App) -> Option<Services> {
     let target = verified_target(app)?;
+    let (path, path_measuring) = latency::exit_reading(app, &target.route);
     let checks = app.service_checks.lock().unwrap();
-    if checks.target.as_ref() == Some(&target) {
-        Some(checks.display.clone())
-    } else {
-        Some(Services {
+    if checks.target.as_ref() != Some(&target) {
+        return Some(Services {
             measuring: true,
             ..Services::default()
-        })
+        });
     }
+    let measuring = checks.measuring || path_measuring;
+    let readings = SERVICES
+        .iter()
+        .map(|&(service, domain)| {
+            let report = checks.samples.as_ref().and_then(|samples| {
+                samples
+                    .response
+                    .readings
+                    .iter()
+                    .find(|report| report.target == domain)
+                    .map(|report| (report, samples.requested_at.elapsed()))
+            });
+            let (sample, elapsed) =
+                report.map_or((None, Duration::ZERO), |(sample, age)| (Some(sample), age));
+            (
+                service,
+                combined_ping(path.as_ref(), sample, elapsed, measuring),
+            )
+        })
+        .collect();
+    Some(Services {
+        measuring,
+        readings,
+    })
 }
 
 pub(super) fn request_services(app: &App) {
     let mut checks = app.service_checks.lock().unwrap();
-    if !checks.display.measuring {
+    if !checks.measuring {
         checks.requested = true;
     }
 }
 
 pub(super) fn monitor_services(app: Arc<App>) {
-    let binary = sidecar("sing-box");
     loop {
         std::thread::sleep(Duration::from_millis(350));
         let Some(target) = verified_target(&app) else {
@@ -87,60 +156,46 @@ pub(super) fn monitor_services(app: Arc<App>) {
             if checks.target.as_ref() != Some(&target) {
                 *checks = ServiceChecks {
                     target: Some(target.clone()),
-                    requested: true,
                     ..ServiceChecks::default()
                 };
             }
-            if !checks.requested {
+            if !checks.requested
+                && checks
+                    .finished
+                    .is_some_and(|time| time.elapsed() < SERVICE_REFRESH)
+            {
                 continue;
             }
             checks.requested = false;
-            checks.display.measuring = true;
+            checks.measuring = true;
         }
-        let config = latency::active_config(&app.paths.config(), target.fingerprint()).ok();
-        let mut readings = BTreeMap::new();
-        for batch in SERVICES.chunks(PROBE_BATCH_SIZE) {
-            if verified_target(&app).as_ref() != Some(&target) {
-                break;
-            }
-            std::thread::scope(|scope| {
-                let jobs = batch
-                    .iter()
-                    .map(|&(service, domain)| {
-                        let config = &config;
-                        let binary = &binary;
-                        (
-                            service,
-                            scope.spawn(move || {
-                                let result = config
-                                    .clone()
-                                    .ok_or(io::ErrorKind::NotConnected.into())
-                                    .and_then(|config| {
-                                        latency::service_response(config, binary, domain)
-                                    });
-                                let http_status = result.as_ref().ok().map(|(_, status)| *status);
-                                ServiceMeasurement {
-                                    reading: latency::Reading::from_result(
-                                        result.map(|(elapsed, _)| elapsed),
-                                    ),
-                                    http_status,
-                                }
-                            }),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                for (service, job) in jobs {
-                    if let Ok(measurement) = job.join() {
-                        readings.insert(service, measurement);
-                    }
-                }
+        let requested_at = Instant::now();
+        let samples = Session::load(&app.paths)
+            .filter(|session| session.id == target.route.session_id())
+            .and_then(|session| {
+                let reply = Api::new(&session.server)
+                    .ok()?
+                    .service_pings(&session.token)
+                    .ok()??;
+                let matched = assignment_key(
+                    &session.id,
+                    Some(&reply.host),
+                    &reply.entry,
+                    Some(&reply.egress_ip),
+                ) == target.assignment;
+                matched.then_some(ExitSamples {
+                    requested_at,
+                    response: reply,
+                })
             });
-        }
-        if verified_target(&app).as_ref() == Some(&target) {
-            app.service_checks.lock().unwrap().display = Services {
-                measuring: false,
-                readings,
-            };
+        let still_current = verified_target(&app).as_ref() == Some(&target);
+        let mut checks = app.service_checks.lock().unwrap();
+        if still_current {
+            checks.samples = samples;
+            checks.finished = Some(Instant::now());
+            checks.measuring = false;
+        } else {
+            *checks = ServiceChecks::default();
         }
     }
 }
@@ -306,4 +361,47 @@ pub(super) async fn test_all_routes(
     tauri::async_runtime::spawn_blocking(move || compare(&app))
         .await
         .map_err(|error| AppMessage::OperationFailed(error.to_string()))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds_the_active_route_ping_to_the_exit_service_ping() {
+        let path = latency::Reading::from_result(Ok(Duration::from_millis(95)));
+        let report = ServicePingSample {
+            target: "claude.ai".into(),
+            latency_ms: Some(12.5),
+            valid_for_ms: 60_000,
+        };
+        let result = combined_ping(Some(&path), Some(&report), Duration::from_secs(1), false);
+        let reading = serde_json::to_value(result).unwrap();
+        assert_eq!(reading["ms"], 107.5);
+        assert_eq!(reading["client_to_exit_ms"], 95.0);
+        assert_eq!(reading["exit_to_service_ms"], 12.5);
+        assert_eq!(reading["state"], "ok");
+    }
+
+    #[test]
+    fn omits_the_total_when_either_leg_is_missing_or_expired() {
+        let path = latency::Reading::from_result(Ok(Duration::from_millis(95)));
+        let report = ServicePingSample {
+            target: "claude.ai".into(),
+            latency_ms: Some(12.5),
+            valid_for_ms: 500,
+        };
+        let expired = combined_ping(
+            Some(&path),
+            Some(&report),
+            Duration::from_millis(500),
+            false,
+        );
+        assert_eq!(expired.reading.state, latency::State::Unavailable);
+        assert_eq!(expired.exit_to_service_ms, None);
+        let no_route = combined_ping(None, Some(&report), Duration::ZERO, false);
+        assert_eq!(no_route.reading.state, latency::State::Unavailable);
+        let no_service = combined_ping(Some(&path), None, Duration::ZERO, true);
+        assert_eq!(no_service.reading.state, latency::State::Pending);
+    }
 }

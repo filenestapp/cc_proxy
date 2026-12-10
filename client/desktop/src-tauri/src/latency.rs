@@ -1,6 +1,6 @@
 use super::{exit_probe, sidecar, App};
 use ccproxy_core::{probe::{exit_path, https_path, DEADLINE}, runtime, session::Session, visitor};
-pub(super) use ccproxy_core::probe::{compare_path, service_response, TotalMethod, EXIT_SETUP_BUDGET};
+pub(super) use ccproxy_core::probe::{compare_path, TotalMethod, EXIT_SETUP_BUDGET};
 use rustls::pki_types::{pem::PemObject, CertificateDer};
 use rustls::pki_types::ServerName;
 use serde::{Deserialize, Serialize};
@@ -63,6 +63,14 @@ impl Reading {
             ms,
             at_ms: Some(now_ms()),
         }
+    }
+
+    pub(super) fn rtt_ms(&self) -> Option<f64> {
+        self.ms.filter(|_| self.state == State::Ok)
+    }
+
+    pub(super) fn add_ping(&self, ms: f64) -> Option<Self> {
+        Some(Self { ms: Some(self.rtt_ms()? + ms), ..self.clone() })
     }
 
     fn expire(&mut self, now: u64) {
@@ -138,6 +146,19 @@ pub(super) fn display(app: &App) -> Option<Display> {
         return Some(Display::default());
     }
     Some(cache.result.snapshot(now_ms()))
+}
+
+pub(super) fn exit_reading(app: &App, target: &exit_probe::Target) -> (Option<Reading>, bool) {
+    let cache = app.latency.lock().unwrap();
+    if cache.target.as_ref() != Some(target) {
+        return (None, true);
+    }
+    let reading = (cache.result.total_method == Some(TotalMethod::Exit)).then(|| {
+        let mut reading = cache.result.total.clone();
+        reading.expire(now_ms());
+        reading
+    });
+    (reading, cache.result.measuring)
 }
 
 #[tauri::command]

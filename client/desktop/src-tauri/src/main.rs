@@ -20,7 +20,7 @@ mod tray;
 mod updates;
 
 use anyhow::Result;
-use ccproxy_core::api::{Api, LoginError, RelaySummary as RelayView, SubscriptionAccess, SubscriptionDenied};
+use ccproxy_core::api::{Api, Entry, LoginError, RelaySummary as RelayView, SubscriptionAccess, SubscriptionDenied};
 use ccproxy_core::commands::{self, touch, ConnectError, Connected, Effects, LoggedOut, Tunnel, HEARTBEAT_TIMEOUT_SECS};
 use ccproxy_core::session::{Paths, Session};
 use ccproxy_core::supervisor::Status;
@@ -36,6 +36,12 @@ use tauri::Manager;
 
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(5);
 const SYNC_EVERY: Duration = Duration::from_secs(30);
+
+fn assignment_key(session: &str, host: Option<&str>, entry: &Entry, ip: Option<&str>) -> String {
+    let host = host.unwrap_or_default();
+    let ip = ip.unwrap_or_default();
+    format!("{session}/{host}/{}/{}/{ip}", entry.host, entry.port)
+}
 
 struct App {
     paths: Paths,
@@ -300,10 +306,9 @@ impl App {
                     }
                     match reply {
                         Ok(Some(me)) => {
-                            let assignment = me.entry.as_ref().map(|entry| format!(
-                                "{}/{}/{}/{}", session.id, entry.host, entry.port,
-                                me.egress_ip.as_deref().unwrap_or_default()
-                            ));
+                            let assignment = me.entry.as_ref().map(|entry| {
+                                assignment_key(&session.id, me.host.as_deref(), entry, me.egress_ip.as_deref())
+                            });
                             *self.assignment.lock().unwrap() = Some((session.id.clone(), assignment));
                             *self.expected_exit.lock().unwrap() = me.egress_ip.as_deref().and_then(exit_probe::public_ipv4)
                                 .map(|ip| (session.id.clone(), ip));

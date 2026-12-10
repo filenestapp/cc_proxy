@@ -153,6 +153,7 @@ func newAPIWithMailAndPublicURL(s *store, adminToken, probeToken string, proxies
 	a.bind("GET /v1/me", "device", "", a.me)
 	a.bind("GET /v1/subscription-access", "subscription", "", a.deviceSubscriptionAccess)
 	a.bind("GET /v1/config", "proxy", "", a.deviceConfig)
+	a.bind("GET /v1/service-pings", "proxy", "", a.deviceServicePings)
 	a.bind("GET /v1/xtcp-visitor", "proxy", "", a.deviceXTCPVisitor)
 	a.bind("POST /v1/logout", "device", "", a.deviceLogout)
 	a.bind("GET /agent/ips", "agent", "", a.agentIPs)
@@ -650,7 +651,14 @@ func (a *api) monitorSettings(ctx context.Context) (monitorSettings, error) {
 
 func (a *api) agentTargets(r *apiRequest) (response, error) {
 	cfg, err := a.monitorSettings(r.Context())
-	return ok(object{"egress_targets": orEmpty(cfg.Targets)}, err)
+	if err != nil {
+		return response{}, err
+	}
+	pingIPs, err := columnOf[string](r.Context(), a.store.pool, `SELECT DISTINCT host(u.egress_ip)
+		FROM users u JOIN devices d ON d.user_name=u.name
+		JOIN egress_ips ip ON ip.ip=u.egress_ip AND ip.host=u.host
+		WHERE u.host=$1 AND NOT ip.banned AND d.route_latency AND d.revoked_at IS NULL ORDER BY 1`, r.Agent)
+	return ok(object{"egress_targets": orEmpty(cfg.Targets), "service_ping_ips": orEmpty(pingIPs)}, err)
 }
 
 func (a *api) agentReport(r *apiRequest) (response, error) {
