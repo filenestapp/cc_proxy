@@ -194,6 +194,67 @@ fn native_tun_retains_fake_ip_when_the_transport_crashes() {
     exercise(&binary, true);
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an isolated Windows host and administrator access to the TUN"]
+fn native_windows_tun_resolves_direct_domains_using_adapter_dns() {
+    if std::env::var_os("AIFREE_TEST_REAL_TUN").is_none() {
+        return;
+    }
+    let binary = PathBuf::from(std::env::var_os("AIFREE_TEST_SING_BOX").unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let mut spec = runtime::extract(
+        &serde_json::from_str(include_str!("../../tests/fixtures/app-domains.json")).unwrap(),
+    )
+    .unwrap();
+    spec.domains = vec!["protected.example.test".into()];
+    spec.exact_domains.clear();
+    spec.resolver = Resolver::Dhcp;
+    for (name, rules) in rule_files(&spec) {
+        fs::write(dir.join(name), serde_json::to_vec(&rules).unwrap()).unwrap();
+    }
+    let ports = Ports::new().unwrap();
+    let mut guard = policy_config(&spec, dir, &ports, None);
+    guard["inbounds"][0]["route_address"] = json!([runtime::FAKEIP_RANGE, "172.19.0.0/30"]);
+    assert_eq!(guard["dns"]["servers"][1]["type"], "local");
+    assert_eq!(
+        transport_config(&spec, &ports)["dns"]["servers"][0]["type"],
+        "local"
+    );
+    let _guard = process(&binary, dir, "policy", &guard);
+
+    let dns = (crate::sysdns::TUN_DNS.parse::<Ipv4Addr>().unwrap(), 53).into();
+    until(
+        || {
+            matches!(dns_question(dns, "protected.example.test", 1), Ok(Some(ip)) if
+            matches!(ip.octets(), [198, 18..=19, ..]))
+        },
+        "the TUN did not return Fake-IP for the protected domain",
+    );
+
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", r#"
+$ErrorActionPreference = 'Stop'
+foreach ($name in 'app.aifree.sg', 'downloads.aifree.sg') {
+    $records = Resolve-DnsName -Server '172.19.0.2' -Name $name -Type A -DnsOnly -NoHostsFile -QuickTimeout
+    $addresses = @($records | Where-Object { $_.Type -eq 'A' } | Select-Object -ExpandProperty IPAddress)
+    if (!$addresses.Count -or ($addresses -match '^198\.(18|19)\.')) {
+        throw "No direct DNS address for $name"
+    }
+    "$name $($addresses -join ', ')"
+}
+"#])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "ordinary DNS through the TUN failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    print!("{}", String::from_utf8_lossy(&output.stdout));
+}
+
 fn exercise(binary: &Path, real_tun: bool) {
     let scratch = tempfile::tempdir().unwrap();
     let dir = scratch.path();

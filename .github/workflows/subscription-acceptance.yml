@@ -95,6 +95,10 @@ jobs:
           fi
           "${prefix[@]}" env AIFREE_TEST_REAL_TUN=1 AIFREE_TEST_SING_BOX="$bin" \
             "$test_bin" --ignored --exact rule_protection::tests::native_tun_retains_fake_ip_when_the_transport_crashes --nocapture
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            env AIFREE_TEST_REAL_TUN=1 AIFREE_TEST_SING_BOX="$bin" \
+              "$test_bin" --ignored --exact rule_protection::tests::native_windows_tun_resolves_direct_domains_using_adapter_dns --nocapture
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
