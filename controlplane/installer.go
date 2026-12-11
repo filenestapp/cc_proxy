@@ -4,6 +4,7 @@ package main
 //
 //	GET /install/exit.sh                macOS and Linux installer (public: holds no secret)
 //	GET /install/exit.ps1               Windows installer (public)
+//	GET /install/exit-openwrt.sh        Photonicat 2 factory OpenWrt installer (public)
 //	GET /install/manifest.json          agent version and digests, pinned sing-box release (public)
 //	GET /install/agent/{os}-{arch}      the compiled exit agent (host agent token: the project is private)
 //	GET /admin/install-commands         copy-ready install / uninstall commands per OS (admin)
@@ -33,6 +34,11 @@ import (
 
 //go:embed install/exit.sh install/exit.ps1 install/relay.sh install/sing-box.json install/frpc.json
 var installFiles embed.FS
+
+//go:embed install/exit-openwrt.sh
+var openWrtInstaller []byte
+
+const openWrtInstallPath = "/install/exit-openwrt.sh"
 
 var (
 	installPlatforms = []string{"darwin-arm64", "darwin-amd64", "linux-amd64", "linux-arm64", "windows-amd64", "windows-arm64"}
@@ -243,10 +249,10 @@ type osCommands struct {
 }
 
 // installCommands builds the one-line commands for each OS. Only an https control plane URL is accepted, and every
-// command fetches the script with downgrades ruled out (curl -q so no curlrc can change the options, then
-// --proto =https for the request and its redirects; Invoke-RestMethod without redirects) into a file or variable
-// first, so a failed or partial download is never handed to sudo or executed. The Unix command runs in a subshell
-// that removes the temporary file and still exits with the status of curl or the installer.
+// command downloads before execution. Linux/macOS restrict curl and its redirects to HTTPS; Windows disables
+// redirects. OpenWrt uses the firmware's uclient-fetch and verifies the exact embedded script's SHA-256 before
+// running it. The Unix commands remove their temporary files and preserve the download, verification or install
+// exit status.
 func installCommands(cp, iface string) (map[string]osCommands, error) {
 	cp = strings.TrimRight(cp, "/")
 	if !installURLPattern.MatchString(cp) {
@@ -270,7 +276,11 @@ func installCommands(cp, iface string) (map[string]osCommands, error) {
 	if iface != "" {
 		linux += fmt.Sprintf(" --iface '%s'", iface)
 	}
+	openwrt := fmt.Sprintf(`(f=$(mktemp) || exit; uclient-fetch -q --no-proxy -O "$f" '%s%s' && `+
+		`printf '%%s  %%s\n' '%x' "$f" | sha256sum -c - >/dev/null && `+
+		`sh "$f" --cp '%s'; s=$?; rm -f "$f"; exit $s)`, cp, openWrtInstallPath, sha256.Sum256(openWrtInstaller), cp)
 	return map[string]osCommands{
+		"openwrt": {Install: openwrt},
 		"macos":   {Install: sh(fmt.Sprintf("--cp '%s'", cp)), Uninstall: sh("--uninstall")},
 		"linux":   {Install: sh(linux), Uninstall: sh("--uninstall")},
 		"windows": {Install: ps(fmt.Sprintf("-ControlPlane '%s'", cp)), Uninstall: ps("-Uninstall")},
@@ -291,6 +301,9 @@ func controlPlanePublicURL(value string) (string, error) {
 func (a *api) installRoutes() {
 	a.bind("GET /install/exit.sh", "", "", a.installScript("exit.sh"))
 	a.bind("GET /install/exit.ps1", "", "", a.installScript("exit.ps1"))
+	a.bind("GET "+openWrtInstallPath, "", "", func(*apiRequest) (response, error) {
+		return response{status: 200, body: openWrtInstaller, contentType: "text/plain; charset=utf-8"}, nil
+	})
 	a.bind("GET /install/relay.sh", "", "", a.installScript("relay.sh"))
 	a.bind("GET /install/manifest.json", "", "", a.installManifest)
 	a.bind("GET /install/agent/{platform}", "agent", "", a.installAgent)
