@@ -18,22 +18,21 @@ is unchanged and stays available to existing deployments and the Docker end-to-e
 
 ## Photonicat 2 factory OpenWrt
 
-The [standalone installer](openwrt.sh) supports the ARM64 Photonicat 2 running
+The [standalone installer](../../controlplane/install/exit-openwrt.sh) supports the ARM64 Photonicat 2 running
 factory OpenWrt with its FM350-GL. Bring the SIM connection online using the
 factory UI, add an exit host in the control plane, and copy its Agent token.
 
-Copy the script to the router from the repository root on your computer and run
-it in a root SSH session. Use your router's actual LAN address:
+In **Install command**, select **Photonicat 2 (OpenWrt)**, then copy the command
+and paste it into a root SSH session on the router. The page fills in the public
+HTTPS control-plane URL. The command uses the firmware's `uclient-fetch`
+to download the script, checks its SHA-256, and runs it. Enter the Agent token
+at the hidden prompt.
 
-```sh
-ssh root@172.16.0.1 'cat > /tmp/openwrt.sh' < egress/install/openwrt.sh
-ssh -t root@172.16.0.1 'sh /tmp/openwrt.sh'
-```
-
-Enter the HTTPS control-plane URL and the Agent token. The token input is hidden.
-For non-interactive execution, pass `--cp URL --token-file FILE`. Use a file only
-root can read. If the control plane has a private CA, put its certificate at
-`/etc/ccproxy-exit/control-plane-ca.pem` first.
+For a manual or non-interactive install, run the standalone script on the
+router with `--cp URL --token-file FILE`. Use a token file only root can read.
+For a private control-plane CA, trust the CA on the router before downloading
+the script, and put its certificate at `/etc/ccproxy-exit/control-plane-ca.pem`
+for the installer and Agent.
 
 The installer checks HTTPS using the fixed LAN IPv4 as the source and registers
 that address when the host's egress pool is empty. The factory LAN address is
@@ -102,14 +101,14 @@ changed, `/install/*` answers 503 and names `build.sh`.
 
 | Route | Access |
 | --- | --- |
-| `GET /install/exit.sh`, `/install/exit.ps1`, `/install/manifest.json` | Public. Contains only code and digests |
+| `GET /install/exit.sh`, `/install/exit.ps1`, `/install/exit-openwrt.sh`, `/install/manifest.json` | Public. Contains only code and digests |
 | `GET /install/agent/{os}-{arch}` | Host agent token required. The token is checked like any agent call |
-| `GET /admin/install-commands?cp=URL[&iface=IF]` | Admin. Returns the copy-ready commands for macOS, Linux and Windows |
+| `GET /admin/install-commands?cp=URL[&iface=IF]` | Admin. Returns the copy-ready commands for macOS, Linux, Windows, and Photonicat 2 OpenWrt |
 
 ## Console flow
 
-**Egress hosts → Add host** shows the agent token once, with an OS selector (macOS, Linux, Windows) and copyable
-install and uninstall commands. **Rotate agent token** shows the same dialog for the new token. **Install command**
+**Egress hosts → Add host** shows the agent token once, with an OS selector (macOS, Linux, Windows, and Photonicat 2 OpenWrt) and copyable
+install commands. The desktop OS targets also show uninstall commands. **Rotate agent token** shows the same dialog for the new token. **Install command**
 on a host page shows the commands without a token. The token is never part of a command. The installer asks for it
 with hidden input. Switching OS or editing the URL clears the commands and disables **Copy** until the matching
 commands arrive.
