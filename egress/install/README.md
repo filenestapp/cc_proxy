@@ -16,6 +16,57 @@ The node needs no Go, Python or repository checkout. macOS and Linux need `curl`
 needs nothing beyond Windows PowerShell 5.1. The Python agent (`controlplane/agent.py`)
 is unchanged and stays available to existing deployments and the Docker end-to-end tests.
 
+## Photonicat 2 factory OpenWrt
+
+The [standalone installer](openwrt.sh) supports the ARM64 Photonicat 2 running
+factory OpenWrt with its FM350-GL. Bring the SIM connection online using the
+factory UI, add an exit host in the control plane, and copy its Agent token.
+Assign the intended user and activate a [STCP relay line](../../docs/relay-routes.md)
+for that host. The host token cannot create a relay or assign users.
+
+Copy the script to the router from a computer, then run it in a root SSH session:
+
+```sh
+sh /tmp/openwrt.sh
+```
+
+Enter the HTTPS control-plane URL and the Agent token. The token input is hidden.
+For non-interactive execution, pass `--cp URL --token-file FILE`. Use a file only
+root can read. If the control plane has a private CA, put its certificate at
+`/etc/ccproxy-exit/control-plane-ca.pem` first.
+
+The installer checks HTTPS using the fixed LAN IPv4 as the source and registers
+that address when the host's egress pool is empty. The factory LAN address is
+usually `172.16.0.1`. The control plane requires egress IPs to be unique across
+hosts. If the address is already registered to another exit, choose a distinct
+fixed LAN IPv4 in the factory UI and rerun. If the host already has an egress
+pool, the installer requires the LAN address to be present and preserves the
+pool. Assign users on this router to that fixed address.
+
+The script checks the Agent against the control plane's manifest and checks
+sing-box 1.14.4 (Linux ARM64 musl) and frpc 0.72.0 against pinned SHA-256 digests.
+It uses the router's existing software feeds if curl or its CA bundle is
+missing. It leaves SIM dial-up, WAN selection, and firewall rules to the stock
+firmware. Use the factory Cellular Only setting for a SIM-only uplink.
+
+The Agent starts on boot under procd. After it reaches the control plane, it
+starts sing-box and registers the assigned STCP line through its dedicated frpc
+service. The installer sets `--update off`. Rerun the installer to refresh the
+Agent. If the control plane changes its sing-box or frp pin, first use a
+matching version of this installer.
+
+```sh
+/etc/init.d/ccproxy-exit-agent status
+/etc/init.d/ccproxy-exit-relay status
+logread -e ccproxy-exit-agent
+logread -e frpc
+```
+
+On the physical router, reboot with only the SIM as the uplink. Wait for
+`confirmed` and Relay `ready` in the console, then send a request through the
+chosen relay from an external client and check that its public IPv4 is the SIM
+exit's IPv4. A heartbeat alone does not prove that proxy traffic has resumed.
+
 ## Build and publish the agent
 
 ```bash
@@ -87,7 +138,7 @@ line.
   every path component up to `/` must be root-owned and not writable by group (unless group 0) or others, and must
   have no ACL. Symlinks are checked and then followed. This applies to the agent, sing-box, the control helper, the
   token, the state directory and `--cafile`. On Windows the same holds for SYSTEM, Administrators and
-  TrustedInstaller. Above the directory that holds a file, creating new entries is tolerated (`C:\` allows it), but
+  TrustedInstaller. Above the directory that holds a file, creating new entries is tolerated (`C:` allows it), but
   changing existing ones is not. Program files go to `C:\Program Files\CCProxyExit`.
 - **Reruns.** Running the installer again is safe. Omitted options keep their previous values, and pressing Enter
   at the token prompt keeps the stored token. sing-box is downloaded only when its pinned digest changes. The last
@@ -244,7 +295,7 @@ ccproxy-208-direct, ccproxy-208-direct-20444 registered`.
 **Restoring the previous working configuration.** The agent restores it by itself when a change fails. To do it by
 hand (for example to undo the one-time upgrade): stop the agent, copy `frpc-confirmed.toml` (the last confirmed
 generation) or `frpc-previous.toml` (the file found before the agent first changed it) from the agent's state directory
-(`/var/lib/ccproxy-exit/agent/`, `C:\ProgramData\CCProxyExit\state\`) over `frpc.toml`, with the matching
+(`/var/lib/ccproxy-exit/agent/`, `C:\ProgramData\CCProxyExit\state`) over `frpc.toml`, with the matching
 `frpc-confirmed-ca.pem` / `frpc-previous-ca.pem` over `frp-ca.pem`, and restart frpc. While the control plane still
 wants other mappings, a running agent applies them again; release or reassign the users first, or leave the agent
 stopped.
