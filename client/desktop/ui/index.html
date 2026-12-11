@@ -163,8 +163,8 @@
       <svg class="brand-tile" aria-hidden="true"><use href="#brand-tile"/></svg>
       <svg class="brand-word" aria-hidden="true"><use href="#brand-word"/></svg>
     </div>
+    <button class="text-button version-chip" id="home-version" type="button" hidden></button>
     <span class="header-spacer" id="header-spacer"></span>
-    <button class="text-button home-update" id="home-update" type="button" aria-controls="update-card" hidden></button>
     <button class="icon-button" id="settings-open" type="button" aria-label="Settings" data-i18n-label="settings" aria-controls="settings-page">
       <svg class="ui-icon" aria-hidden="true"><use href="#dashboard-gear"/></svg>
     </button>
@@ -213,7 +213,6 @@
   <section id="home" hidden>
     <div class="hero" id="hero" data-state="stopped">
       <div class="hero-copy">
-        <span class="hero-label" data-i18n="proxy_connection">Proxy connection</span>
         <b class="hero-title" id="state-title" role="status">Disconnected</b>
         <p class="hero-sub" id="state-sub"></p>
       </div>
@@ -239,6 +238,20 @@
     <div class="notice" id="msg" role="status"></div>
     <button type="button" class="text-button" id="home-account-center" data-i18n="account_center" hidden>Account center</button>
     <button type="button" id="connection-details" class="text-button connection-details" data-i18n="technical_details" hidden>Technical details</button>
+    <div class="home-time-zone-note" id="home-time-zone-note" hidden>
+      <span id="home-time-zone-message" role="status"></span>
+      <button class="text-button" id="home-time-zone-settings" type="button" data-i18n="adjust_system_time_zone">Adjust time zone</button>
+    </div>
+    <p class="settings-check-status home-update-status" id="home-update-check-status" role="status"></p>
+    <section class="update-card home-update-card" id="home-update-card" aria-labelledby="home-update-title" hidden>
+      <div class="home-update-row">
+        <h2 id="home-update-title"></h2>
+        <button type="button" class="button primary-small" id="home-update"></button>
+      </div>
+      <p id="home-update-detail" class="settings-check-status"></p>
+      <p id="home-update-error" class="settings-check-status bad" role="status"></p>
+      <progress id="home-update-progress" max="100" hidden></progress>
+    </section>
 
     <section id="topology" class="map-card" aria-label="Live link topology" data-i18n-label="route_topology">
       <div class="route-plot" id="route-plot" data-active="false">
@@ -261,10 +274,6 @@
         <div><dt data-i18n="route_exit_area">Exit region</dt><dd id="v-exit-area"></dd></div>
         <div><dt id="route-total-label"></dt><dd><output id="route-total" class="num"></output></dd></div>
       </dl>
-      <details class="route-hop-details" id="route-hop-details" hidden>
-        <summary data-i18n="route_link_details">Link details</summary>
-        <dl class="route-segments" id="route-segments"></dl>
-      </details>
     </section>
 
     <div class="others" id="route-services" aria-label="AI services" data-i18n-label="route_services">
@@ -344,6 +353,17 @@
             <button type="button" role="radio" data-value="en" lang="en" data-i18n="english">English</button>
           </div>
         </div>
+        <div class="setting-row time-zone-setting" id="system-time-zone-setting" tabindex="-1">
+          <label class="setting-copy" for="system-time-zone">
+            <b data-i18n="system_time_zone">System time zone</b>
+            <small id="system-time-zone-current"></small>
+          </label>
+          <div class="time-zone-controls">
+            <select id="system-time-zone" aria-describedby="system-time-zone-current system-time-zone-status" disabled></select>
+            <button class="button primary-small" id="system-time-zone-apply" type="button" data-i18n="system_time_zone_apply" disabled>Apply</button>
+          </div>
+          <p class="settings-check-status" id="system-time-zone-status" role="status"></p>
+        </div>
       </div>
     </section>
     <section class="settings-group" aria-labelledby="settings-update-title">
@@ -389,7 +409,10 @@
     <button type="button" class="button" id="route-test-all"><svg class="ui-icon" aria-hidden="true"><use href="#dashboard-refresh"/></svg><span id="route-test-all-label" data-i18n="route_test_all">Test all routes</span></button>
     <button class="icon-button" id="route-drawer-close" type="button" data-i18n-label="route_drawer_close"><svg class="ui-icon" aria-hidden="true"><use href="#dashboard-close"/></svg></button>
   </header>
-  <p id="route-sort"></p>
+  <div class="route-comparison-caption">
+    <p id="route-sort"></p>
+    <p id="route-comparison-tested"></p>
+  </div>
   <ul id="route-options"></ul>
   <p id="route-compare-error" class="notice bad" role="status"></p>
 </aside>
@@ -398,6 +421,7 @@
 import { createEnvironmentPage } from "./environment.mjs";
 import { messages, resolveLanguage } from "./locale.mjs";
 import { createSegmented } from "./preferences.mjs";
+import { createSystemTimeZoneControl } from "./system-time-zone.mjs";
 import { renderTopology } from "./topology.mjs";
 import { createRouteDrawer } from "./routes.mjs";
 
@@ -413,6 +437,7 @@ import { createRouteDrawer } from "./routes.mjs";
   let updateState = {}, updateError = "", updateAction = "", updateRead = 0;
   let loadingFailed = false, settingsOpen = false, desktopInfo = null;
   let updateChecking = false, updateChecked = false;
+  let homeUpdateChecked = false;
 
   const STATES = {
     stopped: "disconnected",
@@ -425,11 +450,11 @@ import { createRouteDrawer } from "./routes.mjs";
     stopped: "connect_help",
     connecting: "connect_wait",
     stopping: "disconnect_wait",
-    running: "connected_help",
     failed: "connection_failed_help",
   };
 
   const t = (key) => messages[activeLanguage][key] ?? messages.en.operation_failed;
+  const timeZone = createSystemTimeZoneControl({ invoke, translate: t });
   const environment = createEnvironmentPage({ invoke, translate: t, onNavigate: render });
   const routes = createRouteDrawer({ invoke, translate: t, select: (choice) => run("set_route_preference", choice) });
   const languageControl = createSegmented($("language"), (value) => {
@@ -450,6 +475,7 @@ import { createRouteDrawer } from "./routes.mjs";
   function syncPreferences() {
     languageControl.update(languagePreference);
     appearanceControl.update(appearance.value);
+    timeZone.render();
   }
 
   function applyLanguage() {
@@ -543,12 +569,24 @@ import { createRouteDrawer } from "./routes.mjs";
     const error = updateError || (!updateState.deferred && updateState.failed ? "update_failed" : "");
     const connected = updateConnected();
 
-    const entry = $("home-update");
-    entry.hidden = !available || settingsOpen || environment.isOpen();
-    if (available) {
-      text("home-update", t(downloaded ? "update_home_ready" : "update_home_available")
-        .replace("{version}", available.version));
-    }
+    const home = Boolean(view?.signed_in && !settingsOpen && !environment.isOpen());
+    const version = $("home-version");
+    version.hidden = !home || !desktopInfo?.version;
+    version.disabled = !desktopInfo?.updates_enabled || busy || updateChecking;
+    text("home-version", desktopInfo?.version ? "v" + desktopInfo.version : "");
+    const versionLabel = t(updateChecking ? "settings_checking_update" : "settings_check_update")
+      + " · " + version.textContent;
+    version.setAttribute("aria-label", versionLabel);
+    version.title = versionLabel;
+    const homeCard = $("home-update-card");
+    homeCard.hidden = !home || (!available && !(homeUpdateChecked && error));
+    text("home-update-title", available
+      ? t(downloaded ? "update_home_ready" : "update_home_available").replace("{version}", available.version)
+      : t("settings_updates"));
+    text("home-update-detail", available && downloaded ? t("update_home_restart") : "");
+    text("home-update-error", error ? t(error) : "");
+    text("home-update-check-status", home && homeUpdateChecked && !available && !error
+      ? t(updateChecking ? "settings_checking_update" : "settings_up_to_date") : "");
     $("settings-open").dataset.update = String(Boolean(available));
     const settingsLabel = t(available ? "settings_update_available" : "settings");
     $("settings-open").setAttribute("aria-label", settingsLabel);
@@ -561,24 +599,28 @@ import { createRouteDrawer } from "./routes.mjs";
       : updateChecked && !available && !error ? t("settings_up_to_date") : "");
 
     $("update-card").hidden = !available && !error;
-    if ($("update-card").hidden) return;
     text("update-title", t(downloaded ? "update_downloaded" : "update_available"));
     text("update-detail", available
       ? t(downloaded ? (connected ? "update_ready_connected" : "update_ready") : "update_package_available")
         .replace("{version}", available.version)
       : "");
     text("update-error", error ? t(error) : "");
-    const progress = $("update-progress");
-    progress.hidden = !downloading;
-    if (downloading && transfer.total > 0) {
-      progress.value = Math.min(100, Math.floor(100 * transfer.received / transfer.total));
-    } else {
-      progress.removeAttribute("value");
+    for (const id of ["update-progress", "home-update-progress"]) {
+      const progress = $(id);
+      progress.hidden = !downloading;
+      if (downloading && transfer.total > 0) {
+        progress.value = Math.min(100, Math.floor(100 * transfer.received / transfer.total));
+      } else {
+        progress.removeAttribute("value");
+      }
     }
-    $("update-install").disabled = busy || updateChecking;
-    text("update-install", t(installing ? "update_installing" : downloading ? "update_downloading"
+    const actionLabel = t(installing ? "update_installing" : downloading ? "update_downloading"
       : !available ? "update_retry" : !downloaded ? "update_download"
-      : connected ? "update_disconnect_install" : "update_install"));
+      : connected ? "update_disconnect_install" : "update_install");
+    for (const id of ["update-install", "home-update"]) {
+      $(id).disabled = busy || updateChecking;
+      text(id, actionLabel);
+    }
     $("update-later").hidden = !available;
     $("update-later").disabled = busy;
   }
@@ -589,6 +631,7 @@ import { createRouteDrawer } from "./routes.mjs";
     render();
     $("main-pane").scrollTop = 0;
     $(open ? "settings-back" : "settings-open").focus({ preventScroll: true });
+    if (open) void timeZone.refresh();
   }
 
   function render() {
@@ -650,8 +693,16 @@ import { createRouteDrawer } from "./routes.mjs";
     toggle.setAttribute("aria-checked", String(!disconnecting && (on || connecting)));
     toggle.disabled = Boolean(pending || stopping || (!v.has_assignment && !on));
     text("state-title", t(connecting ? "connecting" : disconnecting ? "disconnecting" : STATES[state] || "disconnected"));
-    text("state-sub", t(v.protected_traffic_blocked && shown !== "running"
+    const connected = shown === "running";
+    text("state-sub", connected ? "" : t(v.protected_traffic_blocked
       ? "rule_protection_blocking" : HELP[shown]));
+    $("state-sub").hidden = connected;
+    const exitZone = v.services?.exit_time_zone;
+    const differentZone = shown === "running" && v.public_exit?.state === "verified"
+      && v.services?.time_zone_mismatch;
+    $("home-time-zone-note").hidden = !differentZone;
+    text("home-time-zone-message", differentZone ? t("home_time_zone_mismatch")
+      .replace("{local}", v.system_time_zone).replace("{exit}", exitZone) : "");
     $("logout").disabled = Boolean(pending);
     text("logout-label", t(pending === "logout" ? "signing_out" : "sign_out"));
 
@@ -743,7 +794,7 @@ import { createRouteDrawer } from "./routes.mjs";
 
   async function syncUpdateState() {
     const read = ++updateRead;
-    const notice = settingsOpen ? $("update-card") : $("home-update");
+    const notice = settingsOpen ? $("update-card") : $("home-update-card");
     const bounds = notice.getBoundingClientRect();
     const presented = document.visibilityState === "visible" && bounds.height > 0 &&
       bounds.bottom > 0 && bounds.top < innerHeight && !environment.isOpen();
@@ -798,14 +849,6 @@ import { createRouteDrawer } from "./routes.mjs";
       updateAction = "";
       renderUpdate();
     }
-  }
-
-  function openUpdateSettings() {
-    showSettings(true);
-    const card = $("update-card");
-    card.scrollIntoView({ block: "nearest" });
-    const action = $("update-install");
-    (action.disabled ? card : action).focus({ preventScroll: true });
   }
 
   function showPassword(show) {
@@ -887,14 +930,23 @@ import { createRouteDrawer } from "./routes.mjs";
     else run("connect");
   });
   $("route-direct").addEventListener("click", () => run("set_route_preference", { preference: "direct", routeId: null }));
-  $("route-hop-details").addEventListener("toggle", render);
   $("route-test").addEventListener("click", async () => {
     $("route-test").disabled = true;
     try { await invoke("test_route_latency"); await refresh(false); }
     catch (error) { operationError = error; render(); }
   });
   $("update-check").addEventListener("click", () => checkForUpdate(true));
-  $("home-update").addEventListener("click", openUpdateSettings);
+  $("home-version").addEventListener("click", () => {
+    homeUpdateChecked = true;
+    void checkForUpdate(true);
+  });
+  $("home-time-zone-settings").addEventListener("click", () => {
+    showSettings(true);
+    const setting = $("system-time-zone-setting");
+    setting.scrollIntoView({ block: "nearest" });
+    setting.focus({ preventScroll: true });
+  });
+  $("home-update").addEventListener("click", updateNext);
   $("update-install").addEventListener("click", updateNext);
   $("update-later").addEventListener("click", deferUpdate);
 

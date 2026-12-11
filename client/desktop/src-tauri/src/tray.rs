@@ -286,6 +286,7 @@ mod tests {
             services: None,
             route: crate::RouteView::default(),
             topology_geo: crate::geography::TopologyGeo::default(),
+            system_time_zone: None,
             tunnel: tunnel.to_owned(),
             tunnel_message: String::new(),
             want_connected,

@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"math"
+	"regexp"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -57,10 +59,25 @@ type servicePingSample struct {
 	ValidForMS int64    `json:"valid_for_ms"`
 }
 
+type systemTimeZoneSample struct {
+	Name       string `json:"name"`
+	ValidForMS int64  `json:"valid_for_ms"`
+}
+
+var systemTimeZonePattern = regexp.MustCompile(`^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$`)
+
+func acceptedSystemTimeZone(zone string) string {
+	if len(zone) > 96 || zone == "Etc/Unknown" || zone == "Local" || !systemTimeZonePattern.MatchString(zone) {
+		return ""
+	}
+	return zone
+}
+
 func (a *api) deviceServicePings(req *apiRequest) (response, error) {
 	ctx, now := req.Context(), a.store.now()
 	var user userSummary
 	var readings []servicePingSample
+	var exitTimeZone *systemTimeZoneSample
 	err := a.store.snapshot(ctx, func(tx pgx.Tx) error {
 		var err error
 		user, err = userInfo(ctx, tx, req.Device.User)
@@ -71,10 +88,24 @@ func (a *api) deviceServicePings(req *apiRequest) (response, error) {
 			(LEAST($4::float8, measured_at+$4-$3)*1000)::bigint AS valid_for_ms
 			FROM service_pings WHERE host=$1 AND egress_ip=$2::text::inet AND measured_at>$3-$4
 			ORDER BY target`, user.Host, *user.EgressIP, now, float64(servicePingFreshFor))
+		if err != nil {
+			return err
+		}
+		zone, err := rowOf[systemTimeZoneSample](ctx, tx, `SELECT system_time_zone AS name,
+			(LEAST($3::float8, last_seen+$3-$2)*1000)::bigint AS valid_for_ms
+			FROM agents WHERE name=$1 AND system_time_zone IS NOT NULL AND last_seen>$2-$3`,
+			user.Host, now, float64(servicePingFreshFor))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err == nil {
+			exitTimeZone = &zone
+		}
 		return err
 	})
 	if err != nil || user.Entry == nil || user.EgressIP == nil {
 		return noContent, err
 	}
-	return ok(object{"host": user.Host, "entry": user.Entry, "egress_ip": user.EgressIP, "readings": orEmpty(readings)}, nil)
+	return ok(object{"host": user.Host, "entry": user.Entry, "egress_ip": user.EgressIP,
+		"readings": orEmpty(readings), "exit_time_zone": exitTimeZone}, nil)
 }

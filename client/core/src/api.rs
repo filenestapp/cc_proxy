@@ -39,6 +39,13 @@ pub struct ServicePings {
     pub entry: Entry,
     pub egress_ip: String,
     pub readings: Vec<ServicePingSample>,
+    pub exit_time_zone: Option<ExitTimeZone>,
+}
+
+#[derive(Deserialize)]
+pub struct ExitTimeZone {
+    pub name: String,
+    pub valid_for_ms: u64,
 }
 
 #[derive(Deserialize)]

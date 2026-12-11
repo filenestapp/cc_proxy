@@ -16,6 +16,7 @@ mod geography;
 mod latency;
 mod netcheck;
 mod subscription;
+mod system_time_zone;
 mod tray;
 mod updates;
 
@@ -184,6 +185,7 @@ struct View {
     want_connected: bool,
     route: RouteView,
     topology_geo: geography::TopologyGeo,
+    system_time_zone: Option<String>,
     message: Option<AppMessage>,
 }
 
@@ -254,6 +256,7 @@ impl App {
             .filter(|cache| session.as_ref().is_some_and(|session| session.id == cache.session))
             .cloned()
             .unwrap_or_default();
+        let local_zone = system_time_zone::local_iana_zone();
         let mut v = View {
             exit_dns: self.paths.exit_dns().unwrap_or(true),
             rule_protection_supported: ccproxy_core::rule_protection::supported(),
@@ -269,7 +272,7 @@ impl App {
             public_exit: PublicExit::NotConnected,
             exit_probe_failure: None,
             latency: latency::display(self),
-            services: dashboard::display_services(self),
+            services: dashboard::display_services(self, local_zone.as_deref()),
             tunnel: "idle".into(),
             tunnel_message: String::new(),
             want_connected: false,
@@ -277,6 +280,7 @@ impl App {
                 requested_id: session.as_ref().and_then(|session| pinned_relay_id(&self.paths, session)),
                 ..RouteView::default() },
             topology_geo: geography::display(self, session.as_ref()),
+            system_time_zone: local_zone,
             message: self.message.lock().unwrap().clone(),
         };
         if !v.signed_in {
@@ -662,6 +666,7 @@ fn main() {
             desktop_info, open_account_center, system_languages, set_tray_language, set_exit_dns, set_rule_protection, get_state, login, logout, connect, disconnect, set_route_preference,
             dashboard::test_all_routes,
             latency::test_route_latency, netcheck::run_environment_check, updates::check_for_update, updates::download_update, updates::install_update,
+            system_time_zone::get_system_time_zone, system_time_zone::apply_system_time_zone,
             updates::defer_update, updates::update_state,
         ])
         .build(context)

@@ -481,6 +481,9 @@ func (a *Agent) report() error {
 	if len(servicePings) != 0 {
 		report["service_pings"] = servicePings
 	}
+	if zone := systemTimeZone(); zone != "" {
+		report["system_time_zone"] = zone
+	}
 	if a.update != nil {
 		report["update"] = a.update.report()
 	}

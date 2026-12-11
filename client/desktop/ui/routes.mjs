@@ -38,8 +38,21 @@ export function routeOptions(route, translate) {
   return { options, selected };
 }
 
-const sampleLifetime = 120000;
+const refreshInterval = 120000;
+const comparisonKey = "aifree.routeComparison";
 const measurementKey = ({preference, route_id}) => route_id == null ? preference : preference + ":" + route_id;
+
+function readComparison(scope) {
+  if (!scope) return null;
+  try {
+    const saved = JSON.parse(localStorage.getItem(comparisonKey) || "null");
+    if (saved?.assignment === scope && Number.isFinite(saved.receivedAt) &&
+        Array.isArray(saved.readings) && saved.readings.every(sample => typeof sample?.preference === "string")) {
+      return saved;
+    }
+  } catch { /* Storage may be unavailable. */ }
+  return null;
+}
 
 export function createRouteDrawer({ invoke, translate, select }) {
   const byId = (id) => document.getElementById(id);
@@ -59,8 +72,11 @@ export function createRouteDrawer({ invoke, translate, select }) {
   let disabled = true;
   let rendered = "";
 
-  function fresh() {
-    return comparison && Date.now() - comparison.receivedAt < sampleLifetime;
+  function needsComparison() {
+    if (!comparison || Date.now() - comparison.receivedAt >= refreshInterval) return true;
+    const { options } = routeOptions(view?.route || {}, translate);
+    const readings = new Map(comparison.readings.map(sample => [measurementKey(sample), sample]));
+    return options.some(option => option.ready && readings.get(option.value)?.revision !== option.revision);
   }
 
   function setOpen(open) {
@@ -84,7 +100,7 @@ export function createRouteDrawer({ invoke, translate, select }) {
     trigger.disabled = disabled;
     if (scope !== view?.route_assignment) {
       scope = view?.route_assignment;
-      comparison = null;
+      comparison = readComparison(scope);
       failed = false;
     }
     if (!view?.signed_in || !view?.has_assignment) setOpen(false);
@@ -97,8 +113,7 @@ export function createRouteDrawer({ invoke, translate, select }) {
     trigger.title = translate("route_choice") + " · " + current;
 
     if (drawer.hidden) return;
-    const recent = fresh() ? comparison : null;
-    const measurements = new Map(recent?.readings.map((sample) => [measurementKey(sample), sample]));
+    const measurements = new Map(comparison?.readings.map(sample => [measurementKey(sample), sample]));
     const items = routes.options.map((option) => {
       const candidate = measurements.get(option.value);
       const sample = option.ready && candidate?.revision === option.revision ? candidate : null;
@@ -111,8 +126,13 @@ export function createRouteDrawer({ invoke, translate, select }) {
 
     const measured = items.filter((item) => item.ready && Number.isFinite(item.ms));
     const fastest = measured.length > 1 ? measured[0].value : null;
-    const method = recent?.method === "https" ? "route_sort_https" : "route_sort_exit";
+    const method = comparison?.method === "https" ? "route_sort_https" : "route_sort_exit";
     byId("route-sort").textContent = translate(method);
+    const tested = byId("route-comparison-tested");
+    tested.textContent = comparison && measured.length
+      ? translate("route_tested") + " · " + new Date(comparison.receivedAt).toLocaleString(
+        document.documentElement.lang, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" },
+      ) : "";
     byId("route-compare-error").textContent = failed ? translate("route_comparison_failed") : "";
     test.disabled = disabled || checking;
     test.setAttribute("aria-busy", String(checking));
@@ -163,12 +183,12 @@ export function createRouteDrawer({ invoke, translate, select }) {
     const started = scope;
     checking = true;
     failed = false;
-    comparison = null;
     render(view, disabled);
     try {
       const result = await invoke("test_all_routes");
       if (scope === started && result.assignment === scope) {
         comparison = { ...result, receivedAt: Date.now() };
+        try { localStorage.setItem(comparisonKey, JSON.stringify(comparison)); } catch { /* Keep the in-memory result. */ }
       }
     } catch {
       if (scope === started) failed = true;
@@ -181,7 +201,7 @@ export function createRouteDrawer({ invoke, translate, select }) {
   trigger.addEventListener("click", () => {
     setOpen(drawer.hidden);
     render(view, disabled);
-    if (!drawer.hidden && !fresh() && !failed) void compare();
+    if (!drawer.hidden && needsComparison()) void compare();
   });
   closeButton.addEventListener("click", () => setOpen(false));
   scrim.addEventListener("click", () => setOpen(false));
