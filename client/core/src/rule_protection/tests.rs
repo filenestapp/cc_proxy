@@ -197,7 +197,7 @@ fn native_tun_retains_fake_ip_when_the_transport_crashes() {
 #[cfg(windows)]
 #[test]
 #[ignore = "requires an isolated Windows host and administrator access to the TUN"]
-fn native_windows_tun_resolves_direct_domains_using_adapter_dns() {
+fn native_windows_tun_keeps_unmatched_https_direct() {
     if std::env::var_os("AIFREE_TEST_REAL_TUN").is_none() {
         return;
     }
@@ -215,44 +215,55 @@ fn native_windows_tun_resolves_direct_domains_using_adapter_dns() {
         fs::write(dir.join(name), serde_json::to_vec(&rules).unwrap()).unwrap();
     }
     let ports = Ports::new().unwrap();
-    let mut guard = policy_config(&spec, dir, &ports, None);
-    guard["inbounds"][0]["route_address"] = json!([runtime::FAKEIP_RANGE, "172.19.0.0/30"]);
-    assert_eq!(guard["dns"]["servers"][1]["type"], "local");
     assert_eq!(
         transport_config(&spec, &ports)["dns"]["servers"][0]["type"],
         "local"
     );
-    let _guard = process(&binary, dir, "policy", &guard);
-
+    let configs = [
+        ("client", runtime::render_for_host(&spec, None)),
+        ("rule-guard", policy_config(&spec, dir, &ports, None)),
+    ];
     let dns = (crate::sysdns::TUN_DNS.parse::<Ipv4Addr>().unwrap(), 53).into();
-    until(
-        || {
-            matches!(dns_question(dns, "protected.example.test", 1), Ok(Some(ip)) if
-            matches!(ip.octets(), [198, 18..=19, ..]))
-        },
-        "the TUN did not return Fake-IP for the protected domain",
-    );
+    for (mode, config) in configs {
+        assert_eq!(config["dns"]["servers"][1]["type"], "local");
+        assert_eq!(config["route"]["final"], "direct");
+        // The client points at a fixture endpoint and the guard's proxy is blocked.
+        // Success against the public URLs therefore exercises the physical direct path.
+        let _tunnel = process(&binary, dir, mode, &config);
+        until(
+            || {
+                matches!(dns_question(dns, "protected.example.test", 1), Ok(Some(ip)) if
+                matches!(ip.octets(), [198, 18..=19, ..]))
+            },
+            "the TUN did not return Fake-IP for the protected domain",
+        );
 
-    let output = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", r#"
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", r#"
 $ErrorActionPreference = 'Stop'
-foreach ($name in 'app.aifree.sg', 'downloads.aifree.sg') {
+foreach ($url in 'https://app.aifree.sg/account', 'https://downloads.aifree.sg/desktop/stable.json', 'https://example.com/') {
+    $name = ([uri]$url).DnsSafeHost
     $records = Resolve-DnsName -Server '172.19.0.2' -Name $name -Type A -DnsOnly -NoHostsFile -QuickTimeout
     $addresses = @($records | Where-Object { $_.Type -eq 'A' } | Select-Object -ExpandProperty IPAddress)
     if (!$addresses.Count -or ($addresses -match '^198\.(18|19)\.')) {
         throw "No direct DNS address for $name"
     }
-    "$name $($addresses -join ', ')"
+    $status = & curl.exe -q --ipv4 --noproxy '*' --connect-timeout 5 --max-time 12 -fsS -o NUL -w '%{http_code}' $url
+    if ($LASTEXITCODE -ne 0 -or $status -ne '200') {
+        throw "Direct HTTPS failed for $name (HTTP $status)"
+    }
+    "$name $($addresses -join ', ') HTTP $status"
 }
 "#])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "ordinary DNS through the TUN failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    print!("{}", String::from_utf8_lossy(&output.stdout));
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{mode} direct traffic through the TUN failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        println!("{mode}: {}", String::from_utf8_lossy(&output.stdout));
+    }
 }
 
 fn exercise(binary: &Path, real_tun: bool) {
