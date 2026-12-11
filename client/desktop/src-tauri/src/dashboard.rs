@@ -73,6 +73,64 @@ fn verified_target(app: &App) -> Option<ServiceTarget> {
         .then_some(ServiceTarget { route, assignment })
 }
 
+#[cfg(any(windows, test))]
+fn retry_service_pings(
+    direct: anyhow::Result<Option<ServicePings>>,
+    fetch_from_exit: impl FnOnce() -> anyhow::Result<Option<ServicePings>>,
+) -> anyhow::Result<Option<ServicePings>> {
+    direct.or_else(|error| {
+        if matches!(
+            error.downcast_ref::<ureq::Error>(),
+            Some(ureq::Error::Transport(_))
+        ) {
+            fetch_from_exit()
+        } else {
+            Err(error)
+        }
+    })
+}
+
+#[cfg(windows)]
+fn service_pings_through_exit(
+    app: &App,
+    target: &ServiceTarget,
+    session: &Session,
+    api: &Api,
+) -> anyhow::Result<Option<ServicePings>> {
+    if verified_target(app).as_ref() != Some(target) {
+        return Ok(None);
+    }
+    let origin = url::Url::parse(api.base())?;
+    let Some(host) = origin.host() else {
+        return Ok(None);
+    };
+    if origin.scheme() != "https"
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+    {
+        return Ok(None);
+    }
+    let host = match host {
+        url::Host::Domain(name) => name.to_owned(),
+        url::Host::Ipv4(address) => address.to_string(),
+        url::Host::Ipv6(address) => address.to_string(),
+    };
+    let destination = format!("{host}:{}", origin.port().unwrap_or(443));
+    let config = latency::active_config(&app.paths.config(), target.route.fingerprint())?;
+    let pings = ccproxy_core::probe::via_exit_listener(
+        config,
+        &sidecar("sing-box"),
+        &destination,
+        |listener| {
+            api.service_pings_at(&session.token, listener)
+                .map_err(io::Error::other)
+        },
+    )?;
+    Ok(pings)
+}
+
 fn combined_ping(
     path: Option<&latency::Reading>,
     report: Option<&ServicePingSample>,
@@ -173,10 +231,13 @@ pub(super) fn monitor_services(app: Arc<App>) {
         let samples = Session::load(&app.paths)
             .filter(|session| session.id == target.route.session_id())
             .and_then(|session| {
-                let reply = Api::new(&session.server)
-                    .ok()?
-                    .service_pings(&session.token)
-                    .ok()??;
+                let api = Api::new(&session.server).ok()?;
+                let reply = api.service_pings(&session.token);
+                #[cfg(windows)]
+                let reply = retry_service_pings(reply, || {
+                    service_pings_through_exit(&app, &target, &session, &api)
+                });
+                let reply = reply.ok()??;
                 let matched = assignment_key(
                     &session.id,
                     Some(&reply.host),
@@ -366,6 +427,50 @@ pub(super) async fn test_all_routes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retries_a_failed_ping_request_over_the_exit() {
+        let error = ureq::get("http://127.0.0.1:0/v1/service-pings")
+            .timeout(Duration::from_secs(1))
+            .call()
+            .unwrap_err();
+        let result = retry_service_pings(
+            Err(anyhow::Error::from(error).context("reading service pings")),
+            || {
+                Ok(Some(ServicePings {
+                    host: "fixture-exit".into(),
+                    entry: ccproxy_core::api::Entry {
+                        host: "example.test".into(),
+                        port: 443,
+                    },
+                    egress_ip: "192.0.2.42".into(),
+                    readings: vec![ServicePingSample {
+                        target: "claude.ai".into(),
+                        latency_ms: Some(12.5),
+                        valid_for_ms: 60_000,
+                    }],
+                }))
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.readings[0].latency_ms, Some(12.5));
+    }
+
+    #[test]
+    fn does_not_retry_an_authorization_failure_or_empty_reply() {
+        let forbidden = ureq::Response::new(403, "Forbidden", "").unwrap();
+        let error = ureq::Error::Status(403, forbidden);
+        let result = retry_service_pings(Err(error.into()), || {
+            panic!("retried an authorization failure")
+        });
+        assert!(result.is_err());
+        assert!(
+            retry_service_pings(Ok(None), || panic!("retried an empty reply"))
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn adds_the_active_route_ping_to_the_exit_service_ping() {
