@@ -21,13 +21,13 @@ is unchanged and stays available to existing deployments and the Docker end-to-e
 The [standalone installer](openwrt.sh) supports the ARM64 Photonicat 2 running
 factory OpenWrt with its FM350-GL. Bring the SIM connection online using the
 factory UI, add an exit host in the control plane, and copy its Agent token.
-Assign the intended user and activate a [STCP relay line](../../docs/relay-routes.md)
-for that host. The host token cannot create a relay or assign users.
 
-Copy the script to the router from a computer, then run it in a root SSH session:
+Copy the script to the router from the repository root on your computer and run
+it in a root SSH session. Use your router's actual LAN address:
 
 ```sh
-sh /tmp/openwrt.sh
+ssh root@172.16.0.1 'cat > /tmp/openwrt.sh' < egress/install/openwrt.sh
+ssh -t root@172.16.0.1 'sh /tmp/openwrt.sh'
 ```
 
 Enter the HTTPS control-plane URL and the Agent token. The token input is hidden.
@@ -41,7 +41,9 @@ usually `172.16.0.1`. The control plane requires egress IPs to be unique across
 hosts. If the address is already registered to another exit, choose a distinct
 fixed LAN IPv4 in the factory UI and rerun. If the host already has an egress
 pool, the installer requires the LAN address to be present and preserves the
-pool. Assign users on this router to that fixed address.
+pool. Once the address is registered, assign the intended user to it and
+activate a [STCP relay line](../../docs/relay-routes.md) for the exit host.
+The Agent token cannot create a relay or assign users.
 
 The script checks the Agent against the control plane's manifest and checks
 sing-box 1.14.4 (Linux ARM64 musl) and frpc 0.72.0 against pinned SHA-256 digests.
