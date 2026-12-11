@@ -31,13 +31,17 @@ fn stun_reject_does_not_enable_quic_blocking() {
 }
 
 #[test]
-fn accepted_config_gets_the_supervisors_cache_path_and_nothing_else_changes() {
-    let v = fixture("app-domains");
-    let (_, protected) = accept(&serde_json::to_vec(&v).unwrap(), Path::new("/protected/cache.db")).unwrap();
-    assert_eq!(protected["experimental"]["cache_file"]["path"], "/protected/cache.db");
-    let mut without = protected.clone();
-    without["experimental"]["cache_file"].as_object_mut().unwrap().remove("path");
-    assert_eq!(without, v);
+fn protected_config_uses_host_dns_and_the_supervisors_cache_path() {
+    for name in FIXTURES {
+        let mut expected = fixture(name);
+        let cache_path = Path::new("/protected/cache.db");
+        let (_, protected) = accept(&serde_json::to_vec(&expected).unwrap(), cache_path).unwrap();
+        expected["experimental"]["cache_file"]["path"] = json!(cache_path);
+        if cfg!(windows) && expected["dns"]["servers"][1]["type"] == "dhcp" {
+            expected["dns"]["servers"][1]["type"] = "local".into();
+        }
+        assert_eq!(protected, expected, "{name}");
+    }
 }
 
 #[test]
@@ -182,7 +186,9 @@ fn exit_dns_keeps_split_routes_and_refuses_fallback_or_an_unpinned_entry() {
         spec.stun = stun;
         let config = render(&spec, None);
         let accepted = |v: &Value| accept(&serde_json::to_vec(v).unwrap(), Path::new("/protected/cache.db"));
-        assert_eq!(accepted(&config).unwrap().0, spec);
+        let (accepted_spec, protected) = accepted(&config).unwrap();
+        assert_eq!(accepted_spec, spec);
+        assert_eq!(protected["dns"], config["dns"]);
         assert_eq!(config["route"]["final"], "direct");
         assert_eq!(config["dns"]["final"], "exit-dns");
         assert_eq!(config["dns"]["servers"][1]["detour"], "egress");

@@ -82,7 +82,7 @@ jobs:
           cp "$bin/frpc$exe" "desktop/src-tauri/binaries/frpc-${{ matrix.target }}$exe"
           export AIFREE_TEST_SING_BOX="$bin/sing-box$exe"
           cargo test --locked --workspace
-      - name: Verify Fake-IP protection through a native TUN
+      - name: Verify split routing and Fake-IP through a native TUN
         working-directory: client
         run: |
           exe='${{ matrix.exe }}'
@@ -95,6 +95,10 @@ jobs:
           fi
           "${prefix[@]}" env AIFREE_TEST_REAL_TUN=1 AIFREE_TEST_SING_BOX="$bin" \
             "$test_bin" --ignored --exact rule_protection::tests::native_tun_retains_fake_ip_when_the_transport_crashes --nocapture
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            env AIFREE_TEST_REAL_TUN=1 AIFREE_TEST_SING_BOX="$bin" \
+              "$test_bin" --ignored --exact rule_protection::tests::native_windows_tun_keeps_unmatched_https_direct --nocapture
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
