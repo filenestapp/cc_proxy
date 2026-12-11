@@ -10,16 +10,16 @@ import (
 	"unsafe"
 )
 
-var ipHelper = systemIPHelper()
+var ipHelper = systemLibrary("iphlpapi.dll")
 
-func systemIPHelper() *syscall.LazyDLL {
+func systemLibrary(name string) *syscall.LazyDLL {
 	var directory [syscall.MAX_PATH]uint16
 	length, _, _ := kernel32.NewProc("GetSystemDirectoryW").Call(
 		uintptr(unsafe.Pointer(&directory[0])), uintptr(len(directory)))
 	if length == 0 || length >= uintptr(len(directory)) {
 		return nil
 	}
-	return syscall.NewLazyDLL(filepath.Join(syscall.UTF16ToString(directory[:length]), "iphlpapi.dll"))
+	return syscall.NewLazyDLL(filepath.Join(syscall.UTF16ToString(directory[:length]), name))
 }
 
 func pingIPv4(ctx context.Context, source, destination netip.Addr) []float64 {

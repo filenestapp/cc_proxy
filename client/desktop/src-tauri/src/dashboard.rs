@@ -36,6 +36,8 @@ struct ServiceMeasurement {
 pub(super) struct Services {
     measuring: bool,
     readings: BTreeMap<&'static str, ServiceMeasurement>,
+    exit_time_zone: Option<String>,
+    time_zone_mismatch: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -159,7 +161,7 @@ fn combined_ping(
     }
 }
 
-pub(super) fn display_services(app: &App) -> Option<Services> {
+pub(super) fn display_services(app: &App, local_zone: Option<&str>) -> Option<Services> {
     let target = verified_target(app)?;
     let (path, path_measuring) = latency::exit_reading(app, &target.route);
     let checks = app.service_checks.lock().unwrap();
@@ -170,6 +172,14 @@ pub(super) fn display_services(app: &App) -> Option<Services> {
         });
     }
     let measuring = checks.measuring || path_measuring;
+    let exit_time_zone = checks.samples.as_ref().and_then(|samples| {
+        let zone = samples.response.exit_time_zone.as_ref()?;
+        (samples.requested_at.elapsed() < Duration::from_millis(zone.valid_for_ms))
+            .then(|| zone.name.clone())
+    });
+    let time_zone_mismatch = local_zone
+        .zip(exit_time_zone.as_deref())
+        .is_some_and(|(local, exit)| super::system_time_zone::zones_differ(local, exit));
     let readings = SERVICES
         .iter()
         .map(|&(service, domain)| {
@@ -192,6 +202,8 @@ pub(super) fn display_services(app: &App) -> Option<Services> {
     Some(Services {
         measuring,
         readings,
+        exit_time_zone,
+        time_zone_mismatch,
     })
 }
 
@@ -444,6 +456,7 @@ mod tests {
                         port: 443,
                     },
                     egress_ip: "192.0.2.42".into(),
+                    exit_time_zone: None,
                     readings: vec![ServicePingSample {
                         target: "claude.ai".into(),
                         latency_ms: Some(12.5),

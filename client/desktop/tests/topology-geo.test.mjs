@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { countryName, knownCode, mapLayout, relayCode } from "../ui/topology-geo.mjs";
-import { routeDiagram } from "../ui/topology.mjs";
+import { routeEndpoints } from "../ui/topology.mjs";
 import { regionPoints } from "../ui/region-points.mjs";
 
 const direct = (from, to) => [{role:"local", code:from}, {role:"exit", code:to}];
@@ -55,24 +55,18 @@ test("relay regions accept exact configured names and reject identifiers or ambi
   assert.equal(countryName("SG","zh-Hans"), "新加坡");
 });
 
-test("the active named relay adds its stop and both independently measured links", () => {
-  const ingress = { state: "ok", ms: 14 };
-  const backhaul = { state: "stale" };
+test("the map shows only device and exit for a multihop route", () => {
   const view = {
     topology_geo: { local: "TW", exit: "SG" },
     route: {
-      effective: "relay",
+      effective: "relay_chain",
       requested_id: 2,
-      relay: { id: 1, name: "Default relay", region: "JP" },
-      paths: [{ id: 1, name: "Default relay", region: "JP" }, { id: 2, name: "HK-1", region: "HK" }],
+      paths: [{ id: 2, hops: [{ name: "HK-1", region: "HK" }, { name: "JP-1", region: "JP" }] }],
     },
-    latency: { ingress, backhaul, total: { state: "ok", ms: 94 } },
   };
-  const active = routeDiagram(view, true, key => key, "en");
-  assert.deepEqual(active.stops.map(stop => stop.code), ["TW", "HK", "SG"]);
-  assert.equal(active.stops[1].name, "HK-1");
-  assert.deepEqual(active.readings, [ingress, backhaul]);
-  const switching = routeDiagram(view, false, key => key, "en");
-  assert.deepEqual(switching.stops.map(stop => stop.code), ["TW", null]);
-  assert.deepEqual(switching.readings, []);
+  const translate = key => key;
+  const active = routeEndpoints(view, true, translate);
+  assert.deepEqual(active.map(({role, code}) => [role, code]), [["local", "TW"], ["exit", "SG"]]);
+  const switching = routeEndpoints(view, false, translate);
+  assert.deepEqual(switching.map(({code}) => code), ["TW", null]);
 });

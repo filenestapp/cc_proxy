@@ -60,6 +60,7 @@ type heartbeat struct {
 	ApplyError      *string `json:"apply_error"`
 	ApplyState      string  `json:"apply_state"`
 	LocalEgressIPv4 string  `json:"local_egress_ipv4"`
+	SystemTimeZone  string  `json:"system_time_zone"`
 	// Sent by agents with XTCP sync (xtcp_sync.go); absent from older agents.
 	XTCP *xtcpReport `json:"xtcp"`
 	// Sent by agents with relay support. Older agents omit it.
@@ -136,12 +137,13 @@ func (s *store) reportAgent(ctx context.Context, name, token string, address net
 			state = &hb.ApplyState
 		}
 		agentVersion := truncate(strings.TrimSpace(hb.AgentVersion), 100)
-		_, err = tx.Exec(ctx, `INSERT INTO agents(name, last_seen, agent_version, config_etag, singbox_running, apply_error, apply_state)
-			VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),$7) ON CONFLICT (name) DO UPDATE SET
+		_, err = tx.Exec(ctx, `INSERT INTO agents(name, last_seen, agent_version, config_etag, singbox_running, apply_error, apply_state, system_time_zone)
+			VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,NULLIF($6,''),$7,NULLIF($8,'')) ON CONFLICT (name) DO UPDATE SET
 			last_seen = excluded.last_seen, agent_version = excluded.agent_version,
 			config_etag = excluded.config_etag, singbox_running = excluded.singbox_running,
-			apply_error = excluded.apply_error, apply_state = excluded.apply_state`,
-			name, s.now(), agentVersion, strings.Trim(hb.ConfigETag, `"`), hb.SingboxRunning, applied, state)
+			apply_error = excluded.apply_error, apply_state = excluded.apply_state,
+			system_time_zone = excluded.system_time_zone`,
+			name, s.now(), agentVersion, strings.Trim(hb.ConfigETag, `"`), hb.SingboxRunning, applied, state, acceptedSystemTimeZone(hb.SystemTimeZone))
 		if err != nil {
 			return err
 		}

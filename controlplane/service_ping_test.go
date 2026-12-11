@@ -26,38 +26,44 @@ func TestServicePingReturnsFreshSamplesOnlyForTheAssignedExit(t *testing.T) {
 	}
 
 	sample := servicePingReport{Subject: *alice.EgressIP, Target: "claude.ai", LatencyMS: ptr(12.5), MeasuredAt: s.now()}
-	report := func(token string, report servicePingReport) {
+	report := func(token, zone string, report servicePingReport) {
 		t.Helper()
 		installRequest(t, api, "POST", "/agent/report", token,
-			object{"service_pings": []servicePingReport{report}}, 200)
+			object{"service_pings": []servicePingReport{report}, "system_time_zone": zone}, 200)
 	}
-	read := func() []servicePingSample {
+	type response struct {
+		Readings     []servicePingSample   `json:"readings"`
+		ExitTimeZone *systemTimeZoneSample `json:"exit_time_zone"`
+	}
+	read := func() response {
 		t.Helper()
 		rec := installRequest(t, api, "GET", "/v1/service-pings", device, nil, 200)
-		var result struct {
-			Readings []servicePingSample `json:"readings"`
-		}
+		var result response
 		require(t, json.Unmarshal(rec.Body.Bytes(), &result))
-		return result.Readings
+		return result
 	}
 
-	report(second, sample)
-	if got := read(); len(got) != 0 {
+	report(second, "Asia/Tokyo", sample)
+	if got := read(); len(got.Readings) != 0 || got.ExitTimeZone != nil {
 		t.Fatalf("accepted a different exit's report: %+v", got)
 	}
-	report(first, sample)
+	report(first, "Asia/Singapore", sample)
 	older := sample
 	older.MeasuredAt--
 	older.LatencyMS = ptr(500.0)
-	report(first, older)
-	got := read()
+	report(first, "Asia/Singapore", older)
+	result := read()
+	got := result.Readings
 	if len(got) != 1 || got[0].Target != "claude.ai" || got[0].LatencyMS == nil ||
 		*got[0].LatencyMS != 12.5 || got[0].ValidForMS != 120_000 {
 		t.Fatalf("unexpected sample: %+v", got)
 	}
+	if zone := result.ExitTimeZone; zone == nil || zone.Name != "Asia/Singapore" || zone.ValidForMS != 120_000 {
+		t.Fatalf("unexpected exit time zone: %+v", zone)
+	}
 
 	now = now.Add(120 * time.Second)
-	if got := read(); len(got) != 0 {
+	if got := read(); len(got.Readings) != 0 || got.ExitTimeZone != nil {
 		t.Fatalf("expired data was returned: %+v", got)
 	}
 }

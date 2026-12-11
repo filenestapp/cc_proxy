@@ -87,6 +87,9 @@ func (s *store) initializeSchema(ctx context.Context) error {
 			if _, err := tx.Exec(ctx, `ALTER TABLE agents ADD COLUMN IF NOT EXISTS agent_version text`); err != nil {
 				return err
 			}
+			if _, err := tx.Exec(ctx, `ALTER TABLE agents ADD COLUMN IF NOT EXISTS system_time_zone text`); err != nil {
+				return err
+			}
 		}
 		// Additive as well: a previous binary ignores the table, so rollback keeps working.
 		if err := ensureUsageTables(ctx, tx); err != nil {
