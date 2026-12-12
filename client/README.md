@@ -156,6 +156,8 @@ The desktop home screen shows the account, device, connection state, and verifie
 
 The bundle identifier is `sg.aifree.desktop`. macOS treats it as a new app relative to the old CC Proxy bundle. Open **Environment check** for exit, DNS, network, and TLS measurements. The Rust client uses the [Netcheck report interface](https://netcheck.wenbo.io/cli) for reputation and findings. It submits observed addresses, language, time zone, OS version, and timings. Local routes, adapters, configured proxies, and certificates appear in the local result.
 
+Network check looks up observed public IPs with `ip.net.coffee`. It can retry missing city or ISP details for up to three exit addresses within the same five-second budget. The exit cards can reuse recent fields for the same IP for up to seven minutes in memory. The raw report, route checks and risk score use current measurements.
+
 ## Connection behavior
 
 For relay setup, route selection, topology readings, observer operation, and
