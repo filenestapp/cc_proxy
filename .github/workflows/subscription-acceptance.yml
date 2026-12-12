@@ -70,22 +70,6 @@ jobs:
           export AIFREE_NATIVE_AGENT="$RUNNER_TEMP/exit-agent${{ matrix.exe }}"
           export AIFREE_NATIVE_OUTPUT="$RUNNER_TEMP/subscription-acceptance"
           go test -count=1 -timeout=8m -v -run '^Test(NativeSubscriptionTransport|ServicePingReturnsFreshSamplesOnlyForTheAssignedExit)$' .
-      - name: Build a macOS helper for the UU device test
-        if: runner.os == 'macOS' && github.head_ref == 'codex/178-macos-native-peer'
-        working-directory: client
-        run: |
-          cargo build --locked -p aifree-cli
-          cp target/debug/aifree "$RUNNER_TEMP/aifree"
-          strip -S -x "$RUNNER_TEMP/aifree"
-          codesign --force --sign - "$RUNNER_TEMP/aifree"
-          codesign --verify --strict "$RUNNER_TEMP/aifree"
-      - uses: actions/upload-artifact@v4
-        if: runner.os == 'macOS' && github.head_ref == 'codex/178-macos-native-peer'
-        with:
-          name: macos-uu-acceptance-cli
-          path: ${{ runner.temp }}/aifree
-          if-no-files-found: error
-          retention-days: 1
       - name: Verify native desktop and CLI tests
         working-directory: client
         run: |
