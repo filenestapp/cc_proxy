@@ -290,6 +290,8 @@ fn exercise(binary: &Path, real_tun: bool) {
         // Scope real OS routing to the benchmark range and the fixture DNS address on the CI host.
         let tun = &mut guard["inbounds"][0];
         tun["route_address"] = json!([runtime::FAKEIP_RANGE, "172.19.0.0/30"]);
+        #[cfg(target_os = "macos")]
+        crate::native_peers::apply(&mut guard, &crate::native_peers::parse("1.2.3.4").unwrap());
         guard["log"]["level"] = "info".into();
         (crate::sysdns::TUN_DNS.parse::<Ipv4Addr>().unwrap(), 53).into()
     } else {
