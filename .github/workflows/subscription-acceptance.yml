@@ -73,7 +73,11 @@ jobs:
       - name: Verify managed routing policy and capability negotiation
         if: runner.os == 'macOS'
         working-directory: controlplane
-        run: go test -count=1 -timeout=3m -v -run '^Test(NativePeer.*|ConsoleLocale.*|RoutingGroup.*|STUNPolicy.*|ExitDNSIsRequestedPerDevice)$' .
+        run: |
+          export AIFREE_TEST_MANAGED_APP="$RUNNER_TEMP/managed-app.json"
+          go test -count=1 -timeout=3m -v -run '^Test(NativePeer.*|ConsoleLocale.*|RoutingGroup.*|STUNPolicy.*|ExitDNSIsRequestedPerDevice)$' .
+          test -s "$AIFREE_TEST_MANAGED_APP"
+          echo "AIFREE_TEST_MANAGED_APP=$AIFREE_TEST_MANAGED_APP" >> "$GITHUB_ENV"
       - name: Verify native desktop and CLI tests
         working-directory: client
         run: |

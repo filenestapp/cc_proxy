@@ -191,15 +191,28 @@ mod tests {
         let Some(binary) = std::env::var_os("AIFREE_TEST_SING_BOX") else {
             return;
         };
-        let mut config = fixture();
-        config[KEY] = json!({"addresses":["1.2.3.4"],"prefer_uu":true});
+        let config = if let Some(path) = std::env::var_os("AIFREE_TEST_MANAGED_APP") {
+            let response: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(
+                response[KEY],
+                json!({"addresses":["1.1.1.1"],"prefer_uu":true})
+            );
+            response
+        } else {
+            let mut local = fixture();
+            local[KEY] = json!({"addresses":["1.1.1.1"],"prefer_uu":true});
+            local
+        };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
-        std::fs::write(
-            &path,
-            serde_json::to_vec(&accepted(&config).unwrap()).unwrap(),
-        )
-        .unwrap();
+        let engine = accepted(&config).unwrap();
+        assert_eq!(
+            engine["inbounds"][0]["route_exclude_address"],
+            json!(["1.1.1.1/32"])
+        );
+        assert!(engine.get(KEY).is_none());
+        assert!(engine["route"]["rules"].to_string().contains(UU_SERVER));
+        std::fs::write(&path, serde_json::to_vec(&engine).unwrap()).unwrap();
         let check = std::process::Command::new(binary)
             .args(["check", "-c"])
             .arg(path)

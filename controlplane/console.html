@@ -505,7 +505,7 @@
   .native-routing h3 { margin: 0 0 12px; font-size: 15px; }
   .native-routing .switch-row { margin: 0; }
   .native-routing textarea { font-family: var(--mono); min-height: 82px; }
-  .native-routing .hint { line-height: 1.55; }
+  .native-routing .hint { color: var(--dim); font-size: 12px; line-height: 1.55; }
   .field-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0 20px; }
   .unit-input { display: flex; align-items: center; border: 1px solid var(--line2); border-radius: 8px; background: var(--panel); max-width: 220px; }
   .unit-input:focus-within { border-color: var(--ink); }
@@ -3284,6 +3284,10 @@
     }
     editors.domains = tagEditor($("#domains"), [], changed, { collapse: 14, label: tr("Custom domains") });
 
+    const readNativePeers = () => ({
+      addresses: [...new Set(lines($("#native-peer-addresses").value))],
+      prefer_uu: $("#native-peer-uu").checked,
+    });
     function fillNativePeers(cp) {
       $("#native-peer-addresses").value = (cp.native_peers?.addresses || []).join("\n");
       $("#native-peer-uu").checked = cp.native_peers?.prefer_uu === true;
@@ -3329,10 +3333,7 @@
         }]));
         return { client_policy: Object.assign({}, cp, {
           domain_groups, domain_suffix: editors.domains.values(), direct_dns: $("#direct_dns").value.trim() || "dhcp",
-          native_peers: {
-            addresses: [...new Set(lines($("#native-peer-addresses").value))],
-            prefer_uu: $("#native-peer-uu").checked,
-          },
+          native_peers: readNativePeers(),
           block_quic: $("#block_quic").checked, stun: $('input[name="stun"]:checked')?.value || "proxy",
         }) };
       },
@@ -3398,14 +3399,15 @@
         return;
       }
       const peerAddresses = $("#native-peer-addresses");
-      if (list.includes("routing") && new Set(lines(peerAddresses.value)).size > 8) {
+      const nativePeers = readNativePeers();
+      if (list.includes("routing") && nativePeers.addresses.length > 8) {
         toast(tr("Enter up to eight distinct public IPv4 addresses."), true);
         peerAddresses.focus();
         return;
       }
       const peerChange = list.includes("routing") &&
-        (JSON.stringify(s.client_policy?.native_peers?.addresses || []) !== JSON.stringify([...new Set(lines(peerAddresses.value))]) ||
-        Boolean(s.client_policy?.native_peers?.prefer_uu) !== $("#native-peer-uu").checked);
+        (JSON.stringify(s.client_policy?.native_peers?.addresses || []) !== JSON.stringify(nativePeers.addresses) ||
+        Boolean(s.client_policy?.native_peers?.prefer_uu) !== nativePeers.prefer_uu);
       const submissions = [];
       for (const id of list) {
         const section = $("#sec-" + id);

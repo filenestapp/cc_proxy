@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"slices"
 	"testing"
 )
@@ -50,6 +51,11 @@ func TestNativePeerPolicyNegotiationAndRemoval(t *testing.T) {
 	require(t, json.Unmarshal(got.Body.Bytes(), &wire))
 	if !wire.Native.PreferUU || !slices.Equal(wire.Native.Addresses, []string{"1.1.1.1"}) {
 		t.Fatalf("missing negotiated policy: %+v", wire.Native)
+	}
+	// Pass the actual response for an isolated fixture account to the Rust
+	// supervisor test in the same CI job. No production data is involved.
+	if path := os.Getenv("AIFREE_TEST_MANAGED_APP"); path != "" {
+		require(t, os.WriteFile(path, got.Body.Bytes(), 0600))
 	}
 	tag := got.Header().Get("ETag")
 	config(managed, tag, 304)
