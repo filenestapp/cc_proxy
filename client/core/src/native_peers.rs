@@ -244,6 +244,32 @@ mod tests {
     }
 
     #[test]
+    fn bundled_engine_accepts_uu_rules_in_the_normal_tunnel() {
+        let Some(binary) = std::env::var_os("AIFREE_TEST_SING_BOX") else {
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (_, mut config) = crate::runtime::accept(
+            include_bytes!("../tests/fixtures/app-domains.json"),
+            &dir.path().join("cache.db"),
+        )
+        .unwrap();
+        apply(&mut config, &[], true);
+        let path = dir.path().join("config.json");
+        std::fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        let check = std::process::Command::new(binary)
+            .args(["check", "-c"])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(
+            check.status.success(),
+            "{}",
+            String::from_utf8_lossy(&check.stderr)
+        );
+    }
+
+    #[test]
     fn dynamic_uu_filter_does_not_create_routes_or_weaken_other_application_rules() {
         let original: Value =
             serde_json::from_str(include_str!("../tests/fixtures/app-domains.json")).unwrap();

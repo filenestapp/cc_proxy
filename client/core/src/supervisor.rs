@@ -519,7 +519,8 @@ pub fn run(o: Options) -> Result<()> {
         #[cfg(target_os = "macos")]
         native_peers: crate::native_peers::load(preferences)?,
         #[cfg(target_os = "macos")]
-        prefer_uu: crate::native_peers::uu_enabled(preferences)?,
+        // A broken optional preference must not stop the rule guard from starting.
+        prefer_uu: crate::native_peers::uu_enabled(preferences).unwrap_or(false),
         o, child: None, restarts: Vec::new(), route_generation: 0, running: None,
         #[cfg(target_os = "linux")]
         stun_guard: None,
