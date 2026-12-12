@@ -1,5 +1,5 @@
-//! Local, exact IPv4 exceptions to the macOS TUN's automatic routes.
-//! The TUN owns these exclusions, including cleanup on termination and interface changes.
+//! Local macOS peer settings. Exact host routes belong to the TUN. UU selects its
+//! own native socket when its duplicate virtual-interface candidates are unavailable.
 use crate::session::{self, Paths};
 use crate::{commands, fsguard, supervisor::Status};
 use anyhow::{ensure, Result};
@@ -11,6 +11,8 @@ use std::path::Path;
 const FILE_NAME: &str = "native-peers";
 const MAX_PEERS: usize = 8;
 const MAX_BYTES: usize = 512;
+const UU_FILE: &str = "prefer-uu-native";
+const UU_SERVER: &str = "/Applications/UURemote.app/Contents/Helpers/UURemoteServer";
 
 pub(crate) fn parse(input: &str) -> Result<Vec<Ipv4Addr>> {
     ensure!(input.len() <= MAX_BYTES, "Native peer list is too long");
@@ -55,6 +57,35 @@ pub fn save(
     if exit.is_some_and(|ip| peers.contains(&ip)) {
         return Err(SaveError::ExitConflict);
     }
+    let text = peers
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    save_local(paths, FILE_NAME, text.as_bytes())?;
+    Ok(peers)
+}
+
+pub fn uu_enabled(directory: &Path) -> Result<bool> {
+    let file = directory.join(UU_FILE);
+    match std::fs::symlink_metadata(&file) {
+        Ok(info) => ensure!(info.is_file(), "Invalid UU preference file"),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+    }
+    match fsguard::read_regular_file(&file, 1)?.as_slice() {
+        b"1" => Ok(true),
+        b"0" => Ok(false),
+        _ => anyhow::bail!("Invalid UU preference"),
+    }
+}
+
+pub fn save_uu(paths: &Paths, enabled: bool) -> Result<bool, SaveError> {
+    save_local(paths, UU_FILE, if enabled { b"1" } else { b"0" })?;
+    Ok(enabled)
+}
+
+fn save_local(paths: &Paths, name: &str, data: &[u8]) -> Result<(), SaveError> {
     let _connection = commands::try_connection_lock(paths)
         .map_err(|_| SaveError::WriteFailed)?
         .ok_or(SaveError::Busy)?;
@@ -64,21 +95,55 @@ pub fn save(
     {
         return Err(SaveError::Busy);
     }
-    let text = peers
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n");
-    session::write_atomic(&paths.dir.join(FILE_NAME), text.as_bytes(), true)
-        .map_err(|_| SaveError::WriteFailed)?;
-    Ok(peers)
+    session::write_atomic(&paths.dir.join(name), data, true).map_err(|_| SaveError::WriteFailed)
 }
 
-pub(crate) fn apply(config: &mut Value, peers: &[Ipv4Addr]) {
+pub(crate) fn apply(config: &mut Value, peers: &[Ipv4Addr], prefer_uu: bool) {
     if !peers.is_empty() {
         let hosts: Vec<_> = peers.iter().map(|ip| format!("{ip}/32")).collect();
         config["inbounds"][0]["route_exclude_address"] = json!(hosts);
     }
+    if prefer_uu {
+        suppress_virtual_uu_candidates(config);
+    }
+}
+
+// UU Remote Server probes on both the physical interface and the TUN. A STUN reply
+// via the exit advertises an unusable peer candidate. Reject only the duplicate
+// probe in the TUN, leaving the physical socket and its original port untouched.
+// Never turn changing rendezvous servers into system-wide destination exceptions.
+fn suppress_virtual_uu_candidates(config: &mut Value) {
+    let tun_ip = crate::runtime::TUN_ADDRESS
+        .split_once('/')
+        .expect("TUN prefix")
+        .0;
+    let scoped = |matcher: Value| {
+        json!({
+            "type": "logical", "mode": "and",
+            "rules": [
+                {"process_path": [UU_SERVER], "source_ip_cidr": [format!("{tun_ip}/32")], "ip_version": 4},
+                {"ip_cidr": [crate::runtime::FAKEIP_RANGE], "invert": true},
+                matcher
+            ],
+            "action": "reject"
+        })
+    };
+    let rules = config["route"]["rules"]
+        .as_array_mut()
+        .expect("rendered route rules");
+    // Both renderers put sniff and DNS first. Keep the existing STUN policy for
+    // every other process, including the separate bundled visitor exception.
+    rules.insert(
+        crate::runtime::STUN_RULE_INDEX,
+        scoped(json!({
+            "network":"udp", "protocol":"stun", "port_range":["1024:65535"]
+        })),
+    );
+    // UU opens paired rendezvous connections on these service ports. Match
+    // changing server IPs only after all protected domain and process rules.
+    rules.push(scoped(
+        json!({"network":["tcp","udp"], "port":[2482,2580,2581]}),
+    ));
 }
 
 #[cfg(test)]
@@ -128,7 +193,7 @@ mod tests {
         let mut original: Value =
             serde_json::from_str(include_str!("../tests/fixtures/app-domains.json")).unwrap();
         let mut config = original.clone();
-        apply(&mut config, &peers);
+        apply(&mut config, &peers, false);
         assert_eq!(
             config["inbounds"][0]["route_exclude_address"],
             json!(["1.2.3.4/32", "5.6.7.8/32"])
@@ -146,7 +211,64 @@ mod tests {
         assert!(save(&paths, "", None).is_err());
         drop(lock);
         save(&paths, "", None).unwrap();
-        apply(&mut original, &load(&paths.dir).unwrap());
+        apply(&mut original, &load(&paths.dir).unwrap(), false);
         assert_eq!(config, original);
+    }
+
+    #[test]
+    fn uu_preference_is_opt_in_private_and_separate_from_static_peers() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(Some(dir.path().to_owned())).unwrap();
+        assert!(!uu_enabled(&paths.dir).unwrap());
+        let original = save(&paths, "1.2.3.4", None).unwrap();
+        save_uu(&paths, true).unwrap();
+        let file = paths.dir.join(UU_FILE);
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o077,
+            0
+        );
+        assert!(uu_enabled(&paths.dir).unwrap());
+        let lock = commands::try_connection_lock(&paths).unwrap().unwrap();
+        assert_eq!(save_uu(&paths, false), Err(SaveError::Busy));
+        drop(lock);
+        assert!(uu_enabled(&paths.dir).unwrap());
+        save_uu(&paths, false).unwrap();
+        assert!(!uu_enabled(&paths.dir).unwrap());
+        std::fs::write(&file, b"1\n").unwrap();
+        assert!(uu_enabled(&paths.dir).is_err());
+        std::fs::remove_file(&file).unwrap();
+        symlink(paths.dir.join(FILE_NAME), &file).unwrap();
+        assert!(uu_enabled(&paths.dir).is_err());
+        assert_eq!(load(&paths.dir).unwrap(), original);
+    }
+
+    #[test]
+    fn dynamic_uu_filter_does_not_create_routes_or_weaken_other_application_rules() {
+        let original: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/app-domains.json")).unwrap();
+        let mut cfg = original.clone();
+        apply(&mut cfg, &[], true);
+        assert!(
+            crate::runtime::accept(&serde_json::to_vec(&cfg).unwrap(), Path::new("/cache"))
+                .is_err()
+        );
+        let rules = cfg["route"]["rules"].as_array_mut().unwrap();
+        let signaling = rules.pop().unwrap();
+        let stun = rules.remove(crate::runtime::STUN_RULE_INDEX);
+        for rule in [&stun, &signaling] {
+            assert_eq!(rule["action"], "reject");
+            assert_eq!(rule["mode"], "and");
+            assert_eq!(rule["rules"][0]["source_ip_cidr"], json!(["172.19.0.1/32"]));
+            assert_eq!(rule["rules"][0]["process_path"], json!([UU_SERVER]));
+            assert_eq!(
+                rule["rules"][1],
+                json!({"ip_cidr":[crate::runtime::FAKEIP_RANGE],"invert":true})
+            );
+        }
+        assert_eq!(stun["rules"][2]["protocol"], "stun");
+        assert_eq!(stun["rules"][2]["network"], "udp");
+        assert_eq!(signaling["rules"][2]["port"], json!([2482, 2580, 2581]));
+        assert_eq!(original, cfg);
     }
 }

@@ -220,6 +220,8 @@ struct Supervisor {
     #[cfg(target_os = "macos")]
     native_peers: Vec<std::net::Ipv4Addr>,
     #[cfg(target_os = "macos")]
+    prefer_uu: bool,
+    #[cfg(target_os = "macos")]
     dns_store: Option<system_configuration::dynamic_store::SCDynamicStore>,
     #[cfg(target_os = "macos")]
     dns_guard: Option<crate::macos_dns::Guard>,
@@ -314,8 +316,6 @@ impl Supervisor {
     fn load(&mut self) -> Result<bool> {
         let raw = runtime::read_client_config(&self.o.client_config)?;
         let (spec, mut protected) = runtime::accept(&raw, &self.o.cache())?;
-        #[cfg(target_os = "macos")]
-        crate::native_peers::apply(&mut protected, &self.native_peers);
         if spec.stun.is_some() {
             // Linux policy routes alone miss sockets bound to a physical IPv6 address.
             #[cfg(target_os = "linux")]
@@ -345,6 +345,8 @@ impl Supervisor {
         if spec.resolver == runtime::Resolver::Exit {
             protected["inbounds"][0]["interface_name"] = crate::linux_stun::TUN_NAME.into();
         }
+        #[cfg(target_os = "macos")]
+        crate::native_peers::apply(&mut protected, &self.native_peers, self.prefer_uu);
         #[cfg(target_os = "macos")]
         let new_dns_guard = if self.o.require_privileged && spec.resolver == runtime::Resolver::Exit && self.dns_guard.is_none() {
             Some(crate::macos_dns::Guard::for_tunnel()?)
@@ -512,10 +514,12 @@ pub fn run(o: Options) -> Result<()> {
     runtime::clean_protected_file(&lock_path, o.require_privileged)?;
     let _lock = session::try_lock(&lock_path)?.context("another tunnel supervisor is running on this host")?;
     #[cfg(target_os = "macos")]
-    let native_peers = crate::native_peers::load(o.client_config.parent().context("missing state directory")?)?;
+    let preferences = o.client_config.parent().context("missing state directory")?;
     let mut s = Supervisor {
         #[cfg(target_os = "macos")]
-        native_peers,
+        native_peers: crate::native_peers::load(preferences)?,
+        #[cfg(target_os = "macos")]
+        prefer_uu: crate::native_peers::uu_enabled(preferences)?,
         o, child: None, restarts: Vec::new(), route_generation: 0, running: None,
         #[cfg(target_os = "linux")]
         stun_guard: None,

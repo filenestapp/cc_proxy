@@ -297,7 +297,7 @@ fn exercise(binary: &Path, real_tun: bool) {
                 .as_array_mut()
                 .unwrap()
                 .push(json!("1.2.3.4/31"));
-            crate::native_peers::apply(&mut guard, &crate::native_peers::parse("1.2.3.4").unwrap());
+            crate::native_peers::apply(&mut guard, &crate::native_peers::parse("1.2.3.4").unwrap(), true);
         }
         guard["log"]["level"] = "info".into();
         (crate::sysdns::TUN_DNS.parse::<Ipv4Addr>().unwrap(), 53).into()
