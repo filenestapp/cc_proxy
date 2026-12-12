@@ -283,7 +283,6 @@ fn exercise(binary: &Path, real_tun: bool) {
     let origin = fixture_origin();
     let resolver = fixture_dns();
     let proxy = free_port().unwrap();
-    let dns_port = free_port().unwrap();
     let ports = Ports::new().unwrap();
     let mut guard = policy_config(&spec, dir, &ports, None);
     let dns = if real_tun {
@@ -302,9 +301,15 @@ fn exercise(binary: &Path, real_tun: bool) {
         guard["log"]["level"] = "info".into();
         (crate::sysdns::TUN_DNS.parse::<Ipv4Addr>().unwrap(), 53).into()
     } else {
+        // The fixture sends UDP queries. A free TCP port can be reserved for UDP on Windows.
+        let dns_port = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         guard["inbounds"] = json!([
             {"type":"mixed","listen":"127.0.0.1","listen_port":proxy,"tag":"test-client"},
-            {"type":"direct","listen":"127.0.0.1","listen_port":dns_port,"tag":"test-dns"}
+            {"type":"direct","listen":"127.0.0.1","listen_port":dns_port,"network":"udp","tag":"test-dns"}
         ]);
         guard["route"]["rules"]
             .as_array_mut()
