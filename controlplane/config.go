@@ -196,7 +196,24 @@ func buildServerConfig(h host, users []boundUser, devices []credential) configOb
 	}
 }
 
+type nativePeerPolicy struct {
+	Addresses []string `json:"addresses"`
+	PreferUU  bool     `json:"prefer_uu"`
+}
+
+// Keep the assigned exit and the active tunnel entry off the bypass list.
+func (p nativePeerPolicy) forDevice(egress, entry string) nativePeerPolicy {
+	out := nativePeerPolicy{Addresses: []string{}, PreferUU: p.PreferUU}
+	for _, ip := range p.Addresses {
+		if ip != egress && ip != entry {
+			out.Addresses = append(out.Addresses, ip)
+		}
+	}
+	return out
+}
+
 type clientPolicy struct {
+	NativePeers  nativePeerPolicy        `json:"native_peers"`
 	DomainSuffix []string                `json:"domain_suffix"`
 	DomainGroups map[string]routingGroup `json:"domain_groups"`
 	DomainExact  []string                `json:"-"`
@@ -208,6 +225,7 @@ type clientPolicy struct {
 }
 
 type clientConfigCapabilities struct {
+	nativePeers  bool
 	exactDomains bool
 	exitDNS      bool
 	stun         bool
@@ -267,10 +285,10 @@ func clientConfig(ctx context.Context, db database, identity deviceIdentity, mod
 	var d credential
 	var port *int
 	var publicHost, serverName, publicKey, shortID *string
-	err := db.QueryRow(ctx, `SELECT u.name, u.port, `+publicEntryHostSQL+`, h.server_name, h.reality_public, h.short_id, d.uuid::text
+	err := db.QueryRow(ctx, `SELECT u.name, u.port, COALESCE(host(u.egress_ip), ''), `+publicEntryHostSQL+`, h.server_name, h.reality_public, h.short_id, d.uuid::text
 		FROM devices d JOIN users u ON u.name = d.user_name LEFT JOIN hosts h ON h.name = u.host
 		WHERE d.token_hash = $1 AND d.revoked_at IS NULL`, identity.TokenHash).
-		Scan(&u.Name, &port, &publicHost, &serverName, &publicKey, &shortID, &d.UUID)
+		Scan(&u.Name, &port, &u.IP, &publicHost, &serverName, &publicKey, &shortID, &d.UUID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return renderedConfig{}, failure(401, "unauthorized")
 	}
@@ -316,8 +334,15 @@ func renderClientConfig(h host, user boundUser, d credential, policy clientPolic
 	if err != nil {
 		return renderedConfig{}, err
 	}
+	// Include the effective policy in the ETag without changing legacy responses.
+	if capabilities.nativePeers && mode == "app" {
+		peers := policy.NativePeers.forDevice(user.IP, h.PublicHost)
+		if len(peers.Addresses) > 0 || peers.PreferUU {
+			cfg = append(cfg, configField{"aifree_native_peers", peers})
+		}
+	}
 	rendered, err := renderConfig(cfg)
-	if len(policy.DomainGroups) != 0 && len(rendered.Body) > maxClientConfigBytes {
+	if (len(policy.DomainGroups) != 0 || capabilities.nativePeers) && len(rendered.Body) > maxClientConfigBytes {
 		return renderedConfig{}, failure(400, "client routing configuration exceeds the 1 MiB size limit")
 	}
 	return rendered, err

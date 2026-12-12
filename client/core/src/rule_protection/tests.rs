@@ -283,7 +283,6 @@ fn exercise(binary: &Path, real_tun: bool) {
     let origin = fixture_origin();
     let resolver = fixture_dns();
     let proxy = free_port().unwrap();
-    let dns_port = free_port().unwrap();
     let ports = Ports::new().unwrap();
     let mut guard = policy_config(&spec, dir, &ports, None);
     let dns = if real_tun {
@@ -297,14 +296,22 @@ fn exercise(binary: &Path, real_tun: bool) {
                 .as_array_mut()
                 .unwrap()
                 .push(json!("1.2.3.4/31"));
-            crate::native_peers::apply(&mut guard, &crate::native_peers::parse("1.2.3.4").unwrap());
+            crate::native_peers::Policy::from_config(&json!({
+                "aifree_native_peers": {"addresses":["1.2.3.4"], "prefer_uu":true}
+            })).unwrap().apply(&mut guard);
         }
         guard["log"]["level"] = "info".into();
         (crate::sysdns::TUN_DNS.parse::<Ipv4Addr>().unwrap(), 53).into()
     } else {
+        // The fixture sends UDP queries. A free TCP port can be reserved for UDP on Windows.
+        let dns_port = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         guard["inbounds"] = json!([
             {"type":"mixed","listen":"127.0.0.1","listen_port":proxy,"tag":"test-client"},
-            {"type":"direct","listen":"127.0.0.1","listen_port":dns_port,"tag":"test-dns"}
+            {"type":"direct","listen":"127.0.0.1","listen_port":dns_port,"network":"udp","tag":"test-dns"}
         ]);
         guard["route"]["rules"]
             .as_array_mut()

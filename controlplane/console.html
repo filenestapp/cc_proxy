@@ -501,6 +501,11 @@
   .segmented span { display: block; padding: 4px 12px; border-radius: 7px; color: var(--muted); font-size: 12.5px; }
   .segmented input:checked + span { background: var(--panel); color: var(--ink); font-weight: 500; box-shadow: 0 1px 2px rgba(0, 0, 0, .08); }
   .segmented input:focus-visible + span { outline: 2px solid var(--accent); }
+  .native-routing { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 20px; }
+  .native-routing h3 { margin: 0 0 12px; font-size: 15px; }
+  .native-routing .switch-row { margin: 0; }
+  .native-routing textarea { font-family: var(--mono); min-height: 82px; }
+  .native-routing .hint { color: var(--dim); font-size: 12px; line-height: 1.55; }
   .field-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0 20px; }
   .unit-input { display: flex; align-items: center; border: 1px solid var(--line2); border-radius: 8px; background: var(--panel); max-width: 220px; }
   .unit-input:focus-within { border-color: var(--ink); }
@@ -3240,6 +3245,15 @@
           <div class="form-row"><label>${trHTML("WebRTC (STUN)")}</label><div class="segmented" role="radiogroup" aria-label="${trHTML("WebRTC (STUN)")}">${STUN_OPTIONS.map(([value, label]) =>
             `<label><input type="radio" name="stun" value="${value}"><span>${trHTML(label)}</span></label>`).join("")}</div>
             <div class="hint">${trHTML("Applies to UDP STUN from all apps on compatible clients.")}</div></div>
+          <div class="native-routing" role="group" aria-labelledby="native-routing-title">
+            <h3 id="native-routing-title">${trHTML("Native peer routing on macOS")}</h3>
+            ${area("native-peer-addresses", tr("Public IPv4 addresses"), {
+              ph: tr("One address per line, up to 8"),
+              hint: tr("Enter the RustDesk rendezvous server address. All Mac apps use the physical network for these IPs. Each device skips its assigned exit and tunnel entry."),
+            })}
+            ${switchRow("native-peer-uu", tr("Prefer the physical network for UU Remote"), tr("For Macs hosting UU sessions. UU discovers its own servers and may still use a relay."))}
+            <div class="hint">${trHTML("Applies to compatible Mac clients. Clear the list to remove host routes. With rule protection enabled, changes take effect when the protection tunnel next starts.")}</div>
+          </div>
         </section>
         <section class="settings-section" id="sec-ips" data-section="ips"><h2>${trHTML("Egress IPs")}</h2>
           <div class="field-pair">${numberField("cooldown", tr("Cooldown after release"), tr("days"), {min: 0, step: "0.1", hint: tr("Released IPs stay out of the available pool during cooldown.")})}
@@ -3270,6 +3284,14 @@
     }
     editors.domains = tagEditor($("#domains"), [], changed, { collapse: 14, label: tr("Custom domains") });
 
+    const readNativePeers = () => ({
+      addresses: [...new Set(lines($("#native-peer-addresses").value))],
+      prefer_uu: $("#native-peer-uu").checked,
+    });
+    function fillNativePeers(cp) {
+      $("#native-peer-addresses").value = (cp.native_peers?.addresses || []).join("\n");
+      $("#native-peer-uu").checked = cp.native_peers?.prefer_uu === true;
+    }
     function fill() {
       const cp = s.client_policy || {}, mon = s.monitor || {}, al = s.alerts || {};
       for (const [id] of routingGroups) {
@@ -3281,6 +3303,7 @@
       }
       editors.domains.reset(cp.domain_suffix || []);
       $("#direct_dns").value = cp.direct_dns || "dhcp";
+      fillNativePeers(cp);
       $("#block_quic").checked = cp.block_quic !== false;
       $$('input[name="stun"]').forEach((radio) => { radio.checked = radio.value === (cp.stun ?? "proxy"); });
       $("#cooldown").value = Math.round((s.cooldown_seconds || 0) / 86400 * 10) / 10;
@@ -3310,6 +3333,7 @@
         }]));
         return { client_policy: Object.assign({}, cp, {
           domain_groups, domain_suffix: editors.domains.values(), direct_dns: $("#direct_dns").value.trim() || "dhcp",
+          native_peers: readNativePeers(),
           block_quic: $("#block_quic").checked, stun: $('input[name="stun"]:checked')?.value || "proxy",
         }) };
       },
@@ -3374,6 +3398,16 @@
         $(".tag.bad")?.scrollIntoView({ block: "center" });
         return;
       }
+      const peerAddresses = $("#native-peer-addresses");
+      const nativePeers = readNativePeers();
+      if (list.includes("routing") && nativePeers.addresses.length > 8) {
+        toast(tr("Enter up to eight distinct public IPv4 addresses."), true);
+        peerAddresses.focus();
+        return;
+      }
+      const peerChange = list.includes("routing") &&
+        (JSON.stringify(s.client_policy?.native_peers?.addresses || []) !== JSON.stringify(nativePeers.addresses) ||
+        Boolean(s.client_policy?.native_peers?.prefer_uu) !== nativePeers.prefer_uu);
       const submissions = [];
       for (const id of list) {
         const section = $("#sec-" + id);
@@ -3418,7 +3452,9 @@
           } else toast(message, true);
         }
         markDirty();
-        if (latest && !failed.length) toast(tr("Settings saved. Clients apply routing changes within 30 seconds."));
+        if (latest && !failed.length) toast(peerChange
+          ? tr("Native routing saved. Protected Macs apply it when their protection tunnel restarts.")
+          : tr("Settings saved. Clients apply routing changes within 30 seconds."));
       } finally {
         view.inert = false;
         save.disabled = false;
@@ -3433,6 +3469,7 @@
       }
       editors.domains.reset(cp.domain_suffix);
       $("#direct_dns").value = cp.direct_dns;
+      fillNativePeers(cp);
       $("#block_quic").checked = cp.block_quic;
       $$('input[name="stun"]').forEach((radio) => { radio.checked = radio.value === cp.stun; });
     }

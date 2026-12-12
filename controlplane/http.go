@@ -595,6 +595,7 @@ func (a *api) deviceConfig(r *apiRequest) (response, error) {
 	err := a.store.snapshot(r.Context(), func(tx pgx.Tx) error {
 		var err error
 		cfg, err = clientConfig(r.Context(), tx, r.Device, mode, clientConfigCapabilities{
+			nativePeers:  mode == "app" && query.Get("native_peers") == "1",
 			exitDNS:      mode == "app" && query.Get("exit_dns") == "1",
 			exactDomains: query.Get("exact_domains") == "1",
 			stun:         query.Get("stun") == "1",

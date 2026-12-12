@@ -122,6 +122,19 @@ Settings API clients can write `client_policy.domain_groups` keyed by `claude`, 
 
 The starter catalog records the review date. Its sources are the [requested Claude routing reference](https://ip.net.coffee/claude/site.html), [Claude Code network requirements](https://code.claude.com/docs/en/network-config#network-access-requirements), [OpenAI network recommendations](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps), and [Gemini API quickstart](https://ai.google.dev/gemini-api/docs/quickstart).
 
+### Native peer routing on macOS
+
+Configure **Settings → Client routing → Native peer routing on macOS** once for compatible Macs. The same setting is available through `PUT /admin/settings`. Send the complete `native_peers` object when changing it, for example to enable only the UU host filter.
+
+```json
+{"client_policy":{"native_peers":{"addresses":[],"prefer_uu":true}}}
+```
+
+- The list accepts up to eight distinct public IPv4 addresses without ports or network masks. Enter only trusted server addresses. All applications use the physical network for those IPs. The control plane excludes a device's assigned exit IP and literal tunnel entry IP from its list.
+- UU host filtering is independent of the address list. UU discovers endpoints itself and may still select a relay. Set `addresses` to `[]` and `prefer_uu` to `false` to remove both settings. An omitted `native_peers` field keeps the stored value.
+- Deploy the control plane and save the policy before upgrading desktops. Existing local-only clients keep their own settings. Compatible Mac clients ignore old local addresses. They request `/v1/config?mode=app&native_peers=1` and validate the optional `aifree_native_peers` metadata before applying the policy. It participates in the configuration ETag. Other clients and modes retain the previous response format.
+- Normal tunnels apply changes on configuration refresh. Rule protection keeps the same TUN during exit outages and reconnects, so changes take effect on its next full start. Plan urgent removals accordingly.
+
 ## Exit agent
 
 ```bash

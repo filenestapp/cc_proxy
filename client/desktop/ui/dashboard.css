@@ -172,17 +172,6 @@
 .setting-row > input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 .settings-check-status:empty { display: none; }
 .setting-copy dd { margin: 0; overflow-wrap: anywhere; }
-.native-peers { border-block: 1px solid var(--line); padding: 0 14px; font-size: 13px; }
-.native-peers[open] { padding-bottom: 12px; }
-.native-peers summary { cursor: pointer; padding-block: 13px; }
-.native-peers summary span { float: right; color: var(--muted); font-size: 12px; }
-.native-peers label, .native-peer-actions small { color: var(--muted); font-size: 12px; }
-.native-peers textarea {
-  display: block; width: 100%; margin-block: 8px; resize: vertical; padding: 8px;
-  font: 13px/1.5 var(--mono); color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
-}
-.native-peer-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-#native-peer-status:not(:empty) { margin-top: 6px; color: var(--muted); }
 .time-zone-setting { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .time-zone-setting .setting-copy small { overflow-wrap: anywhere; }
 .time-zone-controls { display: flex; align-items: center; gap: 8px; }

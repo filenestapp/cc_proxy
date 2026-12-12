@@ -83,6 +83,8 @@ pub struct TunnelSpec {
     pub block_quic: bool,
     pub stun: Option<StunPolicy>,
     pub resolver: Resolver,
+    #[cfg(target_os = "macos")]
+    pub(crate) native_peers: crate::native_peers::Policy,
 }
 
 // ---- protected runtime directory ------------------------------------------------------------------------
@@ -152,6 +154,14 @@ pub fn read_client_config(path: &Path) -> Result<Vec<u8>> {
 pub fn accept(client_config: &[u8], cache_path: &Path) -> Result<(TunnelSpec, Value)> {
     let value: Value = serde_json::from_slice(client_config).context("config is not JSON")?;
     let spec = extract(&value)?;
+    // The extension is validated by extract. Keep it out of sing-box and
+    // still require every engine field to match the canonical rendering.
+    #[cfg(target_os = "macos")]
+    let value = {
+        let mut config = value;
+        config.as_object_mut().context("expected a config object")?.remove(crate::native_peers::KEY);
+        config
+    };
     if render(&spec, None) != value {
         bail!("config contains fields or values outside what the tunnel uses; refusing it");
     }
@@ -294,6 +304,8 @@ pub fn extract(v: &Value) -> Result<TunnelSpec> {
     };
 
     Ok(TunnelSpec {
+        #[cfg(target_os = "macos")]
+        native_peers: crate::native_peers::Policy::from_config(v)?,
         server,
         server_port: port as u16,
         uuid: uuid.to_ascii_lowercase(),
