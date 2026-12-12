@@ -318,17 +318,15 @@ async fn collect(slots: &'static ProbeSlots, app: &App) -> Report {
             let risk_client = direct.clone();
             slots.spawn(&mut risk, Probe::ClaudeRisk, move || claude::risk(&risk_client, ip));
         }
-        let addresses: Vec<_> = [
+        let exits = [
             claude_ip,
             exit_address(claude::CLOUDFLARE),
             report.claude.domestic.as_ref().and_then(|row| row.ip),
-        ]
-        .into_iter()
-        .flatten()
-        .chain(report.claude.dns_resolvers.iter().flatten().copied())
-        .chain(report.udp.iter().filter(|row| row.method == "stun").filter_map(|row| row.ip))
-        .collect();
-        slots.spawn(&mut geo, Probe::Geo, move || claude::locations(&direct, addresses.into_iter()));
+        ];
+        let others = report.claude.dns_resolvers.iter().flatten().copied()
+            .chain(report.udp.iter().filter(|row| row.method == "stun").filter_map(|row| row.ip))
+            .collect();
+        slots.spawn(&mut geo, Probe::Geo, move || claude::locations(&direct, exits, others));
 
         let payload = http::payload(
             &report.local,

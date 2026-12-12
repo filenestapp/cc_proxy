@@ -25,13 +25,60 @@ pub(super) struct Report {
     pub(super) route_changed: bool,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, PartialEq, Serialize)]
 pub(super) struct Location {
     country_code: Option<String>,
     country: Option<String>,
     region: Option<String>,
     city: Option<String>,
     isp: Option<String>,
+}
+
+impl Location {
+    fn parse(value: &serde_json::Value, expected: IpAddr) -> Option<Self> {
+        if let Some(ip) = value.get("ip") {
+            if ip.as_str()?.parse::<IpAddr>().ok()?.to_canonical() != expected {
+                return None;
+            }
+        }
+        let field = |key: &str| {
+            value
+                .get(key)?
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        let row = Self {
+            country_code: field("country_code"),
+            country: field("country"),
+            region: field("region"),
+            city: field("city"),
+            isp: field("isp"),
+        };
+        (row != Self::default()).then_some(row)
+    }
+
+    fn complete(&self) -> bool {
+        (self.country.is_some() || self.country_code.is_some())
+            && self.city.is_some()
+            && self.isp.is_some()
+    }
+
+    fn supplement(&mut self, other: Self) {
+        let same_country = match (&self.country_code, &other.country_code) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => self.country.is_none() || other.country.is_none() || self.country == other.country,
+        };
+        if !same_country {
+            return;
+        }
+        self.country_code = self.country_code.take().or(other.country_code);
+        self.country = self.country.take().or(other.country);
+        self.region = self.region.take().or(other.region);
+        self.city = self.city.take().or(other.city);
+        self.isp = self.isp.take().or(other.isp);
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -161,12 +208,22 @@ pub(super) fn domestic(agent: &ureq::Agent) -> ExitReading {
 
 pub(super) fn locations(
     agent: &ureq::Agent,
-    addresses: impl Iterator<Item = IpAddr>,
+    exits: [Option<IpAddr>; 3],
+    others: Vec<IpAddr>,
 ) -> BTreeMap<IpAddr, Location> {
-    let mut unique = BTreeSet::new();
-    let addresses: Vec<_> = addresses
-        .filter_map(public)
-        .filter(|ip| unique.insert(*ip))
+    lookup_locations(exits, others, |url, timeout| read_json(agent, url, timeout))
+}
+
+fn lookup_locations(
+    exits: [Option<IpAddr>; 3],
+    others: Vec<IpAddr>,
+    fetch: impl Fn(&str, Duration) -> Option<serde_json::Value> + Sync,
+) -> BTreeMap<IpAddr, Location> {
+    let exits: BTreeSet<_> = exits.into_iter().flatten().filter_map(public).collect();
+    let addresses: BTreeSet<_> = exits
+        .iter()
+        .copied()
+        .chain(others.into_iter().filter_map(public))
         .collect();
     if addresses.is_empty() {
         return BTreeMap::new();
@@ -174,22 +231,51 @@ pub(super) fn locations(
     let ips: Vec<_> = addresses.iter().map(IpAddr::to_string).collect();
     let url = format!("{PROVIDER}/api/geoip-batch?ips={}", ips.join(","));
     let started = Instant::now();
-    let mut geo: BTreeMap<IpAddr, Location> =
-        read_json(agent, &url, Duration::from_secs(3)).unwrap_or_default();
-    geo.retain(|ip, _| unique.contains(ip));
-    // The first addresses are the three main exit cards, in display priority order.
-    for ip in addresses.into_iter().take(3) {
-        if geo.contains_key(&ip) {
-            continue;
-        }
-        let remaining = LOOKUP_TIMEOUT.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            break;
-        }
-        if let Some(location) = read_json(agent, &format!("{PROVIDER}/api/geoip/{ip}"), remaining) {
-            geo.insert(ip, location);
+    let mut geo = BTreeMap::new();
+    let batch = fetch(&url, Duration::from_secs(3));
+    if let Some(rows) = batch.as_ref().and_then(serde_json::Value::as_object) {
+        // Decode each address separately so one malformed entry cannot invalidate its neighbors.
+        for (key, value) in rows {
+            let Some(ip) = key
+                .parse()
+                .ok()
+                .and_then(public)
+                .filter(|ip| addresses.contains(ip))
+            else {
+                continue;
+            };
+            if let Some(row) = Location::parse(value, ip) {
+                geo.insert(ip, row);
+            }
         }
     }
+
+    // Give each of the three visible exits the remaining budget, even if one request stalls.
+    thread::scope(|scope| {
+        let mut requests = Vec::new();
+        let fetch = &fetch;
+        for ip in exits {
+            if geo.get(&ip).is_some_and(Location::complete) {
+                continue;
+            }
+            requests.push((
+                ip,
+                scope.spawn(move || {
+                    let remaining = LOOKUP_TIMEOUT.saturating_sub(started.elapsed());
+                    if remaining.is_zero() {
+                        return None;
+                    }
+                    let value = fetch(&format!("{PROVIDER}/api/geoip/{ip}"), remaining)?;
+                    Location::parse(&value, ip)
+                }),
+            ));
+        }
+        for (ip, request) in requests {
+            if let Ok(Some(row)) = request.join() {
+                geo.entry(ip).or_default().supplement(row);
+            }
+        }
+    });
     geo
 }
 
@@ -291,6 +377,62 @@ pub(super) fn service_status(agent: &ureq::Agent) -> Option<ServiceStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    #[test]
+    fn only_incomplete_exit_rows_are_retried_and_valid_fields_are_preserved() {
+        let first = IpAddr::from([1, 1, 1, 1]);
+        let second = IpAddr::from([8, 8, 8, 8]);
+        let requests = Mutex::new(Vec::new());
+        let geo = lookup_locations(
+            [Some(first), Some(second), Some(first)],
+            vec![[9, 9, 9, 9].into(), [192, 168, 0, 1].into()],
+            |url, timeout| {
+                requests.lock().unwrap().push(url.to_owned());
+                assert!(timeout <= LOOKUP_TIMEOUT);
+                if url.contains("geoip-batch") {
+                    return Some(json!({
+                        "1.1.1.1": {"country_code":"sg", "city":" ", "isp":"Original"},
+                        "8.8.8.8": {"country":"Canada", "city":"Ottawa", "isp":"Other"},
+                        "9.9.9.9": {"city":false},
+                        "8.8.4.4": {"country":"Unexpected"}
+                    }));
+                }
+                Some(json!({"country_code":"SG", "city":"Singapore", "isp":"Replacement"}))
+            },
+        );
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(!requests[0].contains("192.168.0.1"));
+        assert!(requests[1].ends_with("/geoip/1.1.1.1"));
+        assert_eq!(geo.len(), 2);
+        assert_eq!(geo[&first].city.as_deref(), Some("Singapore"));
+        assert_eq!(geo[&first].isp.as_deref(), Some("Original"));
+        assert_eq!(geo[&second].city.as_deref(), Some("Ottawa"));
+    }
+
+    #[test]
+    fn a_batch_failure_does_not_lose_other_cards_or_accept_a_different_address() {
+        let first = IpAddr::from([1, 1, 1, 1]);
+        let second = IpAddr::from([8, 8, 8, 8]);
+        let third = IpAddr::from([9, 9, 9, 9]);
+        let geo = lookup_locations(
+            [Some(first), Some(second), Some(third)],
+            vec![],
+            |url, _| {
+                if url.ends_with("/geoip/8.8.8.8") {
+                    Some(json!({"ip":"1.1.1.1", "city":"Wrong"}))
+                } else if url.ends_with("/geoip/9.9.9.9") {
+                    Some(json!({"ip":"9.9.9.9", "city":"Tokyo"}))
+                } else {
+                    None
+                }
+            },
+        );
+        assert_eq!(geo.len(), 1);
+        assert_eq!(geo[&third].city.as_deref(), Some("Tokyo"));
+    }
 
     #[test]
     fn domestic_parsers_pick_the_labeled_address() {
