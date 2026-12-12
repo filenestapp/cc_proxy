@@ -70,6 +70,10 @@ jobs:
           export AIFREE_NATIVE_AGENT="$RUNNER_TEMP/exit-agent${{ matrix.exe }}"
           export AIFREE_NATIVE_OUTPUT="$RUNNER_TEMP/subscription-acceptance"
           go test -count=1 -timeout=8m -v -run '^Test(NativeSubscriptionTransport|ServicePingReturnsFreshSamplesOnlyForTheAssignedExit)$' .
+      - name: Verify managed routing policy and capability negotiation
+        if: runner.os == 'macOS'
+        working-directory: controlplane
+        run: go test -count=1 -timeout=3m -v -run '^Test(NativePeer.*|ConsoleLocale.*|RoutingGroup.*|STUNPolicy.*|ExitDNSIsRequestedPerDevice)$' .
       - name: Verify native desktop and CLI tests
         working-directory: client
         run: |

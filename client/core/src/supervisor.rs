@@ -218,10 +218,6 @@ struct Supervisor {
     #[cfg(target_os = "linux")]
     dns_guard: Option<crate::linux_stun::Guard>,
     #[cfg(target_os = "macos")]
-    native_peers: Vec<std::net::Ipv4Addr>,
-    #[cfg(target_os = "macos")]
-    prefer_uu: bool,
-    #[cfg(target_os = "macos")]
     dns_store: Option<system_configuration::dynamic_store::SCDynamicStore>,
     #[cfg(target_os = "macos")]
     dns_guard: Option<crate::macos_dns::Guard>,
@@ -346,7 +342,7 @@ impl Supervisor {
             protected["inbounds"][0]["interface_name"] = crate::linux_stun::TUN_NAME.into();
         }
         #[cfg(target_os = "macos")]
-        crate::native_peers::apply(&mut protected, &self.native_peers, self.prefer_uu);
+        spec.native_peers.apply(&mut protected);
         #[cfg(target_os = "macos")]
         let new_dns_guard = if self.o.require_privileged && spec.resolver == runtime::Resolver::Exit && self.dns_guard.is_none() {
             Some(crate::macos_dns::Guard::for_tunnel()?)
@@ -513,14 +509,7 @@ pub fn run(o: Options) -> Result<()> {
     let lock_path = o.runtime_dir.join("tunnel.lock");
     runtime::clean_protected_file(&lock_path, o.require_privileged)?;
     let _lock = session::try_lock(&lock_path)?.context("another tunnel supervisor is running on this host")?;
-    #[cfg(target_os = "macos")]
-    let preferences = o.client_config.parent().context("missing state directory")?;
     let mut s = Supervisor {
-        #[cfg(target_os = "macos")]
-        native_peers: crate::native_peers::load(preferences)?,
-        #[cfg(target_os = "macos")]
-        // A broken optional preference must not stop the rule guard from starting.
-        prefer_uu: crate::native_peers::uu_enabled(preferences).unwrap_or(false),
         o, child: None, restarts: Vec::new(), route_generation: 0, running: None,
         #[cfg(target_os = "linux")]
         stun_guard: None,
