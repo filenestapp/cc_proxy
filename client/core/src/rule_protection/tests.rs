@@ -291,7 +291,14 @@ fn exercise(binary: &Path, real_tun: bool) {
         let tun = &mut guard["inbounds"][0];
         tun["route_address"] = json!([runtime::FAKEIP_RANGE, "172.19.0.0/30"]);
         #[cfg(target_os = "macos")]
-        crate::native_peers::apply(&mut guard, &crate::native_peers::parse("1.2.3.4").unwrap());
+        {
+            // Both addresses would normally use the test TUN. Exclude just one host.
+            tun["route_address"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("1.2.3.4/31"));
+            crate::native_peers::apply(&mut guard, &crate::native_peers::parse("1.2.3.4").unwrap());
+        }
         guard["log"]["level"] = "info".into();
         (crate::sysdns::TUN_DNS.parse::<Ipv4Addr>().unwrap(), 53).into()
     } else {
@@ -343,6 +350,26 @@ fn exercise(binary: &Path, real_tun: bool) {
         || dns_question(dns, protected, 1).is_ok(),
         "protected DNS did not start",
     );
+    #[cfg(target_os = "macos")]
+    if real_tun {
+        let route_interface = |host: &str| {
+            let route = Command::new("/sbin/route")
+                .args(["-n", "get", host])
+                .output()
+                .unwrap();
+            assert!(route.status.success());
+            String::from_utf8(route.stdout)
+                .unwrap()
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("interface: "))
+                .unwrap()
+                .to_owned()
+        };
+        let tunnel = route_interface(crate::sysdns::TUN_DNS);
+        assert!(tunnel.starts_with("utun"));
+        assert_eq!(route_interface("1.2.3.5"), tunnel);
+        assert_ne!(route_interface("1.2.3.4"), tunnel);
+    }
     let mut direct = connect_to(ordinary).unwrap();
     let fake_ip = dns_question(dns, protected, 1).unwrap().unwrap();
     let fake_target = fake_ip.to_string();

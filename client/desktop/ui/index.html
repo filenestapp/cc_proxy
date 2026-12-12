@@ -325,6 +325,19 @@
           </span>
           <input id="exit-dns" type="checkbox" aria-labelledby="exit-dns-label" aria-describedby="exit-dns-hint">
         </label>
+        <details class="native-peers" id="native-peer-setting" hidden>
+          <summary>
+            <b data-i18n="native_peers">Native peer routing</b>
+            <span id="native-peer-count"></span>
+          </summary>
+          <label for="native-peer-addresses" data-i18n="native_peer_hint">Enter public IPv4 addresses for the remote controller and rendezvous server. These addresses use the Mac’s physical network for all apps.</label>
+          <textarea id="native-peer-addresses" rows="3" spellcheck="false" maxlength="512" autocapitalize="off" autocomplete="off" aria-describedby="native-peer-format native-peer-status"></textarea>
+          <div class="native-peer-actions">
+            <small id="native-peer-format" data-i18n="native_peer_format">Up to 8 addresses, one per line. Clear to turn off.</small>
+            <button type="button" class="button primary-small" id="native-peer-save" data-i18n="native_peer_save" disabled>Save</button>
+          </div>
+          <p id="native-peer-status" class="settings-check-status" role="status"></p>
+        </details>
         <button id="environment-open" class="setting-row setting-action" aria-controls="environment-page" type="button">
           <svg class="ui-icon setting-icon" aria-hidden="true"><use href="#dashboard-pulse"/></svg>
           <span class="setting-copy"><b data-i18n="environment_check">Environment check</b><small data-i18n="settings_environment_hint">Network, DNS and exit checks</small></span>
@@ -421,6 +434,7 @@
 import { createEnvironmentPage } from "./environment.mjs";
 import { messages, resolveLanguage } from "./locale.mjs";
 import { createSegmented } from "./preferences.mjs";
+import { createNativePeerControl } from "./native-peers.mjs";
 import { createSystemTimeZoneControl } from "./system-time-zone.mjs";
 import { renderTopology } from "./topology.mjs";
 import { createRouteDrawer } from "./routes.mjs";
@@ -454,6 +468,7 @@ import { createRouteDrawer } from "./routes.mjs";
   };
 
   const t = (key) => messages[activeLanguage][key] ?? messages.en.operation_failed;
+  const nativePeers = createNativePeerControl({ invoke, translate: t });
   const timeZone = createSystemTimeZoneControl({ invoke, translate: t });
   const environment = createEnvironmentPage({ invoke, translate: t, onNavigate: render });
   const routes = createRouteDrawer({ invoke, translate: t, select: (choice) => run("set_route_preference", choice) });
@@ -656,6 +671,11 @@ import { createRouteDrawer } from "./routes.mjs";
     $("home").hidden = !mainScreen || !view?.signed_in;
     $("settings-account").hidden = !view?.signed_in;
     $("exit-dns-row").hidden = !view?.signed_in;
+    nativePeers.render({
+      visible: Boolean(settings && desktopInfo?.native_peers_supported && view?.signed_in),
+      locked: Boolean(pending || stopping || view?.want_connected || view?.protected_traffic_blocked ||
+        ["running", "starting", "connecting"].includes(view?.tunnel)),
+    });
     $("rule-protection-row").hidden = !view?.rule_protection_supported ||
       !(view.signed_in || view.rule_protection_enabled);
     $("logout-group").hidden = !view?.signed_in;
@@ -950,7 +970,7 @@ import { createRouteDrawer } from "./routes.mjs";
   $("update-install").addEventListener("click", updateNext);
   $("update-later").addEventListener("click", deferUpdate);
 
-  void invoke("desktop_info").then((info) => { desktopInfo = info; renderUpdate(); }).catch(() => {});
+  void invoke("desktop_info").then((info) => { desktopInfo = info; render(); }).catch(() => {});
   refresh(true);
   checkForUpdate();
   setTimeout(checkForUpdate, 15000);
