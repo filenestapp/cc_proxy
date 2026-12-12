@@ -28,7 +28,7 @@ For an upgrade, verify and extract the new archive into its versioned directory.
 
 While disconnected, select **Use exit DNS** under **Settings → Network**. This preference is stored in the local OS user's aifree state directory and applies on the next connection. With the option off, the existing split DNS policy applies.
 
-On macOS, open **Settings → Network → Native peer routing** while the tunnel and rule protection are stopped. For a remote-control session, enter the rendezvous server and the other computer’s public IPv4 addresses, one per line. Save and reconnect, then let the remote-control app repeat its NAT test. The list accepts up to eight addresses and is empty by default. Clear it and save to remove the exceptions.
+On macOS, open **Settings → Network → Native peer routing** while the tunnel and rule protection are stopped. Start with just the RustDesk rendezvous server’s public IPv4 address. Adding the assigned exit address can prevent XTCP hole punching, so the desktop rejects a match with the current known exit when saving. Save and reconnect, then let the remote-control app repeat its NAT test. The list accepts up to eight addresses and is empty by default. Clear it and save to remove the exceptions.
 
 These are per-device host routes. All applications use the physical network for those exact IPs, including other services sharing a server address. The list excludes the Fake-IP range. Other destinations follow the usual routing policy. Update the list when a peer’s public IP changes. The remote-control app chooses the transport.
 

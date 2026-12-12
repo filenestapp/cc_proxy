@@ -27,8 +27,13 @@ export function createNativePeerControl({ invoke, translate }) {
       field.value = saved.join("\n");
       message = addresses === null ? "" : "native_peer_saved";
     } catch (error) {
-      message = addresses === null ? "native_peer_unreadable"
-        : error === "invalid" ? "native_peer_invalid" : "native_peer_failed";
+      const errors = {
+        read_failed: "native_peer_unreadable",
+        invalid: "native_peer_invalid",
+        exit_conflict: "native_peer_exit_conflict",
+        busy: "native_peer_locked",
+      };
+      message = errors[error] || "native_peer_failed";
     } finally {
       busy = false;
       update();

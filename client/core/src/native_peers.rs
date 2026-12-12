@@ -12,27 +12,12 @@ const FILE_NAME: &str = "native-peers";
 const MAX_PEERS: usize = 8;
 const MAX_BYTES: usize = 512;
 
-fn public_peer(address: Ipv4Addr) -> bool {
-    !address.is_private()
-        && !address.is_loopback()
-        && !address.is_link_local()
-        && !address.is_documentation()
-        && !matches!(
-            address.octets(),
-            [0 | 224..=255, ..]
-                | [100, 64..=127, ..]
-                | [192, 0, 0, _]
-                | [192, 88, 99, _]
-                | [198, 18..=19, ..]
-        )
-}
-
-pub fn parse(input: &str) -> Result<Vec<Ipv4Addr>> {
+pub(crate) fn parse(input: &str) -> Result<Vec<Ipv4Addr>> {
     ensure!(input.len() <= MAX_BYTES, "Native peer list is too long");
     let mut peers = Vec::new();
     for word in input.split_whitespace() {
-        let address = word.parse::<Ipv4Addr>()?;
-        ensure!(public_peer(address), "Expected a public IPv4 peer address");
+        let address = crate::probe::public_ipv4(word)
+            .ok_or_else(|| anyhow::anyhow!("Expected a public IPv4 peer address"))?;
         if !peers.contains(&address) {
             ensure!(peers.len() < MAX_PEERS, "Too many native peers");
             peers.push(address);
@@ -52,22 +37,40 @@ pub fn load(directory: &Path) -> Result<Vec<Ipv4Addr>> {
     parse(std::str::from_utf8(&content)?)
 }
 
-pub fn save(paths: &Paths, input: &str) -> Result<Vec<Ipv4Addr>> {
-    let peers = parse(input)?;
-    let _connection = commands::try_connection_lock(paths)?
-        .ok_or_else(|| anyhow::anyhow!("The tunnel is in use"))?;
-    let _session = session::lock(paths)?;
-    ensure!(
-        Status::guarded(paths).is_none()
-            && !Status::for_paths(paths).is_some_and(|status| status.is_active()),
-        "The tunnel is in use"
-    );
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveError {
+    Invalid,
+    ExitConflict,
+    Busy,
+    WriteFailed,
+}
+
+pub fn save(
+    paths: &Paths,
+    input: &str,
+    exit: Option<Ipv4Addr>,
+) -> Result<Vec<Ipv4Addr>, SaveError> {
+    let peers = parse(input).map_err(|_| SaveError::Invalid)?;
+    if exit.is_some_and(|ip| peers.contains(&ip)) {
+        return Err(SaveError::ExitConflict);
+    }
+    let _connection = commands::try_connection_lock(paths)
+        .map_err(|_| SaveError::WriteFailed)?
+        .ok_or(SaveError::Busy)?;
+    let _session = session::lock(paths).map_err(|_| SaveError::WriteFailed)?;
+    if Status::guarded(paths).is_some()
+        || Status::for_paths(paths).is_some_and(|status| status.is_active())
+    {
+        return Err(SaveError::Busy);
+    }
     let text = peers
         .iter()
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n");
-    session::write_atomic(&paths.dir.join(FILE_NAME), text.as_bytes(), true)?;
+    session::write_atomic(&paths.dir.join(FILE_NAME), text.as_bytes(), true)
+        .map_err(|_| SaveError::WriteFailed)?;
     Ok(peers)
 }
 
@@ -114,9 +117,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(Some(dir.path().to_owned())).unwrap();
         assert!(load(&paths.dir).unwrap().is_empty());
-        save(&paths, "1.2.3.4\n5.6.7.8\n1.2.3.4").unwrap();
+        save(&paths, "1.2.3.4\n5.6.7.8\n1.2.3.4", None).unwrap();
         let peers = load(&paths.dir).unwrap();
-        assert!(save(&paths, "198.18.1.1").is_err());
+        assert!(save(&paths, "198.18.1.1", None).is_err());
+        assert_eq!(
+            save(&paths, "5.6.7.8", Some("5.6.7.8".parse().unwrap())),
+            Err(SaveError::ExitConflict)
+        );
         assert_eq!(load(&paths.dir).unwrap(), peers);
         let mut original: Value =
             serde_json::from_str(include_str!("../tests/fixtures/app-domains.json")).unwrap();
@@ -136,9 +143,9 @@ mod tests {
             .remove("route_exclude_address");
         assert_eq!(config, original);
         let lock = commands::try_connection_lock(&paths).unwrap().unwrap();
-        assert!(save(&paths, "").is_err());
+        assert!(save(&paths, "", None).is_err());
         drop(lock);
-        save(&paths, "").unwrap();
+        save(&paths, "", None).unwrap();
         apply(&mut original, &load(&paths.dir).unwrap());
         assert_eq!(config, original);
     }

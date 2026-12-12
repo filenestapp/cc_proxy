@@ -509,8 +509,15 @@ fn native_peers(app: tauri::State<Arc<App>>, addresses: Option<String>) -> Resul
     {
         use ccproxy_core::native_peers;
         if let Some(input) = addresses {
-            native_peers::parse(&input).map_err(|_| "invalid")?;
-            native_peers::save(&app.paths, &input).map_err(|_| "save_failed")
+            let session = Session::load(&app.paths).ok_or("save_failed")?;
+            let exit = app.expected_exit.lock().unwrap().as_ref()
+                .filter(|(id, _)| *id == session.id).map(|(_, ip)| *ip);
+            native_peers::save(&app.paths, &input, exit).map_err(|error| match error {
+                native_peers::SaveError::Invalid => "invalid",
+                native_peers::SaveError::ExitConflict => "exit_conflict",
+                native_peers::SaveError::Busy => "busy",
+                native_peers::SaveError::WriteFailed => "save_failed",
+            })
         } else {
             native_peers::load(&app.paths.dir).map_err(|_| "read_failed")
         }
