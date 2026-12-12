@@ -330,10 +330,18 @@
             <b data-i18n="native_peers">Native peer routing</b>
             <span id="native-peer-count"></span>
           </summary>
+          <label class="setting-row" for="native-uu">
+            <span class="setting-copy">
+              <b id="native-uu-label" data-i18n="native_uu">Prefer the physical network for UU Remote</b>
+              <small id="native-uu-hint" data-i18n="native_uu_hint">For this Mac as a host. UU selects its own servers. Reconnect UU after connecting aifree.</small>
+              <small role="status" id="native-uu-status" class="settings-check-status"></small>
+            </span>
+            <input id="native-uu" type="checkbox" disabled aria-labelledby="native-uu-label" aria-describedby="native-uu-hint native-uu-status">
+          </label>
           <label for="native-peer-addresses" data-i18n="native_peer_hint">Start with the public IPv4 address of the RustDesk rendezvous server. All apps use the Mac’s own network for listed addresses.</label>
           <textarea id="native-peer-addresses" rows="3" spellcheck="false" maxlength="512" autocapitalize="off" autocomplete="off" aria-describedby="native-peer-format native-peer-status"></textarea>
           <div class="native-peer-actions">
-            <small id="native-peer-format" data-i18n="native_peer_format">Up to 8 addresses, one per line. Clear to turn off.</small>
+            <small id="native-peer-format" data-i18n="native_peer_format">Up to 8 addresses, one per line. Clear to remove these routes.</small>
             <button type="button" class="button primary-small" id="native-peer-save" data-i18n="native_peer_save" disabled>Save</button>
           </div>
           <p id="native-peer-status" class="settings-check-status" role="status"></p>

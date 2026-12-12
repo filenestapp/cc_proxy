@@ -176,7 +176,8 @@
 .native-peers[open] { padding-bottom: 12px; }
 .native-peers summary { cursor: pointer; padding-block: 13px; }
 .native-peers summary span { float: right; color: var(--muted); font-size: 12px; }
-.native-peers label, .native-peer-actions small { color: var(--muted); font-size: 12px; }
+.native-peers .setting-row { padding: 0 0 12px; border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+.native-peers label[for="native-peer-addresses"], .native-peer-actions small { color: var(--muted); font-size: 12px; }
 .native-peers textarea {
   display: block; width: 100%; margin-block: 8px; resize: vertical; padding: 8px;
   font: 13px/1.5 var(--mono); color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
