@@ -129,9 +129,54 @@ function nativeTrace(report, host) {
   return list(report?.exits).find((reading) => reading.host === host && reading.via === "direct" && reading.family == null);
 }
 
+// Keep only display fields for the current IPs. Raw measurements and verdicts stay untouched.
+export function createExitLocations() {
+  const maxAge = 7 * 60 * 1000;
+  let cache = new Map();
+  return (report, now = Date.now()) => {
+    const next = new Map();
+    const geo = {};
+    const details = report.claude;
+    const readings = [nativeTrace(report, claudeHost), nativeTrace(report, cloudflareHost), details?.domestic];
+    for (const reading of readings) {
+      const ip = reading?.ip;
+      if (!ip || next.has(ip)) continue;
+      const row = details?.geo?.[ip];
+      const riskCode = details?.risk?.countryCode?.toUpperCase();
+      const rowCode = row?.country_code?.toUpperCase();
+      const risk = details?.risk?.ip === ip && (!rowCode || !riskCode || rowCode === riskCode)
+        ? details.risk : null;
+      const code = rowCode || (risk && riskCode) || reading.cc?.toUpperCase();
+      const fresh = {
+        country_code: code,
+        country: row?.country || risk?.country,
+        region: row?.region,
+        city: row?.city || risk?.city,
+        isp: row?.isp || risk?.asOrganization || risk?.company_name,
+      };
+      const prior = cache.get(ip);
+      const compatible = !details?.route_changed
+        && (!code || !prior?.country_code || code === prior.country_code.value)
+        && (!fresh.country || !prior?.country || fresh.country === prior.country.value);
+      const saved = {};
+      const location = {};
+      for (const [key, value] of Object.entries(fresh)) {
+        const old = compatible && prior?.[key];
+        if (present(value)) saved[key] = { value, at: now };
+        else if (old && now >= old.at && now - old.at < maxAge) saved[key] = old;
+        if (saved[key]) location[key] = saved[key].value;
+      }
+      next.set(ip, saved);
+      geo[ip] = location;
+    }
+    cache = details?.route_changed ? new Map() : next;
+    return geo;
+  };
+}
+
 function region(reading, geo) {
   const location = geo?.[reading?.ip];
-  return join([...new Set([location?.country || reading?.cc, location?.region, location?.city])]);
+  return join([...new Set([location?.country || reading?.cc || location?.country_code, location?.region, location?.city])]);
 }
 
 function probePanel(kind, title, rows) {
@@ -142,8 +187,7 @@ function probePanel(kind, title, rows) {
   return panel;
 }
 
-function exitSummary(report, t, empty) {
-  const geo = report?.claude?.geo;
+function exitSummary(report, t, empty, geo) {
   const paths = [
     ["environment_domestic_exit", report?.claude?.domestic, ""],
     ["environment_cloudflare_exit", nativeTrace(report, cloudflareHost), cloudflareHost],
@@ -220,20 +264,19 @@ function trustScore(risk, t, empty) {
   return panel;
 }
 
-function claudeRisk(report, t, empty) {
+function claudeRisk(report, t, empty, geo) {
   const risk = report?.claude?.risk;
-  const geo = report?.claude?.geo;
   const claude = nativeTrace(report, claudeHost);
   const location = geo?.[claude?.ip];
   const ipType = risk?.residential === true ? "environment_residential"
     : risk?.is_datacenter === true ? "environment_datacenter"
     : risk?.is_mobile === true ? "environment_mobile" : "environment_unavailable";
   const attributes = [
-    { label: t("environment_region"), value: location?.country || risk?.country || risk?.countryCode || claude?.cc || empty },
-    { label: t("environment_city"), value: location?.city || risk?.city || empty },
+    { label: t("environment_region"), value: location?.country || location?.country_code || claude?.cc || empty },
+    { label: t("environment_city"), value: location?.city || empty },
     { label: t("environment_network_type"), value: join([t(ipType), risk?.company_type]) },
     { label: "ASN", value: risk?.asn ? "AS" + risk.asn : empty, code: Boolean(risk?.asn) },
-    { label: t("environment_isp"), value: risk?.asOrganization || location?.isp || risk?.company_name || empty },
+    { label: t("environment_isp"), value: location?.isp || empty },
   ];
   const flags = [
     ["VPN", risk?.is_vpn], [t("environment_proxy"), risk?.is_proxy],
@@ -393,7 +436,9 @@ export function createEnvironmentPage({ invoke, translate, onNavigate }) {
   const sections = Array.from($("environment-views").querySelectorAll("button"));
   let active = false;
   let checking = false;
+  const exitLocations = createExitLocations();
   let report;
+  let geo;
   let error;
   let returnFocus = open;
 
@@ -413,8 +458,8 @@ export function createEnvironmentPage({ invoke, translate, onNavigate }) {
     const openSections = new Set(Array.from(output.querySelectorAll("details[open]"), (node) => node.dataset.section));
     const focused = document.activeElement?.closest("#environment-results details")?.dataset.section;
     const empty = translate(checking && !report ? "environment_pending" : "environment_unavailable");
-    const [score, properties, security] = claudeRisk(report, translate, empty);
-    const panels = [exitSummary(report, translate, empty), score, availability(report, translate, empty),
+    const [score, properties, security] = claudeRisk(report, translate, empty, geo);
+    const panels = [exitSummary(report, translate, empty, geo), score, availability(report, translate, empty),
       properties, security, ...dnsAndUdp(report, translate, empty)];
     if (report) panels.push(advancedReport(report, translate));
     output.replaceChildren(...panels);
@@ -432,6 +477,7 @@ export function createEnvironmentPage({ invoke, translate, onNavigate }) {
     try {
       const result = await invoke("run_environment_check");
       if (!Array.isArray(result?.exits)) throw Error("Invalid environment report");
+      geo = exitLocations(result);
       report = result;
     } catch (reason) {
       error = reason === "already_running" ? "environment_already_running" : "environment_failed";
