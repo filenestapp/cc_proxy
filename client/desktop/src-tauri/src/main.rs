@@ -402,11 +402,16 @@ impl App {
 struct DesktopInfo {
     version: String,
     updates_enabled: bool,
+    native_peers_supported: bool,
 }
 
 #[tauri::command]
 fn desktop_info(app: tauri::AppHandle) -> DesktopInfo {
-    DesktopInfo { version: app.package_info().version.to_string(), updates_enabled: updates::configured(app.config()) }
+    DesktopInfo {
+        version: app.package_info().version.to_string(),
+        updates_enabled: updates::configured(app.config()),
+        native_peers_supported: cfg!(target_os = "macos"),
+    }
 }
 
 #[tauri::command]
@@ -496,6 +501,32 @@ async fn connect(app: tauri::State<'_, Arc<App>>) -> Result<View, AppMessage> {
     })
     .await
     .map_err(|error| AppMessage::OperationFailed(error.to_string()))?
+}
+
+#[tauri::command]
+fn native_peers(app: tauri::State<Arc<App>>, addresses: Option<String>) -> Result<Vec<std::net::Ipv4Addr>, &'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        use ccproxy_core::native_peers;
+        if let Some(input) = addresses {
+            let session = Session::load(&app.paths).ok_or("save_failed")?;
+            let exit = app.expected_exit.lock().unwrap().as_ref()
+                .filter(|(id, _)| *id == session.id).map(|(_, ip)| *ip);
+            native_peers::save(&app.paths, &input, exit).map_err(|error| match error {
+                native_peers::SaveError::Invalid => "invalid",
+                native_peers::SaveError::ExitConflict => "exit_conflict",
+                native_peers::SaveError::Busy => "busy",
+                native_peers::SaveError::WriteFailed => "save_failed",
+            })
+        } else {
+            native_peers::load(&app.paths.dir).map_err(|_| "read_failed")
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, addresses);
+        Err("unsupported")
+    }
 }
 
 #[tauri::command]
@@ -663,7 +694,7 @@ fn main() {
         })
         .on_window_event(tray::window_event)
         .invoke_handler(tauri::generate_handler![
-            desktop_info, open_account_center, system_languages, set_tray_language, set_exit_dns, set_rule_protection, get_state, login, logout, connect, disconnect, set_route_preference,
+            desktop_info, native_peers, open_account_center, system_languages, set_tray_language, set_exit_dns, set_rule_protection, get_state, login, logout, connect, disconnect, set_route_preference,
             dashboard::test_all_routes,
             latency::test_route_latency, netcheck::run_environment_check, updates::check_for_update, updates::download_update, updates::install_update,
             system_time_zone::get_system_time_zone, system_time_zone::apply_system_time_zone,

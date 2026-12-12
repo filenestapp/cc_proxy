@@ -18,6 +18,8 @@ pub mod elevate;
 pub mod fsguard;
 #[cfg(target_os = "linux")]
 mod linux_stun;
+#[cfg(target_os = "macos")]
+pub mod native_peers;
 pub mod probe;
 pub mod rule_protection;
 pub mod runtime;

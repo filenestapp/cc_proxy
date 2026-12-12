@@ -35,6 +35,7 @@ impl Guard {
         let (interface, config) = {
             // Pin the interface used by the exit DNS filter for the lifetime of the policy TUN.
             let mut config = config;
+            crate::native_peers::apply(&mut config, &s.native_peers);
             let interface =
                 s.o.require_privileged
                     .then(crate::macos_dns::available_tunnel_name)
