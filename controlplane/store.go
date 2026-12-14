@@ -261,6 +261,16 @@ func settingsPatch(body fields) (map[string]any, error) {
 			if err := json.Unmarshal(raw, &policy); err != nil {
 				return nil, failure(409, "client_policy must be an object")
 			}
+			if rawPeers, ok := policy["native_peers"]; ok {
+				peers, err := normalizeNativePeers(rawPeers)
+				if err != nil {
+					return nil, err
+				}
+				policy["native_peers"], err = json.Marshal(peers)
+				if err != nil {
+					return nil, err
+				}
+			}
 			if rawSTUN, ok := policy["stun"]; ok {
 				var stun string
 				if err := json.Unmarshal(rawSTUN, &stun); err != nil || (stun != "proxy" && stun != "reject" && stun != "direct") {

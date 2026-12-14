@@ -191,8 +191,12 @@ actual connectivity problem. The public exit IP is verified independently.
 
 The map places the device and exit at representative country or territory
 coordinates. The desktop obtains the device's network region using a direct
-HTTPS request to `aifree.sg/cdn-cgi/trace`. The exit region and observed
-address come from the same trace through the active egress. For a relay,
+HTTPS request to `aifree.sg/cdn-cgi/trace`. The desktop runs a separate trace
+through the active exit. Both paths can retry at `app.aifree.sg/cdn-cgi/trace`
+within the existing timeout. An IP-only response can reuse the last region
+for the same IP and route for up to seven minutes from the original reading.
+The desktop hides the exit region whenever it cannot verify the address.
+For a relay,
 an exact operator-provided region name or ISO country code supplies the
 location. An unknown location stays in the ordered route without a map pin.
 Multiple roles in the same region share a pin. Network regions can reflect

@@ -283,6 +283,10 @@ impl Api {
         }
         if mode == "app" {
             req = req.query("stun", "1");
+            #[cfg(target_os = "macos")]
+            {
+                req = req.query("native_peers", "1");
+            }
             if exit_dns { req = req.query("exit_dns", "1"); }
         }
         if let Some(tag) = etag {
@@ -294,7 +298,11 @@ impl Api {
                 let etag = resp.header("ETag").unwrap_or_default().to_string();
                 let mut body = Vec::new();
                 std::io::Read::read_to_end(&mut resp.into_reader(), &mut body)?;
-                serde_json::from_slice::<serde_json::Value>(&body).context("config is not JSON")?;
+                let config = serde_json::from_slice::<serde_json::Value>(&body).context("config is not JSON")?;
+                #[cfg(target_os = "macos")]
+                crate::native_peers::Policy::from_config(&config)?;
+                #[cfg(not(target_os = "macos"))]
+                drop(config);
                 Ok(ConfigFetch::Changed { etag, body })
             }
             Err(ureq::Error::Status(304, _)) => Ok(ConfigFetch::NotModified),

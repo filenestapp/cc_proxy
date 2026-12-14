@@ -342,6 +342,8 @@ impl Supervisor {
             protected["inbounds"][0]["interface_name"] = crate::linux_stun::TUN_NAME.into();
         }
         #[cfg(target_os = "macos")]
+        spec.native_peers.apply(&mut protected);
+        #[cfg(target_os = "macos")]
         let new_dns_guard = if self.o.require_privileged && spec.resolver == runtime::Resolver::Exit && self.dns_guard.is_none() {
             Some(crate::macos_dns::Guard::for_tunnel()?)
         } else { None };

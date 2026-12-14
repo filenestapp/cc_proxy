@@ -28,6 +28,10 @@ For an upgrade, verify and extract the new archive into its versioned directory.
 
 While disconnected, select **Use exit DNS** under **Settings → Network**. This preference is stored in the local OS user's aifree state directory and applies on the next connection. With the option off, the existing split DNS policy applies.
 
+Compatible macOS clients get native peer routing from the control plane in app mode. The desktop and CLI share this policy. They ignore the former local `native-peers` and `prefer-uu-native` settings. Administrators should publish the required addresses before upgrading clients. An older control plane or an empty policy supplies no exceptions.
+
+The supervisor validates the managed metadata, removes it from the engine configuration, and generates exact IPv4 host routes. All applications use the physical network for those addresses. The optional UU Remote host filter suppresses duplicate virtual-interface probes without creating routes for changing vendor addresses. UU still selects its transport. The normal tunnel reloads on policy changes. An active rule-protection tunnel retains its original host routes and UU behavior until the protection process next starts, including across exit transport restarts.
+
 With exit DNS on, the client sends intercepted unicast DNS queries as DNS-over-TCP through its authenticated VLESS outbound. The managed exit handles the reserved destination `192.0.2.53:53` internally using its existing resolver; it opens no public DNS listener. Existing matched IPv4 domains still receive FakeIP answers and their hostnames travel through the proxy. Other domains receive the exit resolver's answers and follow their usual traffic routes. A resolver failure can therefore interrupt name resolution until the exit recovers. On macOS the supervisor owns a temporary system resolver and a dedicated PF anchor under the standard Apple anchor. On Linux an owner-bound nftables table blocks DNS sent directly on physical interfaces. Windows uses the bundled TUN's strict-route DNS filtering. Disconnecting releases the tunnel DNS settings.
 
 Deploy the updated control plane and let the exit Agent confirm its new server config before enabling upgraded clients. The control plane supplies numeric public-entry, relay, rendezvous, and STUN bootstrap endpoints for this mode. DNS protection applies during the tunnel connection. Applications using their own HTTPS DNS resolver follow the routing policy for that HTTPS connection. Local multicast name discovery is outside the system unicast DNS path.
@@ -151,6 +155,8 @@ The GUI and terminal share the current OS user's device session and tunnel state
 The desktop home screen shows the account, device, connection state, and verified public exit IPv4. Choose **System**, **English**, or **Simplified Chinese** for language and **System**, **Light**, or **Dark** for appearance. The tray keeps the app running when the window closes on a supported desktop. Select **Quit aifree** to stop a GUI-owned connection and exit.
 
 The bundle identifier is `sg.aifree.desktop`. macOS treats it as a new app relative to the old CC Proxy bundle. Open **Environment check** for exit, DNS, network, and TLS measurements. The Rust client uses the [Netcheck report interface](https://netcheck.wenbo.io/cli) for reputation and findings. It submits observed addresses, language, time zone, OS version, and timings. Local routes, adapters, configured proxies, and certificates appear in the local result.
+
+Network check looks up observed public IPs with `ip.net.coffee`. It can retry missing city or ISP details for up to three exit addresses within the same five-second budget. The exit cards can reuse recent fields for the same IP for up to seven minutes in memory. The raw report, route checks and risk score use current measurements.
 
 ## Connection behavior
 

@@ -1,7 +1,7 @@
 use crate::{geography, latency::EXIT_SETUP_BUDGET, sidecar, visitor_route, App};
 use ccproxy_core::probe::{fetch_text_result, FetchFailure};
 use ccproxy_core::{runtime, session::{Paths, Session}, supervisor::Status, sync::{pinned_relay_id, route_preference}, visitor};
-pub(super) use ccproxy_core::probe::{fetch_text, public_ipv4};
+pub(super) use ccproxy_core::probe::public_ipv4;
 use serde::Serialize;
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -120,9 +120,40 @@ pub(super) struct FailureReport {
 pub(super) struct Observation {
     target: Target,
     address: Option<Ipv4Addr>,
-    country: Option<String>,
+    region: Option<geography::Region>,
     checked_at: Instant,
     failure: Option<FailureReport>,
+}
+
+impl Observation {
+    fn after_probe(
+        previous: Option<Self>,
+        target: Target,
+        result: Result<(Ipv4Addr, Option<String>), Vec<FetchFailure>>,
+        checked_at: Instant,
+    ) -> Self {
+        let (address, country, failure) = match result {
+            Ok((ip, country)) => (Some(ip), country, None),
+            Err(failures) => (None, None, Some(FailureReport {
+                checked_at: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
+                transport: target.transport,
+                failures,
+            })),
+        };
+        let previous = previous.filter(|old| old.target == target).and_then(|old| old.region);
+        let region = geography::Region::update(previous, address.map(Into::into), country, checked_at);
+        Self { target, address, region, checked_at, failure }
+    }
+
+    fn country_at(&self, target: &Target, expected: Option<Ipv4Addr>, now: Instant) -> Option<&str> {
+        let address = self.address?;
+        if &self.target != target || expected.is_some_and(|ip| ip != address)
+            || now.saturating_duration_since(self.checked_at) >= Duration::from_secs(90)
+        {
+            return None;
+        }
+        self.region.as_ref()?.code(now)
+    }
 }
 
 pub(super) fn display(app: &App, session: &Session, status: &Status) -> (PublicExit, Option<FailureReport>) {
@@ -147,22 +178,10 @@ pub(super) fn monitor(app: Arc<App>) {
             reading.target == target && reading.checked_at.elapsed() < Duration::from_secs(retry_after)
         });
         if !recent {
-            let (address, country, failure) = match lookup(&binary, &config_path, &target.fingerprint) {
-                Ok((ip, country)) => (Some(ip), country, None),
-                Err(failures) => (None, None, Some(FailureReport {
-                    checked_at: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
-                    transport: target.transport,
-                    failures,
-                })),
-            };
+            let result = lookup(&binary, &config_path, &target.fingerprint);
             if Target::active(&app).as_ref() == Some(&target) {
-                *app.exit_observation.lock().unwrap() = Some(Observation {
-                    target,
-                    address,
-                    country,
-                    checked_at: Instant::now(),
-                    failure,
-                });
+                let mut cache = app.exit_observation.lock().unwrap();
+                *cache = Some(Observation::after_probe(cache.take(), target, result, Instant::now()));
             }
         }
     }
@@ -170,11 +189,6 @@ pub(super) fn monitor(app: Arc<App>) {
 
 pub(super) fn country(app: &App, session: &Session, status: &Status) -> Option<String> {
     let target = Target::new(&app.paths, session, status)?;
-    let reading = app.exit_observation.lock().unwrap();
-    let observation = reading.as_ref()?;
-    if observation.target != target || observation.checked_at.elapsed() >= Duration::from_secs(90) {
-        return None;
-    }
     let expected = app
         .expected_exit
         .lock()
@@ -182,27 +196,28 @@ pub(super) fn country(app: &App, session: &Session, status: &Status) -> Option<S
         .as_ref()
         .filter(|(id, _)| id == &session.id)
         .map(|(_, ip)| *ip);
-    if expected.is_some() && expected != observation.address {
-        return None;
-    }
-    observation.country.clone()
+    let reading = app.exit_observation.lock().unwrap();
+    reading.as_ref()?.country_at(&target, expected, Instant::now()).map(str::to_owned)
 }
 
 fn lookup(binary: &Path, config_path: &Path, fingerprint: &str) -> Result<(Ipv4Addr, Option<String>), Vec<FetchFailure>> {
     let config = runtime::read_client_config(config_path).map_err(|_| vec![FetchFailure::Setup])?;
     let outbound = runtime::render_exit_probe(&config, fingerprint).map_err(|_| vec![FetchFailure::Setup])?;
-    let mut failures = Vec::new();
-    for url in std::iter::once(geography::TRACE_URL).chain(IP_CHECK_URLS) {
-        let failure = match fetch_text_result(binary, &outbound, "egress", url, EXIT_SETUP_BUDGET) {
+    lookup_with(|url, timeout| fetch_text_result(binary, &outbound, "egress", url, timeout))
+}
+
+fn lookup_with(
+    mut fetch: impl FnMut(&str, Duration) -> Result<String, FetchFailure>,
+) -> Result<(Ipv4Addr, Option<String>), Vec<FetchFailure>> {
+    let mut failures = match geography::probe_trace(EXIT_SETUP_BUDGET, true, &mut fetch) {
+        Ok(geography::Trace { address: std::net::IpAddr::V4(ip), country }) => return Ok((ip, country)),
+        Ok(_) => vec![FetchFailure::InvalidResponse],
+        Err(failures) => failures,
+    };
+    for url in IP_CHECK_URLS {
+        let failure = match fetch(url, EXIT_SETUP_BUDGET) {
             Ok(body) => {
-                let address = if url == geography::TRACE_URL {
-                    geography::parse_trace(&body).and_then(|trace| match trace.address {
-                        std::net::IpAddr::V4(ip) => Some((ip, trace.country)),
-                        _ => None,
-                    })
-                } else {
-                    public_ipv4(&body).map(|ip| (ip, None))
-                };
+                let address = public_ipv4(&body).map(|ip| (ip, None));
                 if let Some(address) = address {
                     return Ok(address);
                 }
@@ -220,6 +235,68 @@ fn lookup(binary: &Path, config_path: &Path, fingerprint: &str) -> Result<(Ipv4A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn probe_target() -> Target {
+        Target {
+            session_id: "test".into(),
+            connection_id: Some("connection".into()),
+            route: (1, 1),
+            visitor_guard: None,
+            fingerprint: "outbound".into(),
+            relay: None,
+            transport: "public_entry",
+        }
+    }
+
+    #[test]
+    fn uses_another_first_party_trace_before_the_ip_only_services() {
+        let mut calls = Vec::new();
+        let (ip, country) = lookup_with(|url, timeout| {
+            assert!(timeout <= EXIT_SETUP_BUDGET);
+            calls.push(url.to_owned());
+            match url {
+                "https://aifree.sg/cdn-cgi/trace" => Err(FetchFailure::Timeout),
+                "https://app.aifree.sg/cdn-cgi/trace" => Ok("h=app.aifree.sg\nip=8.8.8.8\nloc=SG".into()),
+                _ => panic!("unexpected fallback"),
+            }
+        }).unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(ip, Ipv4Addr::new(8, 8, 8, 8));
+        assert_eq!(country.as_deref(), Some("SG"));
+        let ip_only = lookup_with(|url, _| match url {
+            "https://v4.ident.me/" => Ok("1.1.1.1".into()),
+            _ => Ok("h=aifree.sg\nip=2606:4700:4700::1111\nloc=US".into()),
+        });
+        assert_eq!(ip_only, Ok((Ipv4Addr::new(1, 1, 1, 1), None)));
+        assert_eq!(lookup_with(|_, _| Err(FetchFailure::Timeout)), Err(vec![FetchFailure::Timeout]));
+    }
+
+    #[test]
+    fn a_region_can_survive_an_ip_only_refresh_but_never_verifies_an_exit() {
+        let now = Instant::now();
+        let target = probe_target();
+        let ip = Ipv4Addr::new(8, 8, 8, 8);
+        let other = Ipv4Addr::new(1, 1, 1, 1);
+        let first = || Observation::after_probe(None, target.clone(), Ok((ip, Some("SG".into()))), now);
+        let later = now + Duration::from_secs(60);
+        let failed = Observation::after_probe(Some(first()), target.clone(), Err(vec![FetchFailure::Timeout]), later);
+        assert!(failed.address.is_none() && failed.failure.is_some());
+        assert_eq!(failed.country_at(&target, Some(ip), later), None);
+        let refresh = Observation::after_probe(Some(failed), target.clone(), Ok((ip, None)), later);
+        assert_eq!(refresh.country_at(&target, Some(ip), later), Some("SG"));
+        assert_eq!(refresh.country_at(&target, Some(other), later), None);
+        assert_eq!(refresh.country_at(&target, Some(ip), later + Duration::from_secs(90)), None);
+        let expired = now + Duration::from_secs(420);
+        let stale = Observation::after_probe(Some(refresh), target.clone(), Ok((ip, None)), expired);
+        assert_eq!(stale.country_at(&target, Some(ip), expired), None);
+
+        let changed = Observation::after_probe(Some(first()), target.clone(), Ok((other, None)), later);
+        assert_eq!(changed.country_at(&target, Some(other), later), None);
+        let mut next = target.clone();
+        next.route.1 += 1;
+        let switched = Observation::after_probe(Some(first()), next.clone(), Ok((ip, None)), later);
+        assert_eq!(switched.country_at(&next, Some(ip), later), None);
+    }
 
     #[test]
     fn a_ready_multihop_visitor_can_verify_its_exit() {

@@ -950,7 +950,7 @@ import { createRouteDrawer } from "./routes.mjs";
   $("update-install").addEventListener("click", updateNext);
   $("update-later").addEventListener("click", deferUpdate);
 
-  void invoke("desktop_info").then((info) => { desktopInfo = info; renderUpdate(); }).catch(() => {});
+  void invoke("desktop_info").then((info) => { desktopInfo = info; render(); }).catch(() => {});
   refresh(true);
   checkForUpdate();
   setTimeout(checkForUpdate, 15000);

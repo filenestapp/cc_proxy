@@ -406,7 +406,10 @@ struct DesktopInfo {
 
 #[tauri::command]
 fn desktop_info(app: tauri::AppHandle) -> DesktopInfo {
-    DesktopInfo { version: app.package_info().version.to_string(), updates_enabled: updates::configured(app.config()) }
+    DesktopInfo {
+        version: app.package_info().version.to_string(),
+        updates_enabled: updates::configured(app.config()),
+    }
 }
 
 #[tauri::command]

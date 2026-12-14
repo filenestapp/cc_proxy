@@ -122,6 +122,19 @@ Settings API clients can write `client_policy.domain_groups` keyed by `claude`, 
 
 The starter catalog records the review date. Its sources are the [requested Claude routing reference](https://ip.net.coffee/claude/site.html), [Claude Code network requirements](https://code.claude.com/docs/en/network-config#network-access-requirements), [OpenAI network recommendations](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps), and [Gemini API quickstart](https://ai.google.dev/gemini-api/docs/quickstart).
 
+### Native peer routing on macOS
+
+Configure **Settings → Client routing → Native peer routing on macOS** once for compatible Macs. The same setting is available through `PUT /admin/settings`. Send the complete `native_peers` object when changing it, for example to enable only the UU host filter.
+
+```json
+{"client_policy":{"native_peers":{"addresses":[],"prefer_uu":true}}}
+```
+
+- The list accepts up to eight distinct public IPv4 addresses without ports or network masks. Enter only trusted server addresses. All applications use the physical network for those IPs. The control plane excludes a device's assigned exit IP and literal tunnel entry IP from its list.
+- UU host filtering is independent of the address list. UU discovers endpoints itself and may still select a relay. Set `addresses` to `[]` and `prefer_uu` to `false` to remove both settings. An omitted `native_peers` field keeps the stored value.
+- Deploy the control plane and save the policy before upgrading desktops. Existing local-only clients keep their own settings. Compatible Mac clients ignore old local addresses. They request `/v1/config?mode=app&native_peers=1` and validate the optional `aifree_native_peers` metadata before applying the policy. It participates in the configuration ETag. Other clients and modes retain the previous response format.
+- Normal tunnels apply changes on configuration refresh. Rule protection keeps the same TUN during exit outages and reconnects, so changes take effect on its next full start. Plan urgent removals accordingly.
+
 ## Exit agent
 
 ```bash
@@ -156,7 +169,7 @@ release, the exit-agent workflow's artifact) and roll one out to chosen hosts: `
 `agent-rollout`, `agent-rollout-set VERSION HOST... | --all`, `agent-rollout-pause|resume|clear`. See
 [docs/exit-agent-updates.md](../docs/exit-agent-updates.md).
 
-`GET /install/exit.sh`, `/install/exit.ps1` and `/install/manifest.json` are public. `GET /install/agent/{os}-{arch}` requires a host agent token, and `GET /admin/install-commands?cp=https://...` requires an administrator. The installer details and the Mac mini acceptance steps are in [the installer guide](../egress/install/README.md).
+`GET /install/exit.sh`, `/install/exit.ps1`, `/install/exit-openwrt.sh`, and `/install/manifest.json` are public. `GET /install/agent/{os}-{arch}` requires a host agent token, and `GET /admin/install-commands?cp=https://...` requires an administrator. The installer details and the Mac mini acceptance steps are in [the installer guide](../egress/install/README.md).
 
 **XTCP transport.** A host behind NAT can use frp XTCP instead of a public entry: `GET/PUT/DELETE /admin/hosts/{name}/xtcp` (admin; the frps token and secret key are write-only) stores the frps address, TLS name and CA, token, proxy name, secret key and sing-box port in `host_xtcp`. `PUT /admin/hosts/{name}/xtcp/name` with `{name}` sets the direct route's console label (at most 64 characters; empty clears it). The topology shows it as `p2p.display_name`; it does not change the frpc configuration, and saving the XTCP settings keeps it. With the host's agent token, `GET /install/xtcp/frpc.toml` and `/install/xtcp/ca.pem` return that host's frpc configuration (or 204), and the same install command then also installs the pinned frpc (`install/frpc.json`) as a boot service. Data flows directly between visitor and exit host; there is no relay fallback. The configured proxy forwards to `local_port` unchanged, and every other user on the host gets the proxy `<proxy_name>-<entry port>` with a secret key derived for that user from a server-held secret that is independent of the primary key and never leaves the control plane. `GET /admin/users/{name}/xtcp-visitor` returns that user's visitor configuration; it reads the frps token from `FRP_AUTH_TOKEN`. An upgraded agent keeps frpc in step by itself (`GET /agent/xtcp`, see `xtcp_sync.go`): every committed mapping change becomes a new generation, the agent applies it with a verified hot reload, confirms registration from frpc's live status, and reports the result in its heartbeat. The XTCP view's `sync` object and each mapping's `status` (`ready`, `pending`, `failed`, `upgrade_needed`) show it; a port is ready only once frpc registered it and sing-box confirmed its listener. `frpc_state` still tracks the installer's own fetch: `outdated` matters only for hosts whose agent predates mapping sync. Details in [the installer guide](../egress/install/README.md#xtcp-transport-hosts-behind-nat).
 

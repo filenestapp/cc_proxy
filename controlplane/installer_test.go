@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -71,6 +72,110 @@ func TestInstallCommandsAreHTTPSOnlyAndFullyValidated(t *testing.T) {
 		if _, err := installCommands("https://cp.example", bad); err == nil {
 			t.Errorf("accepted iface %q", bad)
 		}
+	}
+}
+
+func TestOpenWrtInstallerRouteMatchesCopiedCommand(t *testing.T) {
+	t.Setenv("CP_AGENT_DIST", filepath.Join(t.TempDir(), "missing"))
+	const cp = "https://cp.example:8443"
+	h := newAPIWithPublicURL(nil, testAdminToken, "", nil, cp)
+	request := httptest.NewRequest("GET", openWrtInstallPath, nil)
+	request.Host = controlPlaneHost
+	script := httptest.NewRecorder()
+	h.ServeHTTP(script, request)
+	if script.Code != 200 || !bytes.Equal(script.Body.Bytes(), openWrtInstaller) ||
+		script.Header().Get("Content-Type") != "text/plain; charset=utf-8" ||
+		script.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("OpenWrt installer response: HTTP %d, headers %v", script.Code, script.Header())
+	}
+
+	code, body := getHTTP(t, h, "/admin/install-commands?iface=eth0", testAdminToken, controlPlaneHost)
+	var commands map[string]osCommands
+	if code != 200 || json.Unmarshal(body, &commands) != nil {
+		t.Fatalf("commands: HTTP %d %s", code, body)
+	}
+	openwrt := commands["openwrt"]
+	digest := sha256.Sum256(script.Body.Bytes())
+	for _, want := range []string{"uclient-fetch", "'" + cp + openWrtInstallPath + "'",
+		hex.EncodeToString(digest[:]), "sha256sum -c -", "--cp '" + cp + "'"} {
+		if !strings.Contains(openwrt.Install, want) {
+			t.Errorf("OpenWrt command lacks %q: %s", want, openwrt.Install)
+		}
+	}
+	for _, forbidden := range []string{"sudo", "--iface", "--token", testAdminToken} {
+		if strings.Contains(openwrt.Install, forbidden) {
+			t.Errorf("OpenWrt command contains %q", forbidden)
+		}
+	}
+	if openwrt.Uninstall != "" {
+		t.Error("the OpenWrt command must not expose another OS's uninstaller")
+	}
+}
+
+func TestOpenWrtCopiedCommandRejectsChangedDownloads(t *testing.T) {
+	shell, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("needs sh")
+	}
+	dir, downloads := t.TempDir(), t.TempDir()
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := exec.LookPath("sha256sum"); err != nil {
+		if _, err := exec.LookPath("shasum"); err != nil {
+			t.Skip("needs sha256sum or shasum")
+		}
+		write("sha256sum", "#!/bin/sh\nexec shasum -a 256 \"$@\"\n")
+	}
+	write("uclient-fetch", `#!/bin/sh
+[ "$#" -eq 5 ] && [ "$1" = -q ] && [ "$2" = --no-proxy ] && [ "$3" = -O ] &&
+	[ "$5" = 'https://cp.example:8443/install/exit-openwrt.sh' ] || exit 23
+cat "$BOOTSTRAP_PAYLOAD" > "$4" || exit 24
+exit "$BOOTSTRAP_DOWNLOAD_STATUS"
+`)
+	write("sh", `#!/bin/sh
+[ "$#" -eq 3 ] && [ "$2" = --cp ] && [ "$3" = 'https://cp.example:8443' ] || exit 25
+printf '%s\n' "$1" > "$BOOTSTRAP_RAN"
+exit 27
+`)
+	write("valid", string(openWrtInstaller))
+	write("changed", "#!/bin/sh\nexit 0\n")
+	cmds, err := installCommands("https://cp.example:8443", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, payload, status string
+		wantExit              int
+		wantRun               bool
+	}{
+		{"verified", "valid", "0", 27, true},
+		{"changed", "changed", "0", 1, false},
+		{"failed download", "valid", "28", 28, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ran := filepath.Join(t.TempDir(), "ran")
+			cmd := exec.Command(shell, "-c", cmds["openwrt"].Install)
+			cmd.Env = append(os.Environ(),
+				"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"TMPDIR="+downloads, "BOOTSTRAP_PAYLOAD="+filepath.Join(dir, tc.payload),
+				"BOOTSTRAP_DOWNLOAD_STATUS="+tc.status, "BOOTSTRAP_RAN="+ran)
+			output, err := cmd.CombinedOutput()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.wantExit {
+				t.Fatalf("exit, output: %v %s", err, output)
+			}
+			_, err = os.Stat(ran)
+			if (err == nil) != tc.wantRun {
+				t.Fatalf("installer execution, stat error: %v", err)
+			}
+			entries, err := os.ReadDir(downloads)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("temporary download not removed: %v %v", entries, err)
+			}
+		})
 	}
 }
 
@@ -274,10 +379,12 @@ func TestInstallRoutes(t *testing.T) {
 	}
 }
 
-func TestConsoleOffersTheThreeCommands(t *testing.T) {
+func TestConsoleOffersInstallCommands(t *testing.T) {
 	page := string(consolePage)
 	for _, want := range []string{
-		`[["macos", "macOS"], ["linux", "Linux"], ["windows", "Windows"]]`,
+		`[["macos", "macOS"], ["linux", "Linux"], ["windows", "Windows"], ["openwrt", "Photonicat 2 (OpenWrt)"]]`,
+		`$("#inst-uninstall-row", root).hidden = !command.uninstall;`,
+		`tr("Bring the Photonicat 2 SIM online, then run the command as root over SSH.")`,
 		`id="inst-cp" type="url"`,
 		`api("GET", "/admin/install-url")`,
 		`new URLSearchParams({ cp: $("#inst-cp", root).value.trim() })`,

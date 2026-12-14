@@ -153,7 +153,7 @@ pub(crate) fn policy_config(
     ports: &Ports,
     bundled_frpc: Option<&Path>,
 ) -> Value {
-    let mut cfg = runtime::render(spec, None);
+    let mut cfg = runtime::render_for_host(spec, None);
     // Fake-IP mappings stay in the policy process. A fresh guard must never load an old
     // selector choice or DNS mode from disk before this connection has been verified.
     cfg["experimental"] = json!({});

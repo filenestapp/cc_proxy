@@ -194,6 +194,78 @@ fn native_tun_retains_fake_ip_when_the_transport_crashes() {
     exercise(&binary, true);
 }
 
+#[cfg(windows)]
+#[test]
+#[ignore = "requires an isolated Windows host and administrator access to the TUN"]
+fn native_windows_tun_keeps_unmatched_https_direct() {
+    if std::env::var_os("AIFREE_TEST_REAL_TUN").is_none() {
+        return;
+    }
+    let binary = PathBuf::from(std::env::var_os("AIFREE_TEST_SING_BOX").unwrap());
+    let scratch = tempfile::tempdir().unwrap();
+    let dir = scratch.path();
+    let mut spec = runtime::extract(
+        &serde_json::from_str(include_str!("../../tests/fixtures/app-domains.json")).unwrap(),
+    )
+    .unwrap();
+    spec.domains = vec!["protected.example.test".into()];
+    spec.exact_domains.clear();
+    spec.resolver = Resolver::Dhcp;
+    for (name, rules) in rule_files(&spec) {
+        fs::write(dir.join(name), serde_json::to_vec(&rules).unwrap()).unwrap();
+    }
+    let ports = Ports::new().unwrap();
+    assert_eq!(
+        transport_config(&spec, &ports)["dns"]["servers"][0]["type"],
+        "local"
+    );
+    let configs = [
+        ("client", runtime::render_for_host(&spec, None)),
+        ("rule-guard", policy_config(&spec, dir, &ports, None)),
+    ];
+    let dns = (crate::sysdns::TUN_DNS.parse::<Ipv4Addr>().unwrap(), 53).into();
+    for (mode, config) in configs {
+        assert_eq!(config["dns"]["servers"][1]["type"], "local");
+        assert_eq!(config["route"]["final"], "direct");
+        // The client points at a fixture endpoint and the guard's proxy is blocked.
+        // Success against the public URLs therefore exercises the physical direct path.
+        let _tunnel = process(&binary, dir, mode, &config);
+        until(
+            || {
+                matches!(dns_question(dns, "protected.example.test", 1), Ok(Some(ip)) if
+                matches!(ip.octets(), [198, 18..=19, ..]))
+            },
+            "the TUN did not return Fake-IP for the protected domain",
+        );
+
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", r#"
+$ErrorActionPreference = 'Stop'
+foreach ($url in 'https://app.aifree.sg/account', 'https://downloads.aifree.sg/desktop/stable.json', 'https://example.com/') {
+    $name = ([uri]$url).DnsSafeHost
+    $records = Resolve-DnsName -Server '172.19.0.2' -Name $name -Type A -DnsOnly -NoHostsFile -QuickTimeout
+    $addresses = @($records | Where-Object { $_.Type -eq 'A' } | Select-Object -ExpandProperty IPAddress)
+    if (!$addresses.Count -or ($addresses -match '^198\.(18|19)\.')) {
+        throw "No direct DNS address for $name"
+    }
+    $status = & curl.exe -q --ipv4 --noproxy '*' --connect-timeout 5 --max-time 12 -fsS -o NUL -w '%{http_code}' $url
+    if ($LASTEXITCODE -ne 0 -or $status -ne '200') {
+        throw "Direct HTTPS failed for $name (HTTP $status)"
+    }
+    "$name $($addresses -join ', ') HTTP $status"
+}
+"#])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{mode} direct traffic through the TUN failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        println!("{mode}: {}", String::from_utf8_lossy(&output.stdout));
+    }
+}
+
 fn exercise(binary: &Path, real_tun: bool) {
     let scratch = tempfile::tempdir().unwrap();
     let dir = scratch.path();
@@ -211,19 +283,35 @@ fn exercise(binary: &Path, real_tun: bool) {
     let origin = fixture_origin();
     let resolver = fixture_dns();
     let proxy = free_port().unwrap();
-    let dns_port = free_port().unwrap();
     let ports = Ports::new().unwrap();
     let mut guard = policy_config(&spec, dir, &ports, None);
     let dns = if real_tun {
         // Scope real OS routing to the benchmark range and the fixture DNS address on the CI host.
         let tun = &mut guard["inbounds"][0];
         tun["route_address"] = json!([runtime::FAKEIP_RANGE, "172.19.0.0/30"]);
+        #[cfg(target_os = "macos")]
+        {
+            // Both addresses would normally use the test TUN. Exclude just one host.
+            tun["route_address"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("1.2.3.4/31"));
+            crate::native_peers::Policy::from_config(&json!({
+                "aifree_native_peers": {"addresses":["1.2.3.4"], "prefer_uu":true}
+            })).unwrap().apply(&mut guard);
+        }
         guard["log"]["level"] = "info".into();
         (crate::sysdns::TUN_DNS.parse::<Ipv4Addr>().unwrap(), 53).into()
     } else {
+        // The fixture sends UDP queries. A free TCP port can be reserved for UDP on Windows.
+        let dns_port = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         guard["inbounds"] = json!([
             {"type":"mixed","listen":"127.0.0.1","listen_port":proxy,"tag":"test-client"},
-            {"type":"direct","listen":"127.0.0.1","listen_port":dns_port,"tag":"test-dns"}
+            {"type":"direct","listen":"127.0.0.1","listen_port":dns_port,"network":"udp","tag":"test-dns"}
         ]);
         guard["route"]["rules"]
             .as_array_mut()
@@ -269,6 +357,26 @@ fn exercise(binary: &Path, real_tun: bool) {
         || dns_question(dns, protected, 1).is_ok(),
         "protected DNS did not start",
     );
+    #[cfg(target_os = "macos")]
+    if real_tun {
+        let route_interface = |host: &str| {
+            let route = Command::new("/sbin/route")
+                .args(["-n", "get", host])
+                .output()
+                .unwrap();
+            assert!(route.status.success());
+            String::from_utf8(route.stdout)
+                .unwrap()
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("interface: "))
+                .unwrap()
+                .to_owned()
+        };
+        let tunnel = route_interface(crate::sysdns::TUN_DNS);
+        assert!(tunnel.starts_with("utun"));
+        assert_eq!(route_interface("1.2.3.5"), tunnel);
+        assert_ne!(route_interface("1.2.3.4"), tunnel);
+    }
     let mut direct = connect_to(ordinary).unwrap();
     let fake_ip = dns_question(dns, protected, 1).unwrap().unwrap();
     let fake_target = fake_ip.to_string();

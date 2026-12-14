@@ -506,3 +506,70 @@ fn exit_dns_requires_numeric_xtcp_bootstrap_endpoints() {
     assert!(config.contains("serverAddr = \"203.0.113.2\""));
     fs::remove_dir_all(paths.dir).unwrap();
 }
+
+#[test]
+fn only_macos_app_mode_requests_native_peer_policy() {
+    let srv = server();
+    srv.route("/v1/config", ok("current", "{}"));
+    let api = ccproxy_core::api::Api::new(&srv.url).unwrap();
+    for mode in ["app", "domain", "proxy"] {
+        api.config("device-token", mode, None, false).unwrap();
+        let seen = srv.seen.lock().unwrap();
+        let query = &seen.last().unwrap().0;
+        assert_eq!(
+            query.contains("native_peers=1"),
+            cfg!(target_os = "macos") && mode == "app"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn managed_native_peers_follow_etag_changes_and_relay_rewrites() {
+    use serde_json::{json, Value};
+    let paths = state("managed-peers");
+    let srv = server();
+    let session = signed_in(&paths, &srv.url);
+    let key = "aifree_native_peers";
+    let original = include_str!("fixtures/app-domains.json");
+    let mut source: Value = serde_json::from_str(original).unwrap();
+    source[key] = json!({"addresses":["1.2.3.4"],"prefer_uu":true});
+    let read = || serde_json::from_slice::<Value>(&fs::read(paths.config()).unwrap()).unwrap();
+    srv.route("/v1/config", ok("peers", &source.to_string()));
+    assert_eq!(
+        ccproxy_core::sync::sync_once(&paths, &session, "app").unwrap(),
+        SyncOutcome::Updated
+    );
+    assert_eq!(read()[key], source[key]);
+    srv.route("/v1/config", status(304, ""));
+    assert_eq!(
+        ccproxy_core::sync::sync_once(&paths, &session, "app").unwrap(),
+        SyncOutcome::Unchanged
+    );
+    assert_eq!(read()[key], source[key]);
+    let mut bad = source.clone();
+    bad[key]["addresses"] = json!(["198.18.0.1"]);
+    srv.route("/v1/config", ok("invalid", &bad.to_string()));
+    assert!(ccproxy_core::sync::sync_once(&paths, &session, "app").is_err());
+    assert_eq!(read()[key], source[key]);
+    set_route_preference(&paths, &session, RoutePreference::Relay).unwrap();
+    srv.route("/v1/relay-route", ok("r1", &relay_json(20440)));
+    source[key] = json!({"addresses":["5.6.7.8"],"prefer_uu":false});
+    srv.route("/v1/config", ok("other", &source.to_string()));
+    assert_eq!(
+        sync_with_route(&paths, &session, "app").unwrap(),
+        SyncOutcome::Updated
+    );
+    assert_eq!(read()["outbounds"][0]["server"], "127.0.0.1");
+    assert_eq!(read()[key], source[key]);
+    ccproxy_core::runtime::accept(&fs::read(paths.config()).unwrap(), &paths.dir.join("cache"))
+        .unwrap();
+    srv.route("/v1/relay-route", status(304, ""));
+    srv.route("/v1/config", ok("cleared", original));
+    assert_eq!(
+        sync_with_route(&paths, &session, "app").unwrap(),
+        SyncOutcome::Updated
+    );
+    assert!(read().get(key).is_none());
+    fs::remove_dir_all(paths.dir).unwrap();
+}

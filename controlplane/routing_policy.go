@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"maps"
+	"net/netip"
 	"slices"
 	"strings"
 )
@@ -101,25 +102,59 @@ func (p *clientPolicy) applyDomainGroups() error {
 	return nil
 }
 
-// Older settings clients can replace the flat policy while retaining grouped routes and STUN settings.
+func normalizeNativePeers(raw json.RawMessage) (nativePeerPolicy, error) {
+	var input struct {
+		Addresses []string `json:"addresses"`
+		PreferUU  *bool    `json:"prefer_uu"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&input) != nil || input.Addresses == nil || input.PreferUU == nil {
+		return nativePeerPolicy{}, failure(400, "native peer routing requires an address list and a UU preference")
+	}
+	out := nativePeerPolicy{Addresses: []string{}, PreferUU: *input.PreferUU}
+	for _, value := range input.Addresses {
+		addr, err := netip.ParseAddr(strings.TrimSpace(value))
+		if err != nil || !isPublicIPv4(addr) {
+			return nativePeerPolicy{}, failure(400, "native peers must be public IPv4 addresses without ports or masks")
+		}
+		if !slices.Contains(out.Addresses, addr.String()) {
+			out.Addresses = append(out.Addresses, addr.String())
+		}
+		if len(out.Addresses) > 8 {
+			return nativePeerPolicy{}, failure(400, "native peer routing accepts up to eight addresses")
+		}
+	}
+	return out, nil
+}
+
+// Preserve newer settings when a legacy console replaces the flat policy.
 // Check the count and wire size in the same write transaction that saves the policy.
 func validateRoutingPolicyChange(ctx context.Context, db database, value fields) error {
 	var saved fields
 	if err := db.QueryRow(ctx, "SELECT COALESCE((SELECT value FROM settings WHERE key='client_policy'), '{}'::jsonb)").Scan(&saved); err != nil {
 		return err
 	}
-	if stun, supplied := value["stun"]; supplied && len(value) == 1 {
+	// A standalone STUN or native routing change is a partial update.
+	partial := len(value) > 0
+	for key := range value {
+		if key != "stun" && key != "native_peers" {
+			partial = false
+		}
+	}
+	if partial {
+		updates := maps.Clone(value)
 		maps.Copy(value, saved)
-		value["stun"] = stun
+		maps.Copy(value, updates)
 	} else {
 		// Older policy writers omit fields they do not support.
-		for _, field := range []string{"domain_groups", "stun"} {
+		for _, field := range []string{"domain_groups", "stun", "native_peers"} {
 			if _, supplied := value[field]; !supplied && len(saved[field]) != 0 && string(saved[field]) != "null" {
 				value[field] = saved[field]
 			}
 		}
 	}
-	if _, grouped := value["domain_groups"]; !grouped {
+	if _, grouped := value["domain_groups"]; !grouped && value["native_peers"] == nil {
 		return nil
 	}
 	raw, err := json.Marshal(value)
@@ -130,7 +165,7 @@ func validateRoutingPolicyChange(ctx context.Context, db database, value fields)
 	if err := json.Unmarshal(raw, &policy); err != nil {
 		return failure(400, "invalid client_policy: %s", err)
 	}
-	if len(policy.DomainGroups) == 0 {
+	if len(policy.DomainGroups) == 0 && len(policy.NativePeers.Addresses) == 0 && !policy.NativePeers.PreferUU {
 		return nil
 	}
 	if err := policy.applyDomainGroups(); err != nil {
@@ -153,7 +188,7 @@ func validateRoutingPolicyChange(ctx context.Context, db database, value fields)
 	// The default STUN policy gives the longest app-mode config. Reserve space for it
 	// even when an administrator has selected direct.
 	policy.STUN = "proxy"
-	if _, err := renderClientConfig(entry, user, device, policy, "app", clientConfigCapabilities{exactDomains: true, stun: true, exitDNS: true}); err != nil {
+	if _, err := renderClientConfig(entry, user, device, policy, "app", clientConfigCapabilities{exactDomains: true, stun: true, exitDNS: true, nativePeers: true}); err != nil {
 		return err
 	}
 	if hasDomains {

@@ -48,6 +48,16 @@ impl Resolver {
     fn tag(&self) -> &'static str {
         if *self == Self::Exit { "exit-dns" } else { "direct-dns" }
     }
+
+    fn for_host(&self) -> &Self {
+        // The Windows local DNS transport reads the adapters' configured servers.
+        // The DHCP transport needs a new DHCP offer, which may never arrive.
+        if cfg!(windows) && *self == Self::Dhcp {
+            &Self::Local
+        } else {
+            self
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +83,8 @@ pub struct TunnelSpec {
     pub block_quic: bool,
     pub stun: Option<StunPolicy>,
     pub resolver: Resolver,
+    #[cfg(target_os = "macos")]
+    pub(crate) native_peers: crate::native_peers::Policy,
 }
 
 // ---- protected runtime directory ------------------------------------------------------------------------
@@ -142,10 +154,18 @@ pub fn read_client_config(path: &Path) -> Result<Vec<u8>> {
 pub fn accept(client_config: &[u8], cache_path: &Path) -> Result<(TunnelSpec, Value)> {
     let value: Value = serde_json::from_slice(client_config).context("config is not JSON")?;
     let spec = extract(&value)?;
+    // The extension is validated by extract. Keep it out of sing-box and
+    // still require every engine field to match the canonical rendering.
+    #[cfg(target_os = "macos")]
+    let value = {
+        let mut config = value;
+        config.as_object_mut().context("expected a config object")?.remove(crate::native_peers::KEY);
+        config
+    };
     if render(&spec, None) != value {
         bail!("config contains fields or values outside what the tunnel uses; refusing it");
     }
-    let protected = render(&spec, Some(cache_path));
+    let protected = render_for_host(&spec, Some(cache_path));
     Ok((spec, protected))
 }
 
@@ -284,6 +304,8 @@ pub fn extract(v: &Value) -> Result<TunnelSpec> {
     };
 
     Ok(TunnelSpec {
+        #[cfg(target_os = "macos")]
+        native_peers: crate::native_peers::Policy::from_config(v)?,
         server,
         server_port: port as u16,
         uuid: uuid.to_ascii_lowercase(),
@@ -312,8 +334,8 @@ fn with(mut base: Value, extra: Value) -> Value {
     base
 }
 
-fn resolver(spec: &TunnelSpec) -> Value {
-    match &spec.resolver {
+fn resolver(resolver: &Resolver) -> Value {
+    match resolver {
         Resolver::Exit => json!({"type": "tcp", "tag": "exit-dns", "server": EXIT_DNS_ADDRESS, "detour": "egress"}),
         Resolver::Dhcp => json!({"type": "dhcp", "tag": "direct-dns"}),
         Resolver::Local => json!({"type": "local", "tag": "direct-dns"}),
@@ -355,9 +377,15 @@ pub(crate) fn probe_config(spec: &TunnelSpec, outbound: Value) -> Value {
     json!({
         "log": {"disabled": true},
         "outbounds": [outbound],
-        "dns": {"servers": [resolver(spec)], "final": spec.resolver.tag()},
+        "dns": {"servers": [resolver(spec.resolver.for_host())], "final": spec.resolver.tag()},
         "route": {"final": "egress", "auto_detect_interface": true, "default_domain_resolver": spec.resolver.tag()}
     })
+}
+
+pub(crate) fn render_for_host(spec: &TunnelSpec, cache_path: Option<&Path>) -> Value {
+    let mut config = render(spec, cache_path);
+    config["dns"]["servers"][1] = resolver(spec.resolver.for_host());
+    config
 }
 
 /// The sing-box config for a spec. `cache_path` is set only for the protected copy the supervisor runs.
@@ -420,7 +448,7 @@ pub fn render(spec: &TunnelSpec, cache_path: Option<&Path>) -> Value {
         ],
         "route": {"rules": route_rules, "final": "direct", "auto_detect_interface": true,
                   "default_domain_resolver": spec.resolver.tag(), "find_process": true},
-        "dns": {"servers": [{"type": "fakeip", "tag": "fakeip", "inet4_range": FAKEIP_RANGE}, resolver(spec)],
+        "dns": {"servers": [{"type": "fakeip", "tag": "fakeip", "inet4_range": FAKEIP_RANGE}, resolver(&spec.resolver)],
                 "rules": dns_rules, "final": spec.resolver.tag()},
         "experimental": {"cache_file": cache}
     })

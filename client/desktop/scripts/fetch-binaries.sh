@@ -68,7 +68,7 @@ PYTHON_PIN
   echo "sha256 ok ($actual)"
   case "$filename" in
     *.zip)
-      (cd "$work" && unzip -q "$filename")
+      "$PY" -m zipfile -e "$work/$filename" "$work"
       package_directory="${filename%.zip}" ;;
     *.tar.gz)
       tar -xzf "$work/$filename" -C "$work"
