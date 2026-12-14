@@ -20,9 +20,10 @@ jobs:
           before=$(sudo -n /usr/sbin/systemsetup -gettimezone | sed -n 's/^Time Zone: //p' | tail -1)
           test -n "$before"
           trap 'sudo -n /usr/sbin/systemsetup -settimezone "$before"' EXIT
-          for zone in Asia/Singapore UTC Asia/Tokyo Etc/UTC GMT; do
+          sudo -n /usr/sbin/systemsetup -listtimezones | grep -E '^(UTC|GMT|Etc/UTC|Asia/Singapore|Etc/GMT)$' || true
+          for zone in Asia/Tokyo Etc/UTC GMT; do
             echo "Requested $zone"
-            sudo -n /usr/sbin/systemsetup -settimezone "$zone"
+            sudo -n /usr/sbin/systemsetup -settimezone "$zone" || continue
             sleep 2
             readlink /etc/localtime
             sudo -n /usr/sbin/systemsetup -gettimezone
