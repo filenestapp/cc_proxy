@@ -147,15 +147,22 @@ def configuration(root, direct_port, vpn_id, public, short):
 def setup_relay(lab, out, frps, frpc, exit_port):
     cert, key = out / "frps.pem", out / "frps-key.pem"
     ca, ca_key = out / "ca.pem", out / "ca-key.pem"
-    request = out / "frps.csr"
-    extensions = write(out / "frps.ext", f"subjectAltName=DNS:{FRP_HOST}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n")
-    call("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-         "-subj", "/CN=PilotFixtureCA", "-addext", "basicConstraints=critical,CA:TRUE",
-         "-keyout", ca_key, "-out", ca, timeout=20)
-    call("openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
-         "-subj", f"/CN={FRP_HOST}", "-keyout", key, "-out", request, timeout=20)
-    call("openssl", "x509", "-req", "-in", request, "-CA", ca, "-CAkey", ca_key,
-         "-CAcreateserial", "-out", cert, "-days", "1", "-extfile", extensions, timeout=20)
+    if sys.platform == "darwin":
+        # Pin the exact pilot certificate as in the existing Mac transport test.
+        call("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+             "-subj", f"/CN={FRP_HOST}", "-addext", f"subjectAltName=DNS:{FRP_HOST}",
+             "-keyout", key, "-out", cert, timeout=20)
+        ca = cert
+    else:
+        request = out / "frps.csr"
+        extensions = write(out / "frps.ext", f"subjectAltName=DNS:{FRP_HOST}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n")
+        call("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+             "-subj", "/CN=PilotFixtureCA", "-addext", "basicConstraints=critical,CA:TRUE",
+             "-keyout", ca_key, "-out", ca, timeout=20)
+        call("openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
+             "-subj", f"/CN={FRP_HOST}", "-keyout", key, "-out", request, timeout=20)
+        call("openssl", "x509", "-req", "-in", request, "-CA", ca, "-CAkey", ca_key,
+             "-CAcreateserial", "-out", cert, "-days", "1", "-extfile", extensions, timeout=20)
     token, secret = uuid.uuid4().hex, uuid.uuid4().hex
     broker_port, direct_port, relay_port = port(), port(), port()
     stun_port = stun(lab)

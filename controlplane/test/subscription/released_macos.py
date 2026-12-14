@@ -117,7 +117,12 @@ def run_cases(executable, out, profile, runtime, authority, witness):
             for path in (runtime / "status.json", profile / "visitor-status.json"):
                 if path.exists():
                     status = read(path)
-                    print(path.name, {k: status.get(k) for k in ("state", "reason", "guard_scope")})
+                    print(path.name, {k: status.get(k) for k in ("state", "reason")})
+                    if status.get("reason") == "certificate_rejected":
+                        reason = status.get("message", "").lower()
+                        for phrase in ("unknown authority", "not valid for", "not yet valid", "expired", "san", "handshake failure"):
+                            if phrase in reason:
+                                print("Pilot certificate issue:", phrase)
             raise
         finally:
             ui.finish()
