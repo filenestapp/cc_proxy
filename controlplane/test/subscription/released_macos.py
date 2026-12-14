@@ -62,7 +62,11 @@ class MacUI:
         def result():
             if self.process.poll() is not None:
                 raise AssertionError("XCTest exited during " + action)
-            return (COMMANDS / f"reply-{number}").read_text()
+            marker = f"AIFREE_UI_ACK_{number}:"
+            for line in self.path.read_text(errors="replace").splitlines():
+                if marker in line:
+                    return line.split(marker, 1)[1].strip()
+            return None
 
         return eventually(result, "XCTest did not acknowledge " + action, timeout)
 
@@ -74,7 +78,11 @@ class MacUI:
             assert self.process.returncode == 0, "the native UI checks failed"
         finally:
             self.log.close()
-            print(self.path.read_text(errors="replace")[-2600:], flush=True)
+            notes = self.path.read_text(errors="replace")
+            for line in notes.splitlines():
+                if any(key in line for key in ("error:", "Failed to", "AIFREE_UI_ACK_", "Test Case", "Proxy connection", "Payment failed", "click ", "Closing", "Performing", "wait for")):
+                    print(line[:320], flush=True)
+            print(notes[-650:], flush=True)
 
 
 def read(path):

@@ -58,7 +58,8 @@ final class DesktopUITests: XCTestCase {
             default:
                 XCTFail("Unsupported UI fixture action")
             }
-            try result.write(to: commands.appendingPathComponent("reply-\(index)"), atomically: true, encoding: .utf8)
+            print("AIFREE_UI_ACK_\(index):\(result)")
+            fflush(stdout)
             index += 1
         }
         XCTFail("Desktop test exceeded its deadline")
