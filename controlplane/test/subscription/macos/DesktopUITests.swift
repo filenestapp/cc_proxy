@@ -17,7 +17,10 @@ final class DesktopUITests: XCTestCase {
         try VNImageRequestHandler(data: window.screenshot().pngRepresentation).perform([request])
         let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
         let normalized = text.lowercased()
+        let words = normalized.split { !$0.isLetter }.map(String.init)
+        print("Billing screenshot words: " + words.prefix(70).joined(separator: " "))
         let notice = normalized.contains("payment failed") || normalized.contains("update your billing")
+            || (words.contains("payment") && words.contains("failed") && words.contains("billing"))
         let disabled = window.switches.firstMatch.exists && !window.switches.firstMatch.isEnabled
         let account = normalized.contains("account center")
         print("Visible billing notice: \(notice), disabled switch: \(disabled), account center: \(account)")
@@ -76,6 +79,11 @@ final class DesktopUITests: XCTestCase {
                     }
                     Thread.sleep(forTimeInterval: 0.25)
                 } while Date() < deadline
+                let screenshot = XCTAttachment(screenshot: window.screenshot())
+                screenshot.name = "billing-block"
+                screenshot.lifetime = .keepAlways
+                add(screenshot)
+                print("Billing hierarchy: \(window.debugDescription.prefix(8000))")
             case "diagnose":
                 print("Signed UI hierarchy: \(window.debugDescription.prefix(9000))")
             case "finish":

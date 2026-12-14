@@ -49,6 +49,7 @@ class MacUI:
             "-scheme", "SignedDesktop", "-destination", "platform=macOS",
             "-derivedDataPath", str(Path(os.environ["RUNNER_TEMP"]) / "ui-build"),
             "-parallel-testing-enabled", "NO", "-test-timeouts-enabled", "NO",
+            "-resultBundlePath", str(out / f"{route}.xcresult"),
         ], stdout=self.log, stderr=self.log)
 
     def send(self, action, timeout=24):
@@ -80,7 +81,7 @@ class MacUI:
             self.log.close()
             notes = self.path.read_text(errors="replace")
             for line in notes.splitlines():
-                if any(key in line for key in ("error:", "Failed to", "AIFREE_UI_ACK_", "Test Case", "Proxy connection", "Starting test action", "Visible billing notice", "StaticText,", "Payment failed", "Account center", "click ", "Closing", "Performing", "wait for")):
+                if any(key in line for key in ("error:", "Failed to", "AIFREE_UI_ACK_", "Test Case", "Proxy connection", "Starting test action", "Visible billing notice", "Billing screenshot words", "StaticText,", "Payment failed", "Account center", "click ", "Closing", "Performing", "wait for")):
                     print(line[:320], flush=True)
             print(notes[-650:], flush=True)
 
