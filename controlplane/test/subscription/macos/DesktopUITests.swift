@@ -46,11 +46,14 @@ final class DesktopUITests: XCTestCase {
             switch action {
             case "connect", "disconnect":
                 let control = window.switches.firstMatch
-                if control.exists && control.isHittable {
-                    control.click()
-                } else {
-                    window.coordinate(withNormalizedOffset: CGVector(dx: 0.855, dy: 0.168)).click()
+                XCTAssertTrue(control.waitForExistence(timeout: 12))
+                let deadline = Date().addingTimeInterval(10)
+                while (!control.isEnabled || !control.isHittable) && Date() < deadline {
+                    Thread.sleep(forTimeInterval: 0.2)
                 }
+                XCTAssertTrue(control.isEnabled && control.isHittable)
+                print("Starting test action: \(action), switch: \(String(describing: control.value))")
+                control.click()
             case "hide":
                 window.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
                     .withOffset(CGVector(dx: 14, dy: 14)).click()
