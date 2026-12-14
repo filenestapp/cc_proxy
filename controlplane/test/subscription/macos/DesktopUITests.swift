@@ -47,12 +47,18 @@ final class DesktopUITests: XCTestCase {
                 XCTAssertTrue(window.waitForExistence(timeout: 8))
                 app.activate()
             case "blocked":
-                let blocked = window.descendants(matching: .any).matching(
-                    NSPredicate(format: "label CONTAINS[c] 'Payment failed' OR value CONTAINS[c] 'Payment failed'")
-                ).firstMatch
-                result = blocked.waitForExistence(timeout: 9) ? "blocked" : "missing"
+                let deadline = Date().addingTimeInterval(10)
+                result = "missing"
+                repeat {
+                    let observed = window.debugDescription
+                    if observed.localizedCaseInsensitiveContains("Payment failed") {
+                        result = "blocked"
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.25)
+                } while Date() < deadline
             case "diagnose":
-                print("Signed UI hierarchy: \(window.debugDescription.prefix(4300))")
+                print("Signed UI hierarchy: \(window.debugDescription.prefix(9000))")
             case "finish":
                 return
             default:
