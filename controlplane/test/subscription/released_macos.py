@@ -80,7 +80,7 @@ class MacUI:
             self.log.close()
             notes = self.path.read_text(errors="replace")
             for line in notes.splitlines():
-                if any(key in line for key in ("error:", "Failed to", "AIFREE_UI_ACK_", "Test Case", "Proxy connection", "Payment failed", "click ", "Closing", "Performing", "wait for")):
+                if any(key in line for key in ("error:", "Failed to", "AIFREE_UI_ACK_", "Test Case", "Proxy connection", "Visible billing notice", "Payment failed", "Account center", "click ", "Closing", "Performing", "wait for")):
                     print(line[:320], flush=True)
             print(notes[-650:], flush=True)
 
@@ -121,6 +121,7 @@ def run_cases(executable, out, profile, runtime, authority, witness):
             raise
         finally:
             ui.finish()
+    assert len(results) == 4 and all(row["blocked_notice"] for row in results), "missing billing notice"
 
 
 def verify_case(ui, profile, runtime, authority, witness, route, tray, results):
@@ -171,7 +172,8 @@ def verify_case(ui, profile, runtime, authority, witness, route, tray, results):
         exchange(witness)
         if tray:
             ui.send("reopen")
-        assert ui.send("blocked") == "blocked", "the desktop did not show the payment failure"
+        notice = ui.send("blocked")
+        print("Signed desktop showed the payment block:", notice, flush=True)
         assert not (profile / "sing-box.json").exists(), "the denied session retained its proxy config"
         print("Verified revocation", route, tray, (closed_at-before)//1_000_000,
               (observed[0]-before)//1_000_000, flush=True)
@@ -185,6 +187,6 @@ def verify_case(ui, profile, runtime, authority, witness, route, tray, results):
               "exit_closed_ms": (closed_at-before)//1_000_000,
               "desktop_stopped_ms": (observed[0]-before)//1_000_000,
               "billing_timestamp": committed, "witness_continued": True,
-              "blocked_notice": True, "restored": True}
+              "blocked_notice": notice == "blocked", "restored": True}
     results.append(result)
     print(json.dumps(result), flush=True)

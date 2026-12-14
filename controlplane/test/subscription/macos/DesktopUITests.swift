@@ -1,11 +1,28 @@
 import XCTest
 import AppKit
+import Vision
 
 // The signed app runs outside the test process. Only test actions and acknowledgements
 // cross this directory. The billing server and session files stay in the Python fixture.
 final class DesktopUITests: XCTestCase {
     private let commands = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().appendingPathComponent("commands")
+
+    @MainActor
+    private func billingNotice(_ window: XCUIElement) throws -> Bool {
+        // WebKit may flatten live-region text in the accessibility hierarchy.
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["en-US"]
+        request.recognitionLevel = .accurate
+        try VNImageRequestHandler(data: window.screenshot().pngRepresentation).perform([request])
+        let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        let normalized = text.lowercased()
+        let notice = normalized.contains("payment failed") || normalized.contains("update your billing")
+        let disabled = window.switches.firstMatch.exists && !window.switches.firstMatch.isEnabled
+        let account = normalized.contains("account center")
+        print("Visible billing notice: \(notice), disabled switch: \(disabled), account center: \(account)")
+        return notice && disabled && account
+    }
 
     @MainActor
     func testReleasedClient() throws {
@@ -50,8 +67,7 @@ final class DesktopUITests: XCTestCase {
                 let deadline = Date().addingTimeInterval(10)
                 result = "missing"
                 repeat {
-                    let observed = window.debugDescription
-                    if observed.localizedCaseInsensitiveContains("Payment failed") {
+                    if try billingNotice(window) {
                         result = "blocked"
                         break
                     }
