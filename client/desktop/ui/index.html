@@ -423,7 +423,7 @@ import { messages, resolveLanguage } from "./locale.mjs";
 import { createSegmented } from "./preferences.mjs";
 import { createSystemTimeZoneControl } from "./system-time-zone.mjs";
 import { renderTopology } from "./topology.mjs";
-import { createRouteDrawer } from "./routes.mjs";
+import { createRouteDrawer, routeConfirmed } from "./routes.mjs";
 
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -665,6 +665,10 @@ import { createRouteDrawer } from "./routes.mjs";
     const v = view;
     const state = v.tunnel;
     const on = v.want_connected || state === "running";
+    const failedSwitch = operationError?.routeSwitch;
+    if (failedSwitch && (failedSwitch.assignment !== v.route_assignment || routeConfirmed(v, failedSwitch))) {
+      operationError = null;
+    }
     if (!on) stopping = false;
     $("rule-protection").checked = Boolean(v.rule_protection_enabled);
     $("rule-protection").disabled = Boolean(pending || on || stopping);
@@ -770,6 +774,18 @@ import { createRouteDrawer } from "./routes.mjs";
       if (command === "logout" && !view.signed_in) settingsOpen = false;
     } catch (error) {
       operationError = error;
+      if (command === "set_route_preference") {
+        // The preference can be saved before synchronization fails. Read the current
+        // local state before showing the picker and measurements again.
+        if (error?.key === "operation_failed") {
+          operationError = { ...error, routeSwitch: { ...args, assignment: view.route_assignment } };
+        }
+        try {
+          view = await invoke("get_state", { refresh: false });
+        } catch {
+          // Keep the original error until the next state poll.
+        }
+      }
     } finally {
       pending = "";
       render();
