@@ -115,14 +115,28 @@ mod platform {
     use super::*;
     use std::fs;
 
+    use std::time::{Duration, Instant};
+
+    fn zone_id(id: &str) -> &str {
+        match id {
+            "UTC" | "GMT" | "Etc/GMT" => "Etc/UTC",
+            _ => id,
+        }
+    }
+
+    fn linked_zone() -> Option<String> {
+        let path = fs::read_link("/etc/localtime").ok()?;
+        let (_, zone) = path.to_str()?.split_once("/zoneinfo/")?;
+        (!zone.is_empty()).then(|| zone_id(zone).to_owned())
+    }
+
     pub(super) fn current() -> Result<String> {
-        let localtime = fs::read_link("/etc/localtime").ok();
-        localtime
-            .as_deref()
-            .and_then(std::path::Path::to_str)
-            .and_then(|path| path.split_once("/zoneinfo/"))
-            .map(|(_, zone)| zone.to_owned())
-            .or_else(|| iana_time_zone::get_timezone().ok())
+        linked_zone()
+            .or_else(|| {
+                iana_time_zone::get_timezone()
+                    .ok()
+                    .map(|id| zone_id(&id).to_owned())
+            })
             .filter(|zone| !zone.is_empty())
             .ok_or(TimeZoneError::Unavailable)
     }
@@ -147,11 +161,52 @@ on run argv
     set zone to item 1 of argv
     do shell script ("/usr/sbin/systemsetup -settimezone " & quoted form of zone) with administrator privileges
 end run"#;
+        // systemsetup accepts GMT for UTC and rejects both UTC and Etc/UTC.
+        let system_id = if id == "Etc/UTC" { "GMT" } else { id };
         output(
-            Command::new("/usr/bin/osascript").args(["-e", SCRIPT, "--", id]),
+            Command::new("/usr/bin/osascript").args(["-e", SCRIPT, "--", system_id]),
             TimeZoneError::ApplyFailed,
         )?;
-        Ok(())
+        wait_for_zone(id, linked_zone)
+    }
+
+    // macOS replaces the symlink asynchronously. During that interval the framework
+    // can still report the previous zone or fall back to GMT.
+    fn wait_for_zone(id: &str, mut read: impl FnMut() -> Option<String>) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if read().as_deref() == Some(id) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(TimeZoneError::Unconfirmed);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn waits_for_localtime_to_be_replaced() {
+            let mut observations = [
+                Some("Asia/Tokyo".to_owned()),
+                None,
+                Some("Asia/Singapore".to_owned()),
+            ]
+            .into_iter();
+            wait_for_zone("Asia/Singapore", || observations.next().unwrap()).unwrap();
+        }
+
+        #[test]
+        fn mac_utc_aliases_match_the_picker() {
+            for id in ["UTC", "Etc/UTC", "GMT", "Etc/GMT"] {
+                assert_eq!(zone_id(id), "Etc/UTC");
+            }
+            assert_eq!(zone_id("Europe/London"), "Europe/London");
+        }
     }
 }
 
