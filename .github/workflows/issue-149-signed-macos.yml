@@ -65,20 +65,9 @@ jobs:
           export AIFREE_NATIVE_AGENT="$RUNNER_TEMP/exit-agent"
           export AIFREE_NATIVE_OUTPUT="$RUNNER_TEMP/desktop-149"
           go test -count=1 -timeout=11m -v -run '^Test(NativeSubscriptionTransport|DesktopEmailLoginRequiresWP4Subscription|ProvisioningWaitsForPaidInvoiceAndReleasesAtPeriodEnd|StripeFailedRenewalUsesGraceFromTheUnpaidInvoice)$' .
-      - name: Collect only the isolated billing window attachments
-        if: always()
-        run: |
-          for route in direct relay; do
-            results="$RUNNER_TEMP/desktop-149/$route.xcresult"
-            if test -d "$results"; then
-              xcrun xcresulttool export attachments --path "$results" --output-path "$RUNNER_TEMP/desktop-149/$route-images"
-            fi
-          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: signed-macos-subscription-acceptance
-          path: |
-            ${{ runner.temp }}/desktop-149/result.json
-            ${{ runner.temp }}/desktop-149/*-images/*billing-block*.png
+          path: ${{ runner.temp }}/desktop-149/result.json
           retention-days: 10

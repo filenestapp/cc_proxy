@@ -1,6 +1,5 @@
 import XCTest
 import AppKit
-import Vision
 
 // The signed app runs outside the test process. Only test actions and acknowledgements
 // cross this directory. The billing server and session files stay in the Python fixture.
@@ -10,19 +9,16 @@ final class DesktopUITests: XCTestCase {
 
     @MainActor
     private func billingNotice(_ window: XCUIElement) throws -> Bool {
-        // WebKit may flatten live-region text in the accessibility hierarchy.
-        let request = VNRecognizeTextRequest()
-        request.recognitionLanguages = ["en-US"]
-        request.recognitionLevel = .accurate
-        try VNImageRequestHandler(data: window.screenshot().pngRepresentation).perform([request])
-        let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-        let normalized = text.lowercased()
-        let words = normalized.split { !$0.isLetter }.map(String.init)
-        print("Billing screenshot words: " + words.prefix(70).joined(separator: " "))
-        let notice = normalized.contains("payment failed") || normalized.contains("update your billing")
-            || (words.contains("payment") && words.contains("failed") && words.contains("billing"))
+        let controls = try window.snapshot()
+        func texts(_ node: XCUIElementSnapshot) -> [String] {
+            var values = [node.label, node.title]
+            if let value = node.value as? String { values.append(value) }
+            return values + node.children.flatMap(texts)
+        }
+        let message = texts(controls).joined(separator: " ").lowercased()
+        let notice = message.contains("payment failed") && message.contains("update your billing")
         let disabled = window.switches.firstMatch.exists && !window.switches.firstMatch.isEnabled
-        let account = normalized.contains("account center")
+        let account = message.contains("account center")
         print("Visible billing notice: \(notice), disabled switch: \(disabled), account center: \(account)")
         return notice && disabled && account
     }
@@ -79,11 +75,6 @@ final class DesktopUITests: XCTestCase {
                     }
                     Thread.sleep(forTimeInterval: 0.25)
                 } while Date() < deadline
-                let screenshot = XCTAttachment(screenshot: window.screenshot())
-                screenshot.name = "billing-block"
-                screenshot.lifetime = .keepAlways
-                add(screenshot)
-                print("Billing hierarchy: \(window.debugDescription.prefix(8000))")
             case "diagnose":
                 print("Signed UI hierarchy: \(window.debugDescription.prefix(9000))")
             case "finish":
