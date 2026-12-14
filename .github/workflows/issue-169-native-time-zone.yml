@@ -22,6 +22,8 @@ jobs:
         working-directory: client
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 6b3b4bb83eb57f446a3f99a87f6ed980e1a24cb1
       - name: Compile the real platform module and a runner-only round-trip test
         run: |
           rustup toolchain install stable --profile minimal
@@ -53,6 +55,7 @@ jobs:
           RUST
           cargo test --locked -p ccproxy-desktop --no-run --message-format=json > "$RUNNER_TEMP/tests.json"
           exe=$(jq -r 'select(.reason == "compiler-artifact" and .profile.test and .target.name == "ccproxy-desktop") | .executable' "$RUNNER_TEMP/tests.json")
+          exe=$(printf '%s' "$exe" | tr -d '\r')
           test -f "$exe"
           echo "TEST_EXE=$exe" >> "$GITHUB_ENV"
       - name: Select, verify and restore the runner time zone
