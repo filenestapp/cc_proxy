@@ -9,6 +9,15 @@ export function routeSelection(value) {
   return { preference, routeId: id ? Number(id) : null };
 }
 
+export function routeConfirmed(view, choice) {
+  const route = view.route;
+  if (!view.has_assignment || !view.want_connected || view.tunnel !== "running" ||
+      route?.requested !== choice.preference) return false;
+  if (choice.routeId != null && choice.routeId !== route.requested_id) return false;
+  const effective = route.effective === "p2p_direct" ? "direct" : route.effective;
+  return effective === choice.preference;
+}
+
 export function routeOptions(route, translate) {
   const explicit = Array.isArray(route.paths);
   const available = explicit ? route.paths : [route.relay, route.chain].filter(Boolean);
