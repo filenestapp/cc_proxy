@@ -12,8 +12,8 @@
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<meta name="theme-color" content="#14213D">
-<link rel="stylesheet" href="/assets/site.css?v=platform-downloads">
+<meta name="theme-color" content="#faf9f6">
+<link rel="stylesheet" href="/assets/site.css?v=paper-3">
 <link rel="stylesheet" href="/assets/cli-downloads.css">
 <script defer src="/assets/site-session.js"></script>
 <script defer src="/assets/desktop-downloads.js?v=installer-retry"></script>
@@ -22,108 +22,120 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
-  <nav class="wrap nav" aria-label="Main">
-    <a class="brand" href="/en/" aria-label="aifree home"><img src="/assets/lockup-dark.svg" alt="aifree" width="125" height="40"></a>
+  <nav class="wrap nav" aria-label="Main navigation">
+    <a class="brand" href="/en/" aria-label="aifree home"><img src="/assets/web-lockup.svg" alt="" width="97" height="27"></a>
     <ul class="links">
       <li><a href="/en/#how">How it works</a></li>
-      <li><a href="/en/#compare">Compare</a></li>
       <li><a href="/en/#plans">Plans</a></li>
-      <li><a href="/en/download/">Download</a></li>
       <li><a href="/en/#faq">FAQ</a></li>
+      <li><a href="/en/download/" aria-current="page">Download</a></li>
     </ul>
     <div class="actions">
-      <a class="lang" href="/download/" hreflang="zh-CN" lang="zh-CN">中文</a>
-      <a class="btn btn-ghost btn-sm" href="https://app.aifree.sg/account/login?lang=en" data-session-guest>Log in</a>
+      <a class="nav-lang" href="/download/" hreflang="zh-CN" lang="zh-CN">中文</a>
+      <a class="nav-login" href="https://app.aifree.sg/account/login?lang=en" data-session-guest>Log in</a>
       <a class="btn btn-primary btn-sm" href="https://app.aifree.sg/account/register?lang=en" data-session-guest>Sign up</a>
       <a class="btn btn-primary btn-sm" href="https://app.aifree.sg/account?lang=en" data-session-account hidden>Account center</a>
     </div>
   </nav>
 </header>
-<main id="main">
-<div class="page-hero"><div class="wrap"><h1>Download aifree</h1><p>Install it, sign in with your account email and password, then select Connect.</p></div></div>
-<div class="prose">
-<div data-downloads-auto>
-<p>Version <span data-download-version>0.2.0</span>. Choose the installer for your operating system and processor.</p>
-<div data-download-unavailable hidden>
-  <p role="status">The latest installer list is temporarily unavailable. Retry, or choose an earlier installer below if it matches your device.</p>
-  <button type="button" class="btn btn-outline btn-sm" data-download-retry>Retry loading installers</button>
-</div>
-<p class="dl-recommended" data-download-badge hidden>Recommended for this device</p>
-<div class="dl-grid">
-  <details class="node dl-group" id="macos" data-platform="macos" open>
-    <summary>macOS</summary>
-    <div class="dl-options">
-      <a class="btn btn-outline btn-sm" data-installer="darwin-universal" data-arch="universal" data-kind="dmg" hidden>Universal DMG (Apple silicon and Intel)</a>
-      <a class="btn btn-outline btn-sm" data-installer="darwin-aarch64" data-arch="arm64" data-kind="dmg" data-fallback href="https://downloads.aifree.sg/desktop/0.2.0/darwin-aarch64/aifree_0.2.0_aarch64.dmg">Apple silicon DMG</a>
-    </div>
-  </details>
-  <details class="node dl-group" id="windows" data-platform="windows" open>
-    <summary>Windows</summary>
-    <div class="dl-options">
-      <a class="btn btn-outline btn-sm" data-installer="windows-x86_64" data-arch="x64" data-kind="exe" href="https://downloads.aifree.sg/desktop/0.2.0/windows-x86_64/aifree_0.2.0_x64-setup.exe">x64</a>
-      <a class="btn btn-outline btn-sm" data-installer="windows-aarch64" data-arch="arm64" data-kind="exe" href="https://downloads.aifree.sg/desktop/0.2.0/windows-aarch64/aifree_0.2.0_arm64-setup.exe">ARM64</a>
-    </div>
-  </details>
-  <details class="node dl-group" id="linux" data-platform="linux" open>
-    <summary>Linux</summary>
-    <div class="dl-options">
-      <a class="btn btn-outline btn-sm" data-installer="linux-x86_64-deb" data-arch="x64" data-kind="deb" href="https://downloads.aifree.sg/desktop/0.2.0/linux-x86_64-deb/aifree_0.2.0_amd64.deb">x64 DEB</a>
-      <a class="btn btn-outline btn-sm" data-installer="linux-x86_64-appimage" data-arch="x64" data-kind="AppImage" href="https://downloads.aifree.sg/desktop/0.2.0/linux-x86_64-appimage/aifree_0.2.0_amd64.AppImage">x64 AppImage</a>
-      <a class="btn btn-outline btn-sm" data-installer="linux-aarch64-deb" data-arch="arm64" data-kind="deb" href="https://downloads.aifree.sg/desktop/0.2.0/linux-aarch64-deb/aifree_0.2.0_arm64.deb">ARM64 DEB</a>
-      <a class="btn btn-outline btn-sm" data-installer="linux-aarch64-appimage" data-arch="arm64" data-kind="AppImage" href="https://downloads.aifree.sg/desktop/0.2.0/linux-aarch64-appimage/aifree_0.2.0_aarch64.AppImage">ARM64 AppImage</a>
-    </div>
-  </details>
-</div>
-</div>
-<section class="cli-downloads" id="linux-cli" aria-labelledby="linux-cli-title">
-  <h2 id="linux-cli-title">Linux server CLI <span>0.2.13</span></h2>
-  <p>Connect, switch routes and measure latency on a headless Linux server. Connecting requires <code>/dev/net/tun</code> and <code>sudo</code>.</p>
-  <ul class="cli-archives">
-    <li>
-      <a class="btn btn-outline btn-sm" href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-x86_64/aifree-cli-0.2.13-linux-x86_64.tar.gz">Download x86_64</a>
-      <a href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-x86_64/aifree-cli-0.2.13-linux-x86_64.tar.gz.sha256" aria-label="x86_64 SHA-256 checksum file">SHA-256</a>
-    </li>
-    <li>
-      <a class="btn btn-outline btn-sm" href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-arm64/aifree-cli-0.2.13-linux-arm64.tar.gz">Download ARM64</a>
-      <a href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-arm64/aifree-cli-0.2.13-linux-arm64.tar.gz.sha256" aria-label="ARM64 SHA-256 checksum file">SHA-256</a>
-    </li>
-  </ul>
-  <p><a href="https://github.com/filenestapp/cc_proxy/blob/cli/v0.2.13/client/README.md#install-on-a-headless-linux-host">Installation and commands</a></p>
-  <div class="cli-doctor">
-    <div class="cli-doctor-header">
-      <h3>One-command network check</h3>
-      <button class="btn btn-outline btn-sm" type="button" data-cli-copy aria-controls="cli-doctor-command" aria-describedby="cli-copy-result" hidden>Copy command</button>
-    </div>
-    <p>Run this in a Linux terminal to check control-plane connectivity, DNS, TLS and the TUN device before you install or sign in.</p>
-    <pre><code id="cli-doctor-command">(f=$(mktemp) || exit; trap 'rm -f "$f"' EXIT; curl -q --proto '=https' --max-time 30 -fsS 'https://downloads.aifree.sg/cli/releases/0.2.13/doctor.sh' -o "$f" &amp;&amp; bash "$f")</code></pre>
-    <p id="cli-copy-result" class="cli-copy-result" role="status" data-copied="Copied" data-copy-failed="Copy the selected command manually."></p>
+<main id="main" class="wrap download-page">
+  <div class="download-intro">
+    <header class="page-heading">
+      <h1>Download aifree</h1>
+      <p>Install it, sign in with your account email and password, then select Connect.</p>
+    </header>
+    <section class="installer-panel" aria-labelledby="installer-title" data-downloads-auto>
+      <div class="installer-heading">
+        <h2 id="installer-title">Choose an installer</h2>
+        <p class="download-version">Version <span data-download-version>0.2.0</span></p>
+      </div>
+      <p class="installer-help">Choose the installer for your operating system and processor.</p>
+      <div class="download-notice" data-download-unavailable hidden>
+        <p role="status">The latest installer list is temporarily unavailable. Retry, or choose an earlier installer below if it matches your device.</p>
+        <button type="button" class="btn btn-outline btn-sm" data-download-retry>Retry loading installers</button>
+      </div>
+      <p class="dl-recommended" data-download-badge hidden>Recommended for this device</p>
+      <div class="dl-grid">
+        <details class="dl-group" id="macos" data-platform="macos" open>
+          <summary>macOS</summary>
+          <div class="dl-options">
+            <a class="btn btn-outline btn-sm" data-installer="darwin-universal" data-arch="universal" data-kind="dmg" hidden>Universal DMG (Apple silicon and Intel)</a>
+            <a class="btn btn-outline btn-sm" data-installer="darwin-aarch64" data-arch="arm64" data-kind="dmg" data-fallback href="https://downloads.aifree.sg/desktop/0.2.0/darwin-aarch64/aifree_0.2.0_aarch64.dmg">Apple silicon DMG</a>
+          </div>
+        </details>
+        <details class="dl-group" id="windows" data-platform="windows" open>
+          <summary>Windows</summary>
+          <div class="dl-options">
+            <a class="btn btn-outline btn-sm" data-installer="windows-x86_64" data-arch="x64" data-kind="exe" href="https://downloads.aifree.sg/desktop/0.2.0/windows-x86_64/aifree_0.2.0_x64-setup.exe">x64</a>
+            <a class="btn btn-outline btn-sm" data-installer="windows-aarch64" data-arch="arm64" data-kind="exe" href="https://downloads.aifree.sg/desktop/0.2.0/windows-aarch64/aifree_0.2.0_arm64-setup.exe">ARM64</a>
+          </div>
+        </details>
+        <details class="dl-group" id="linux" data-platform="linux" open>
+          <summary>Linux</summary>
+          <div class="dl-options">
+            <a class="btn btn-outline btn-sm" data-installer="linux-x86_64-deb" data-arch="x64" data-kind="deb" href="https://downloads.aifree.sg/desktop/0.2.0/linux-x86_64-deb/aifree_0.2.0_amd64.deb">x64 DEB</a>
+            <a class="btn btn-outline btn-sm" data-installer="linux-x86_64-appimage" data-arch="x64" data-kind="AppImage" href="https://downloads.aifree.sg/desktop/0.2.0/linux-x86_64-appimage/aifree_0.2.0_amd64.AppImage">x64 AppImage</a>
+            <a class="btn btn-outline btn-sm" data-installer="linux-aarch64-deb" data-arch="arm64" data-kind="deb" href="https://downloads.aifree.sg/desktop/0.2.0/linux-aarch64-deb/aifree_0.2.0_arm64.deb">ARM64 DEB</a>
+            <a class="btn btn-outline btn-sm" data-installer="linux-aarch64-appimage" data-arch="arm64" data-kind="AppImage" href="https://downloads.aifree.sg/desktop/0.2.0/linux-aarch64-appimage/aifree_0.2.0_aarch64.AppImage">ARM64 AppImage</a>
+          </div>
+        </details>
+      </div>
+    </section>
   </div>
-</section>
-<h2>Install and connect</h2>
-<ol>
-  <li>Download and install the package for your system.</li>
-  <li>Open aifree and enter your account email and password. The device name defaults to your computer's name; change it to something you'll recognise.</li>
-  <li>Select <strong>Connect</strong>. The client creates a virtual network adapter, so your system asks for administrator approval once: your login password on macOS, a UAC prompt on Windows, polkit on Linux.</li>
-  <li>Once connected, the home screen shows your exit IP. Closing the window keeps aifree running in the system tray; choosing <strong>Quit</strong> from the tray menu disconnects.</li>
-</ol>
-<h2>Installer signatures</h2>
-<p>Apple has notarized the macOS installer. The Windows installers are signed by TENSOR SHIFT PTE. LTD.</p>
-<h2>Environment check</h2>
-<p>The client's <strong>Environment check</strong> compares this device's exits, DNS, UDP and other signals to help troubleshoot connections. It sends some observations to a third-party checking service; see the <a href="/en/privacy/">privacy policy</a>. It only runs when you start it.</p>
-</div>
+  <section class="cli-downloads" id="linux-cli" aria-labelledby="linux-cli-title">
+    <h2 id="linux-cli-title">Linux server CLI <span>0.2.13</span></h2>
+    <p>Connect, switch routes and measure latency on a headless Linux server. Connecting requires <code>/dev/net/tun</code> and <code>sudo</code>.</p>
+    <ul class="cli-archives">
+      <li>
+        <a class="btn btn-outline btn-sm" href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-x86_64/aifree-cli-0.2.13-linux-x86_64.tar.gz">Download x86_64</a>
+        <a href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-x86_64/aifree-cli-0.2.13-linux-x86_64.tar.gz.sha256" aria-label="x86_64 SHA-256 checksum file">SHA-256</a>
+      </li>
+      <li>
+        <a class="btn btn-outline btn-sm" href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-arm64/aifree-cli-0.2.13-linux-arm64.tar.gz">Download ARM64</a>
+        <a href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-arm64/aifree-cli-0.2.13-linux-arm64.tar.gz.sha256" aria-label="ARM64 SHA-256 checksum file">SHA-256</a>
+      </li>
+    </ul>
+    <p><a href="https://github.com/filenestapp/cc_proxy/blob/cli/v0.2.13/client/README.md#install-on-a-headless-linux-host">Installation and commands</a></p>
+    <div class="cli-doctor">
+      <div class="cli-doctor-header">
+        <h3>One-command network check</h3>
+        <button class="btn btn-outline btn-sm" type="button" data-cli-copy aria-controls="cli-doctor-command" aria-describedby="cli-copy-result" hidden>Copy command</button>
+      </div>
+      <p>Run this in a Linux terminal to check control-plane connectivity, DNS, TLS and the TUN device before you install or sign in.</p>
+      <pre><code id="cli-doctor-command">(f=$(mktemp) || exit; trap 'rm -f "$f"' EXIT; curl -q --proto '=https' --max-time 30 -fsS 'https://downloads.aifree.sg/cli/releases/0.2.13/doctor.sh' -o "$f" &amp;&amp; bash "$f")</code></pre>
+      <p id="cli-copy-result" class="cli-copy-result" role="status" data-copied="Copied" data-copy-failed="Copy the selected command manually."></p>
+    </div>
+  </section>
+  <div class="download-guide">
+    <div class="prose">
+      <h2>Install and connect</h2>
+      <ol>
+        <li>Download and install the package for your system.</li>
+        <li>Open aifree and enter your account email and password. The device name defaults to your computer's name; change it to something you'll recognise.</li>
+        <li>Select <strong>Connect</strong>. The client creates a virtual network adapter, so your system asks for administrator approval once: your login password on macOS, a UAC prompt on Windows, polkit on Linux.</li>
+        <li>Once connected, the home screen shows your exit IP. Closing the window keeps aifree running in the system tray; choosing <strong>Quit</strong> from the tray menu disconnects.</li>
+      </ol>
+    </div>
+    <div class="prose download-notes">
+      <h2>Installer signatures</h2>
+      <p>Apple has notarized the macOS installer. The Windows installers are signed by TENSOR SHIFT PTE. LTD.</p>
+      <h2>Environment check</h2>
+      <p>The client's <strong>Environment check</strong> compares this device's exits, DNS, UDP and other signals to help troubleshoot connections. It sends some observations to a third-party checking service; see the <a href="/en/privacy/">privacy policy</a>. It only runs when you start it.</p>
+    </div>
+  </div>
 </main>
 <footer>
   <div class="wrap">
     <div class="foot">
       <div>
-        <img src="/assets/lockup-dark.svg" alt="aifree" width="125" height="40">
-        <p style="margin-top:12px">A dedicated residential IP, just for your AI traffic.</p>
+        <img src="/assets/web-lockup.svg" alt="aifree" width="97" height="27">
+        <p>A dedicated residential IP, just for your AI traffic.</p>
       </div>
-      <div><h2>Product</h2><ul><li><a href="/en/#how">How it works</a></li><li><a href="/en/#plans">Plans</a></li><li><a href="/en/download/">Download</a></li></ul></div>
+      <div><h2>Product</h2><ul><li><a href="/en/#how">How it works</a></li><li><a href="/en/#compare">Compare</a></li><li><a href="/en/#plans">Plans</a></li><li><a href="/en/#start">Get started</a></li><li><a href="/en/download/">Download</a></li></ul></div>
       <div><h2>Account</h2><ul><li><a href="https://app.aifree.sg/account/register">Sign up</a></li><li><a href="https://app.aifree.sg/account/login">Log in</a></li><li><a href="https://app.aifree.sg/account">Account center</a></li></ul></div>
       <div><h2>Support</h2><ul><li><a href="/en/#faq">FAQ</a></li><li><a href="mailto:support@aifree.sg">support@aifree.sg</a></li><li><a href="/en/terms/">Terms of service</a></li><li><a href="/en/privacy/">Privacy policy</a></li></ul></div>
     </div>
-    <p class="legal">© 2026 aifree. aifree is an independent service and is not affiliated with, endorsed by, or partnered with any AI provider mentioned on this site.</p>
+    <p class="legal">© 2026 aifree. aifree is an independent service and is not affiliated with, endorsed by, or partnered with any AI provider mentioned on this site. <a href="/download/" hreflang="zh-CN" lang="zh-CN">中文</a></p>
   </div>
 </footer>
 </body>

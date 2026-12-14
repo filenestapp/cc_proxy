@@ -12,8 +12,8 @@
 <link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<meta name="theme-color" content="#14213D">
-<link rel="stylesheet" href="/assets/site.css?v=platform-downloads">
+<meta name="theme-color" content="#faf9f6">
+<link rel="stylesheet" href="/assets/site.css?v=paper-3">
 <link rel="stylesheet" href="/assets/cli-downloads.css">
 <script defer src="/assets/site-session.js"></script>
 <script defer src="/assets/desktop-downloads.js?v=installer-retry"></script>
@@ -23,107 +23,119 @@
 <a class="skip" href="#main">跳到正文</a>
 <header class="top">
   <nav class="wrap nav" aria-label="主导航">
-    <a class="brand" href="/" aria-label="aifree 首页"><img src="/assets/lockup-dark.svg" alt="aifree" width="125" height="40"></a>
+    <a class="brand" href="/" aria-label="aifree 首页"><img src="/assets/web-lockup.svg" alt="" width="97" height="27"></a>
     <ul class="links">
       <li><a href="/#how">工作原理</a></li>
-      <li><a href="/#compare">对比</a></li>
       <li><a href="/#plans">套餐</a></li>
-      <li><a href="/download/">下载</a></li>
       <li><a href="/#faq">常见问题</a></li>
+      <li><a href="/download/" aria-current="page">下载</a></li>
     </ul>
     <div class="actions">
-      <a class="lang" href="/en/download/" hreflang="en" lang="en">EN</a>
-      <a class="btn btn-ghost btn-sm" href="https://app.aifree.sg/account/login" data-session-guest>登录</a>
+      <a class="nav-lang" href="/en/download/" hreflang="en" lang="en">EN</a>
+      <a class="nav-login" href="https://app.aifree.sg/account/login" data-session-guest>登录</a>
       <a class="btn btn-primary btn-sm" href="https://app.aifree.sg/account/register" data-session-guest>注册</a>
       <a class="btn btn-primary btn-sm" href="https://app.aifree.sg/account" data-session-account hidden>用户中心</a>
     </div>
   </nav>
 </header>
-<main id="main">
-<div class="page-hero"><div class="wrap"><h1>下载 aifree 客户端</h1><p>安装后用注册邮箱和密码登录，点“连接”即可。</p></div></div>
-<div class="prose">
-<div data-downloads-auto>
-<p>版本 <span data-download-version>0.2.0</span>。选择与你的操作系统和处理器匹配的安装包。</p>
-<div data-download-unavailable hidden>
-  <p role="status">暂时无法加载最新的安装包列表。请重试，或在下方选择与你的设备匹配的旧版安装包。</p>
-  <button type="button" class="btn btn-outline btn-sm" data-download-retry>重试加载安装包</button>
-</div>
-<p class="dl-recommended" data-download-badge hidden>推荐用于当前设备</p>
-<div class="dl-grid">
-  <details class="node dl-group" id="macos" data-platform="macos" open>
-    <summary>macOS</summary>
-    <div class="dl-options">
-      <a class="btn btn-outline btn-sm" data-installer="darwin-universal" data-arch="universal" data-kind="dmg" hidden>通用 DMG（Apple 芯片与 Intel）</a>
-      <a class="btn btn-outline btn-sm" data-installer="darwin-aarch64" data-arch="arm64" data-kind="dmg" data-fallback href="https://downloads.aifree.sg/desktop/0.2.0/darwin-aarch64/aifree_0.2.0_aarch64.dmg">Apple 芯片 DMG</a>
-    </div>
-  </details>
-  <details class="node dl-group" id="windows" data-platform="windows" open>
-    <summary>Windows</summary>
-    <div class="dl-options">
-      <a class="btn btn-outline btn-sm" data-installer="windows-x86_64" data-arch="x64" data-kind="exe" href="https://downloads.aifree.sg/desktop/0.2.0/windows-x86_64/aifree_0.2.0_x64-setup.exe">x64</a>
-      <a class="btn btn-outline btn-sm" data-installer="windows-aarch64" data-arch="arm64" data-kind="exe" href="https://downloads.aifree.sg/desktop/0.2.0/windows-aarch64/aifree_0.2.0_arm64-setup.exe">ARM64</a>
-    </div>
-  </details>
-  <details class="node dl-group" id="linux" data-platform="linux" open>
-    <summary>Linux</summary>
-    <div class="dl-options">
-      <a class="btn btn-outline btn-sm" data-installer="linux-x86_64-deb" data-arch="x64" data-kind="deb" href="https://downloads.aifree.sg/desktop/0.2.0/linux-x86_64-deb/aifree_0.2.0_amd64.deb">x64 DEB</a>
-      <a class="btn btn-outline btn-sm" data-installer="linux-x86_64-appimage" data-arch="x64" data-kind="AppImage" href="https://downloads.aifree.sg/desktop/0.2.0/linux-x86_64-appimage/aifree_0.2.0_amd64.AppImage">x64 AppImage</a>
-      <a class="btn btn-outline btn-sm" data-installer="linux-aarch64-deb" data-arch="arm64" data-kind="deb" href="https://downloads.aifree.sg/desktop/0.2.0/linux-aarch64-deb/aifree_0.2.0_arm64.deb">ARM64 DEB</a>
-      <a class="btn btn-outline btn-sm" data-installer="linux-aarch64-appimage" data-arch="arm64" data-kind="AppImage" href="https://downloads.aifree.sg/desktop/0.2.0/linux-aarch64-appimage/aifree_0.2.0_aarch64.AppImage">ARM64 AppImage</a>
-    </div>
-  </details>
-</div>
-</div>
-<section class="cli-downloads" id="linux-cli" aria-labelledby="linux-cli-title">
-  <h2 id="linux-cli-title">Linux 服务器 CLI <span>0.2.13</span></h2>
-  <p>在无图形界面的 Linux 服务器上连接、切换线路和测速。连接需要 <code>/dev/net/tun</code> 和 <code>sudo</code>。</p>
-  <ul class="cli-archives">
-    <li>
-      <a class="btn btn-outline btn-sm" href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-x86_64/aifree-cli-0.2.13-linux-x86_64.tar.gz">下载 x86_64</a>
-      <a href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-x86_64/aifree-cli-0.2.13-linux-x86_64.tar.gz.sha256" aria-label="x86_64 SHA-256 校验文件">SHA-256</a>
-    </li>
-    <li>
-      <a class="btn btn-outline btn-sm" href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-arm64/aifree-cli-0.2.13-linux-arm64.tar.gz">下载 ARM64</a>
-      <a href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-arm64/aifree-cli-0.2.13-linux-arm64.tar.gz.sha256" aria-label="ARM64 SHA-256 校验文件">SHA-256</a>
-    </li>
-  </ul>
-  <p><a href="https://github.com/filenestapp/cc_proxy/blob/cli/v0.2.13/client/README.md#install-on-a-headless-linux-host">安装与命令说明</a></p>
-  <div class="cli-doctor">
-    <div class="cli-doctor-header">
-      <h3>一键自检</h3>
-      <button class="btn btn-outline btn-sm" type="button" data-cli-copy aria-controls="cli-doctor-command" aria-describedby="cli-copy-result" hidden>复制命令</button>
-    </div>
-    <p>复制到 Linux 终端执行。安装或登录前即可检查控制面网络、DNS、TLS 和 TUN 设备。</p>
-    <pre><code id="cli-doctor-command">(f=$(mktemp) || exit; trap 'rm -f "$f"' EXIT; curl -q --proto '=https' --max-time 30 -fsS 'https://downloads.aifree.sg/cli/releases/0.2.13/doctor.sh' -o "$f" &amp;&amp; bash "$f")</code></pre>
-    <p id="cli-copy-result" class="cli-copy-result" role="status" data-copied="已复制" data-copy-failed="请手动复制已选中的命令。"></p>
+<main id="main" class="wrap download-page">
+  <div class="download-intro">
+    <header class="page-heading">
+      <h1>下载桌面客户端</h1>
+      <p>安装后用注册邮箱和密码登录，点“连接”即可。</p>
+    </header>
+    <section class="installer-panel" aria-labelledby="installer-title" data-downloads-auto>
+      <div class="installer-heading">
+        <h2 id="installer-title">选择安装包</h2>
+        <p class="download-version">版本 <span data-download-version>0.2.0</span></p>
+      </div>
+      <p class="installer-help">选择与你的操作系统和处理器匹配的安装包。</p>
+      <div class="download-notice" data-download-unavailable hidden>
+        <p role="status">暂时无法加载最新的安装包列表。请重试，或在下方选择与你的设备匹配的旧版安装包。</p>
+        <button type="button" class="btn btn-outline btn-sm" data-download-retry>重试加载安装包</button>
+      </div>
+      <p class="dl-recommended" data-download-badge hidden>推荐用于当前设备</p>
+      <div class="dl-grid">
+        <details class="dl-group" id="macos" data-platform="macos" open>
+          <summary>macOS</summary>
+          <div class="dl-options">
+            <a class="btn btn-outline btn-sm" data-installer="darwin-universal" data-arch="universal" data-kind="dmg" hidden>通用 DMG（Apple 芯片与 Intel）</a>
+            <a class="btn btn-outline btn-sm" data-installer="darwin-aarch64" data-arch="arm64" data-kind="dmg" data-fallback href="https://downloads.aifree.sg/desktop/0.2.0/darwin-aarch64/aifree_0.2.0_aarch64.dmg">Apple 芯片 DMG</a>
+          </div>
+        </details>
+        <details class="dl-group" id="windows" data-platform="windows" open>
+          <summary>Windows</summary>
+          <div class="dl-options">
+            <a class="btn btn-outline btn-sm" data-installer="windows-x86_64" data-arch="x64" data-kind="exe" href="https://downloads.aifree.sg/desktop/0.2.0/windows-x86_64/aifree_0.2.0_x64-setup.exe">x64</a>
+            <a class="btn btn-outline btn-sm" data-installer="windows-aarch64" data-arch="arm64" data-kind="exe" href="https://downloads.aifree.sg/desktop/0.2.0/windows-aarch64/aifree_0.2.0_arm64-setup.exe">ARM64</a>
+          </div>
+        </details>
+        <details class="dl-group" id="linux" data-platform="linux" open>
+          <summary>Linux</summary>
+          <div class="dl-options">
+            <a class="btn btn-outline btn-sm" data-installer="linux-x86_64-deb" data-arch="x64" data-kind="deb" href="https://downloads.aifree.sg/desktop/0.2.0/linux-x86_64-deb/aifree_0.2.0_amd64.deb">x64 DEB</a>
+            <a class="btn btn-outline btn-sm" data-installer="linux-x86_64-appimage" data-arch="x64" data-kind="AppImage" href="https://downloads.aifree.sg/desktop/0.2.0/linux-x86_64-appimage/aifree_0.2.0_amd64.AppImage">x64 AppImage</a>
+            <a class="btn btn-outline btn-sm" data-installer="linux-aarch64-deb" data-arch="arm64" data-kind="deb" href="https://downloads.aifree.sg/desktop/0.2.0/linux-aarch64-deb/aifree_0.2.0_arm64.deb">ARM64 DEB</a>
+            <a class="btn btn-outline btn-sm" data-installer="linux-aarch64-appimage" data-arch="arm64" data-kind="AppImage" href="https://downloads.aifree.sg/desktop/0.2.0/linux-aarch64-appimage/aifree_0.2.0_aarch64.AppImage">ARM64 AppImage</a>
+          </div>
+        </details>
+      </div>
+    </section>
   </div>
-</section>
-<h2>安装与首次连接</h2>
-<ol>
-  <li>下载并安装与你系统对应的安装包。</li>
-  <li>打开 aifree，输入注册邮箱和密码。设备名默认是本机名称，可以改成方便你辨认的名字。</li>
-  <li>点“连接”。客户端需要创建一个虚拟网卡，系统会请求一次管理员授权：macOS 输入开机密码，Windows 确认 UAC 提示，Linux 通过 polkit 授权。</li>
-  <li>连接后，主界面会显示你的出口 IP。关闭窗口时客户端留在系统托盘继续运行；从托盘菜单选择“退出”会同时断开连接。</li>
-</ol>
-<h2>安装包签名</h2>
-<p>macOS 安装包已通过 Apple 公证。Windows 安装包的数字签名发布者为 TENSOR SHIFT PTE. LTD.</p>
-<h2>环境检查</h2>
-<p>客户端里的“环境检查”可以对比当前设备的出口、DNS、UDP 等情况，帮助排查连接问题。运行检查时，部分观测数据会发送给第三方检测服务，详见<a href="/privacy/">隐私政策</a>。只有你主动点击时才会运行。</p>
-</div>
+  <section class="cli-downloads" id="linux-cli" aria-labelledby="linux-cli-title">
+    <h2 id="linux-cli-title">Linux 服务器 CLI <span>0.2.13</span></h2>
+    <p>在无图形界面的 Linux 服务器上连接、切换线路和测速。连接需要 <code>/dev/net/tun</code> 和 <code>sudo</code>。</p>
+    <ul class="cli-archives">
+      <li>
+        <a class="btn btn-outline btn-sm" href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-x86_64/aifree-cli-0.2.13-linux-x86_64.tar.gz">下载 x86_64</a>
+        <a href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-x86_64/aifree-cli-0.2.13-linux-x86_64.tar.gz.sha256" aria-label="x86_64 SHA-256 校验文件">SHA-256</a>
+      </li>
+      <li>
+        <a class="btn btn-outline btn-sm" href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-arm64/aifree-cli-0.2.13-linux-arm64.tar.gz">下载 ARM64</a>
+        <a href="https://downloads.aifree.sg/cli/releases/0.2.13/linux-arm64/aifree-cli-0.2.13-linux-arm64.tar.gz.sha256" aria-label="ARM64 SHA-256 校验文件">SHA-256</a>
+      </li>
+    </ul>
+    <p><a href="https://github.com/filenestapp/cc_proxy/blob/cli/v0.2.13/client/README.md#install-on-a-headless-linux-host">安装与命令说明</a></p>
+    <div class="cli-doctor">
+      <div class="cli-doctor-header">
+        <h3>一键自检</h3>
+        <button class="btn btn-outline btn-sm" type="button" data-cli-copy aria-controls="cli-doctor-command" aria-describedby="cli-copy-result" hidden>复制命令</button>
+      </div>
+      <p>复制到 Linux 终端执行。安装或登录前即可检查控制面网络、DNS、TLS 和 TUN 设备。</p>
+      <pre><code id="cli-doctor-command">(f=$(mktemp) || exit; trap 'rm -f "$f"' EXIT; curl -q --proto '=https' --max-time 30 -fsS 'https://downloads.aifree.sg/cli/releases/0.2.13/doctor.sh' -o "$f" &amp;&amp; bash "$f")</code></pre>
+      <p id="cli-copy-result" class="cli-copy-result" role="status" data-copied="已复制" data-copy-failed="请手动复制已选中的命令。"></p>
+    </div>
+  </section>
+  <div class="download-guide">
+    <div class="prose">
+      <h2>安装与首次连接</h2>
+      <ol>
+        <li>下载并安装与你系统对应的安装包。</li>
+        <li>打开 aifree，输入注册邮箱和密码。设备名默认是本机名称，可以改成方便你辨认的名字。</li>
+        <li>点“连接”。客户端需要创建一个虚拟网卡，系统会请求一次管理员授权：macOS 输入开机密码，Windows 确认 UAC 提示，Linux 通过 polkit 授权。</li>
+        <li>连接后，主界面会显示你的出口 IP。关闭窗口时客户端留在系统托盘继续运行；从托盘菜单选择“退出”会同时断开连接。</li>
+      </ol>
+    </div>
+    <div class="prose download-notes">
+      <h2>安装包签名</h2>
+      <p>macOS 安装包已通过 Apple 公证。Windows 安装包的数字签名发布者为 TENSOR SHIFT PTE. LTD.</p>
+      <h2>环境检查</h2>
+      <p>客户端里的“环境检查”可以对比当前设备的出口、DNS、UDP 等情况，帮助排查连接问题。运行检查时，部分观测数据会发送给第三方检测服务，详见<a href="/privacy/">隐私政策</a>。只有你主动点击时才会运行。</p>
+    </div>
+  </div>
 </main>
 <footer>
   <div class="wrap">
     <div class="foot">
       <div>
-        <img src="/assets/lockup-dark.svg" alt="aifree" width="125" height="40">
-        <p style="margin-top:12px">独享海外住宅 IP，只为 AI 流量。</p>
+        <img src="/assets/web-lockup.svg" alt="aifree" width="97" height="27">
+        <p>独享海外住宅 IP，只为 AI 流量。</p>
       </div>
-      <div><h2>产品</h2><ul><li><a href="/#how">工作原理</a></li><li><a href="/#plans">套餐</a></li><li><a href="/download/">下载</a></li></ul></div>
+      <div><h2>产品</h2><ul><li><a href="/#how">工作原理</a></li><li><a href="/#compare">对比</a></li><li><a href="/#plans">套餐</a></li><li><a href="/#start">开始使用</a></li><li><a href="/download/">下载</a></li></ul></div>
       <div><h2>账户</h2><ul><li><a href="https://app.aifree.sg/account/register">注册</a></li><li><a href="https://app.aifree.sg/account/login">登录</a></li><li><a href="https://app.aifree.sg/account">用户中心</a></li></ul></div>
       <div><h2>支持</h2><ul><li><a href="/#faq">常见问题</a></li><li><a href="mailto:support@aifree.sg">support@aifree.sg</a></li><li><a href="/terms/">服务条款</a></li><li><a href="/privacy/">隐私政策</a></li></ul></div>
     </div>
-    <p class="legal">© 2026 aifree。aifree 是独立服务，与文中提及的任何 AI 服务商均无隶属、授权或合作关系。</p>
+    <p class="legal">© 2026 aifree。aifree 是独立服务，与文中提及的任何 AI 服务商均无隶属、授权或合作关系。<a href="/en/download/" hreflang="en" lang="en">English</a></p>
   </div>
 </footer>
 </body>
