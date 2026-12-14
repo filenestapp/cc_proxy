@@ -1,0 +1,73 @@
+name: Signed desktop subscription and tray acceptance on macOS
+
+on:
+  push:
+    branches: [codex/149-desktop-014-acceptance]
+    paths:
+      - .github/workflows/issue-149-signed-macos.yml
+      - controlplane/test/subscription/macos/**
+      - controlplane/test/subscription/released_macos.py
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      AIFREE_ISOLATED_RELEASE_TEST: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: controlplane/go.mod
+          cache-dependency-path: controlplane/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check the official signed and notarized macOS 0.2.14
+        run: |
+          archive="$RUNNER_TEMP/aifree.app.tar.gz"
+          curl -fsSL --retry 3 https://downloads.aifree.sg/desktop/0.2.14/darwin-universal/aifree.app.tar.gz -o "$archive"
+          printf '%s  %s\n' 327958a5570b71a741224eb82621cc674b6d95fc00a06902d8c7204d4f39ffac "$archive" | shasum -a 256 -c
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          app="$RUNNER_TEMP/aifree.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist)" = 0.2.14
+          codesign --verify --deep --strict "$app"
+          xcrun stapler validate "$app"
+          echo "AIFREE_RELEASE_DESKTOP=$app/Contents/MacOS/ccproxy-desktop" >> "$GITHUB_ENV"
+      - name: Build the native UI test and start disposable PostgreSQL
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
+          ui=controlplane/test/subscription/macos
+          xcodegen generate --spec "$ui/project.yml"
+          xcodebuild build-for-testing -quiet -project "$ui/SignedDesktop.xcodeproj" -scheme SignedDesktop \
+            -destination 'platform=macOS' -derivedDataPath "$RUNNER_TEMP/ui-build" CODE_SIGN_IDENTITY=-
+          if ! command -v initdb >/dev/null; then
+            brew list --versions postgresql@16 >/dev/null || brew install postgresql@16
+            export PATH="$(brew --prefix postgresql@16)/bin:$PATH"
+          fi
+          db="$RUNNER_TEMP/pilot-db"
+          initdb --auth=trust --no-locale -D "$db"
+          pg_ctl -D "$db" -l "$RUNNER_TEMP/pilot-db.log" -o "-h 127.0.0.1 -p 55432" -w start
+          echo "TEST_DATABASE_URL=postgresql://$(id -un)@127.0.0.1:55432/postgres?sslmode=disable" >> "$GITHUB_ENV"
+      - name: Verify billing, real transfers and tray behavior in the release
+        working-directory: controlplane
+        run: |
+          (cd ../egress/agent && go build -o "$RUNNER_TEMP/exit-agent" .)
+          export RUNNER_ENVIRONMENT="${{ runner.environment }}"
+          export AIFREE_NATIVE_AGENT="$RUNNER_TEMP/exit-agent"
+          export AIFREE_NATIVE_OUTPUT="$RUNNER_TEMP/desktop-149"
+          go test -count=1 -timeout=11m -v -run '^Test(NativeSubscriptionTransport|DesktopEmailLoginRequiresWP4Subscription|ProvisioningWaitsForPaidInvoiceAndReleasesAtPeriodEnd|StripeFailedRenewalUsesGraceFromTheUnpaidInvoice)$' .
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: signed-macos-subscription-acceptance
+          path: ${{ runner.temp }}/desktop-149/result.json
+          retention-days: 10

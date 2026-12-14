@@ -12,6 +12,7 @@ import re
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import threading
 import urllib.error
@@ -372,18 +373,23 @@ def measure_desktop_stop(desktop, observed):
 
 
 def main(args):
-    assert os.name == "nt", "This UI fixture requires the native Windows WebView."
+    mac = sys.platform == "darwin"
+    assert mac or os.name == "nt"
+    assert os.environ.get("AIFREE_ISOLATED_RELEASE_TEST") == "1"
+    assert os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     desktop_exe = Path(args.desktop)
     folder = desktop_exe.parent
-    box, frpc, cli = (folder / name for name in ("sing-box.exe", "frpc.exe", "aifree.exe"))
+    suffix = "" if mac else ".exe"
+    box, frpc, cli = (folder / (name + suffix) for name in ("sing-box", "frpc", "aifree"))
     assert call(cli, "--version", timeout=8).stdout.strip() == "aifree 0.2.14"
     root = Path(__file__).resolve().parents[3]
     pins = pinned_binaries(out)
     authority = json.loads(Path(args.authority).read_text(encoding="utf-8"))
     access = Authorization(authority)
-    profile = Path(os.environ["APPDATA"]) / "cc-proxy"
+    support = Path.home() / "Library/Application Support" if mac else Path(os.environ["APPDATA"])
+    profile = support / "cc-proxy"
     assert not (profile / "session.json").exists(), "A disposable desktop profile is required."
     profile.mkdir(exist_ok=True)
     reality = call(box, "generate", "reality-keypair", timeout=10).stdout
@@ -419,13 +425,18 @@ def main(args):
         # Start the normal privileged helper explicitly in the disposable runner. The official frontend stays
         # unprivileged and reuses this approved rule-protection process when its Connect control is used.
         bootstrap = uuid.uuid4().hex
-        runtime = Path(os.environ["ProgramData"]) / "CCProxy"
+        runtime = Path("/Library/Application Support/CCProxy") if mac else Path(os.environ["ProgramData"]) / "CCProxy"
         write(profile / "sing-box.json", cfg)
         write(profile / "connection-id", bootstrap)
         write(profile / "heartbeat", "1")
         write(profile / "protect-proxy-rules", "1")
-        start(lab, out, "supervisor-launch", [cli, "--state-dir", profile, "tunnel", "--singbox", box,
-              "--heartbeat-timeout", "120", "--connection-id", bootstrap])
+        command = [cli, "--state-dir", profile, "tunnel", "--singbox", box,
+                   "--heartbeat-timeout", "120", "--connection-id", bootstrap]
+        if mac:
+            from released_macos import start_supervisor
+            start_supervisor(lab, out, profile, command)
+        else:
+            start(lab, out, "supervisor-launch", command)
 
         def guard_state(state):
             status = json.loads((runtime / "status.json").read_text())
@@ -442,6 +453,10 @@ def main(args):
             "outbounds":[witness_out],"route":{"final":"egress","auto_detect_interface":True},
         })])
         witness = lab.enter_context(wait_flow(witness_port, target, "unaffected witness"))
+        if mac:
+            from released_macos import run_cases
+            run_cases(desktop_exe, out, profile, runtime, authority, witness)
+            return
         cdp_port = port()
         env = os.environ.copy()
         env["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (

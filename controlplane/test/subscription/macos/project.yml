@@ -1,0 +1,31 @@
+name: SignedDesktop
+options:
+  bundleIdPrefix: sg.aifree.acceptance
+  deploymentTarget:
+    macOS: "14.0"
+settings:
+  GENERATE_INFOPLIST_FILE: YES
+  CODE_SIGN_STYLE: Manual
+  CODE_SIGN_IDENTITY: "-"
+  SWIFT_VERSION: "5.0"
+targets:
+  TestHost:
+    type: application
+    platform: macOS
+    sources: [TestHost.swift]
+  DesktopUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources: [DesktopUITests.swift]
+    dependencies:
+      - target: TestHost
+    settings:
+      TEST_TARGET_NAME: TestHost
+schemes:
+  SignedDesktop:
+    build:
+      targets:
+        TestHost: all
+        DesktopUITests: [test]
+    test:
+      targets: [DesktopUITests]
