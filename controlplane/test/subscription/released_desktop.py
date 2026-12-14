@@ -93,6 +93,8 @@ def controller(authority, config, direct, relay, observer=None):
         def do_GET(self):
             path = self.path.split("?")[0]
             if path == "/v1/subscription-access":
+                if observer is not None and observer.status_unavailable:
+                    return self.send_data(503, b'{"error":"temporary fixture outage"}')
                 with self.actual(self.path, conditional=True) as upstream:
                     return self.send_data(upstream.code, upstream.read(), upstream.headers.get("ETag"))
             if path == "/v1/me":

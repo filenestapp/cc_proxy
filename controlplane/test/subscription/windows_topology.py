@@ -14,6 +14,7 @@ class LinkObserver:
         self.port = port
         self.mode = "ok"
         self.calls = 0
+        self.status_unavailable = False
 
     def report(self):
         self.calls += 1
@@ -78,6 +79,21 @@ def ready_card(desktop, roles):
 def check(desktop, observer):
     try:
         languages(desktop, "en")
+        click(desktop, "#settings-open")
+        summary = "document.getElementById('subscription-summary').textContent"
+        eventually(lambda: "Residential IP" in desktop.eval(summary) and "Active" in desktop.eval(summary),
+                   "the current plan and eligibility were not displayed")
+        observer.status_unavailable = True
+        try:
+            eventually(lambda: "Could not check the latest subscription status" in desktop.eval(summary),
+                       "the temporary outage did not show the status-check error", 18)
+            assert "Payment failed" not in desktop.eval(summary)
+        finally:
+            observer.status_unavailable = False
+        eventually(lambda: "Active" in desktop.eval(summary) and "Could not check" not in desktop.eval(summary),
+                   "the account summary did not recover after the controller returned", 18)
+        click(desktop, "#settings-back")
+        print("Signed Windows account summary distinguished a status check outage from a billing failure and recovered.", flush=True)
         desktop.click_connection()
         eventually(lambda: connected(desktop, "p2p_direct"), "the Windows P2P path was not verified")
         direct = eventually(lambda: ready_card(desktop, ["local", "exit"]), "Direct card did not settle", 40)
