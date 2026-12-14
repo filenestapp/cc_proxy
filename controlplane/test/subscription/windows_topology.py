@@ -21,9 +21,11 @@ class LinkObserver:
         if self.mode == "ok":
             with socket.create_connection(("127.0.0.1", self.port), timeout=4) as stream:
                 exchange(stream)
-                start = time.monotonic_ns()
+                start = time.perf_counter_ns()
                 exchange(stream)
-                report["rtt_ms"] = (time.monotonic_ns() - start) / 1_000_000
+                report["rtt_ms"] = (time.perf_counter_ns() - start) / 1_000_000
+        print("Independent STCP response:", report, "monotonic resolution:",
+              time.get_clock_info("monotonic").resolution, flush=True)
         return report
 
 
