@@ -104,6 +104,7 @@ def controller(authority, config, direct, relay, observer=None):
                     value.update(entry={"host": LOOPBACK, "port": direct["bind_port"]}, egress_ip=None)
                     return self.send_data(200, json.dumps(value).encode())
             if path == "/v1/relay-latency" and observer is not None:
+                print("Observer mode:", observer.mode, flush=True)
                 return self.send_data(200, json.dumps(observer.report()).encode())
             if path == "/v1/relay-paths":
                 return self.send_data(200, json.dumps([summary]).encode())
@@ -145,9 +146,16 @@ def configuration(root, direct_port, vpn_id, public, short):
 
 def setup_relay(lab, out, frps, frpc, exit_port):
     cert, key = out / "frps.pem", out / "frps-key.pem"
+    ca, ca_key = out / "ca.pem", out / "ca-key.pem"
+    request = out / "frps.csr"
+    extensions = write(out / "frps.ext", f"subjectAltName=DNS:{FRP_HOST}\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n")
     call("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-         "-subj", f"/CN={FRP_HOST}", "-addext", f"subjectAltName=DNS:{FRP_HOST}",
-         "-keyout", key, "-out", cert, timeout=20)
+         "-subj", "/CN=PilotFixtureCA", "-addext", "basicConstraints=critical,CA:TRUE",
+         "-keyout", ca_key, "-out", ca, timeout=20)
+    call("openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
+         "-subj", f"/CN={FRP_HOST}", "-keyout", key, "-out", request, timeout=20)
+    call("openssl", "x509", "-req", "-in", request, "-CA", ca, "-CAkey", ca_key,
+         "-CAcreateserial", "-out", cert, "-days", "1", "-extfile", extensions, timeout=20)
     token, secret = uuid.uuid4().hex, uuid.uuid4().hex
     broker_port, direct_port, relay_port = port(), port(), port()
     stun_port = stun(lab)
@@ -167,7 +175,7 @@ natHoleStunServer = "{LOOPBACK}:{stun_port}"
 auth.method = "token"
 auth.token = "{token}"
 transport.tls.enable = true
-transport.tls.trustedCaFile = {cert_path}
+transport.tls.trustedCaFile = {json.dumps(ca.as_posix())}
 transport.tls.serverName = "{FRP_HOST}"
 loginFailExit = false
 '''
@@ -205,7 +213,7 @@ secretKey = "{secret}"
 '''
     start(lab, out, "frpc-exit", [frpc, "-c", write(out / "frpc-exit.toml", exporter)])
     common = dict(server_addr=LOOPBACK, server_port=broker_port, tls_server_name=FRP_HOST,
-                  ca_pem=cert.read_text(), auth_token=token, secret_key=secret,
+                  ca_pem=ca.read_text(), auth_token=token, secret_key=secret,
                   bind_addr=LOOPBACK, exit_state="ready")
     direct = dict(common, transport="xtcp", proxy_name="qa-direct", bind_port=direct_port,
                   stun_address=f"{LOOPBACK}:{stun_port}")

@@ -118,5 +118,7 @@ def check(desktop, observer):
         eventually(lambda: desktop.view()["tunnel"] == "stopped", "the native disconnect did not finish")
         languages(desktop, "en")
     except Exception:
+        state = desktop.view()
+        print("Safe native measurements:", json.dumps(state.get("latency")), "observer calls", observer.calls, flush=True)
         print("Last native card:", json.dumps(card(desktop)), flush=True)
         raise
