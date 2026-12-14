@@ -119,6 +119,13 @@ def check(desktop, observer):
         desktop.click_connection()
         eventually(lambda: desktop.view()["tunnel"] == "stopped", "the native disconnect did not finish")
         languages(desktop, "en")
+        # The native owner releases its connection lock on the next background poll.
+        eventually(lambda: desktop.eval("""(() => {
+            const control = document.getElementById('toggle');
+            return control.getAttribute('aria-checked') === 'false' &&
+                control.dataset.state === 'stopped' && !control.disabled;
+        })()"""), "the switch did not return to Disconnected")
+        time.sleep(1.5)
     except Exception:
         state = desktop.view()
         print("Safe native measurements:", json.dumps(state.get("latency")), "observer calls", observer.calls, flush=True)
