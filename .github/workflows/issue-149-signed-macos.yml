@@ -36,7 +36,7 @@ jobs:
           printf '%s  %s\n' 327958a5570b71a741224eb82621cc674b6d95fc00a06902d8c7204d4f39ffac "$archive" | shasum -a 256 -c
           tar -xzf "$archive" -C "$RUNNER_TEMP"
           app="$RUNNER_TEMP/aifree.app"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist)" = 0.2.14
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = 0.2.14
           codesign --verify --deep --strict "$app"
           xcrun stapler validate "$app"
           echo "AIFREE_RELEASE_DESKTOP=$app/Contents/MacOS/ccproxy-desktop" >> "$GITHUB_ENV"
