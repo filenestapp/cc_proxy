@@ -95,6 +95,8 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check websocket-client==1.8.0
           (cd ../egress/agent && go build -o "$RUNNER_TEMP/exit-agent.exe" .)
+          export RUNNER_ENVIRONMENT="${{ runner.environment }}"
+          export AIFREE_WINDOWS_TOPOLOGY=1
           export AIFREE_NATIVE_AGENT="$RUNNER_TEMP/exit-agent.exe"
           export AIFREE_RELEASE_DESKTOP="$AIFREE_HELPERS/ccproxy-desktop.exe"
           export AIFREE_NATIVE_OUTPUT="$RUNNER_TEMP/desktop-149"
@@ -105,5 +107,5 @@ jobs:
           name: signed-windows-subscription-acceptance
           path: |
             ${{ runner.temp }}/desktop-149/result.json
-            ${{ runner.temp }}/desktop-149/*.log
+            ${{ runner.temp }}/desktop-149/frps.log
           retention-days: 10

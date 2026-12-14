@@ -66,7 +66,7 @@ def event(authority, successful):
     return before, committed
 
 
-def controller(authority, config, direct, relay):
+def controller(authority, config, direct, relay, observer=None):
     summary = {k: relay[k] for k in ("id", "revision", "name", "region", "exit_state")}
     summary.update(display_name="QA Relay", hops=[], legacy_default=True)
 
@@ -103,6 +103,8 @@ def controller(authority, config, direct, relay):
                     value = json.loads(body)
                     value.update(entry={"host": LOOPBACK, "port": direct["bind_port"]}, egress_ip=None)
                     return self.send_data(200, json.dumps(value).encode())
+            if path == "/v1/relay-latency" and observer is not None:
+                return self.send_data(200, json.dumps(observer.report()).encode())
             if path == "/v1/relay-paths":
                 return self.send_data(200, json.dumps([summary]).encode())
             if path in ("/v1/config", "/v1/xtcp-visitor", "/v1/relay-route"):
@@ -169,6 +171,29 @@ transport.tls.trustedCaFile = {cert_path}
 transport.tls.serverName = "{FRP_HOST}"
 loginFailExit = false
 '''
+    observer = None
+    if os.environ.get("AIFREE_WINDOWS_TOPOLOGY") == "1":
+        from windows_topology import LinkObserver
+        echo = serve(Server((LOOPBACK, 0), Echo), lab)
+        observer = LinkObserver(port())
+        visitor = exporter + f"""
+[[visitors]]
+name = "test-link"
+type = "stcp"
+serverName = "observer"
+bindAddr = "{LOOPBACK}"
+bindPort = {observer.port}
+secretKey = "{secret}"
+"""
+        exporter += f"""
+[[proxies]]
+name = "observer"
+type = "stcp"
+localIP = "{LOOPBACK}"
+localPort = {echo}
+secretKey = "{secret}"
+"""
+        start(lab, out, "link-observer", [frpc, "-c", write(out / "link-observer.toml", visitor)])
     for name, kind in (("qa-direct", "xtcp"), ("qa-relay", "stcp")):
         exporter += f'''
 [[proxies]]
@@ -186,7 +211,7 @@ secretKey = "{secret}"
                   stun_address=f"{LOOPBACK}:{stun_port}")
     relay = dict(common, transport="relay", proxy_name="qa-relay", bind_port=relay_port,
                  id=1, revision=1, name="QA Relay", region="HK")
-    return direct, relay
+    return direct, relay, observer
 
 
 class Desktop:
@@ -417,9 +442,9 @@ def main(args):
         start(lab, out, "agent", [args.agent, "--cp", f"http://{LOOPBACK}:{agent_api}", "--token-file", agent_token,
               "--run", "--interval", "30", "--singbox", box, "--state-dir", out / "agent-state",
               "--config", out / "exit.json", "--confirm-api", f"{LOOPBACK}:{port()}", "--usage-api", "off"])
-        direct, relay = setup_relay(lab, out, pins["frps"], frpc, exit_port)
+        direct, relay, observer = setup_relay(lab, out, pins["frps"], frpc, exit_port)
         cfg = configuration(root, direct["bind_port"], authority["account_uuid"], public, short)
-        api = serve(controller(authority, cfg, direct, relay), lab)
+        api = serve(controller(authority, cfg, direct, relay, observer), lab)
         write(profile / "session.json", dict(server=f"http://{LOOPBACK}:{api}", user=access.account,
              device="native-client", token=authority["desktop_token"], id=uuid.uuid4().hex))
         # Start the normal privileged helper explicitly in the disposable runner. The official frontend stays
@@ -473,6 +498,9 @@ def main(args):
                     shutil.copy2(source, out / (source.name + ".log"))
         lab.callback(save_diagnostics)
         eventually(lambda: desktop.view(online=True).get("has_assignment"), "signed app did not load the disposable subscription")
+        if observer is not None:
+            from windows_topology import check
+            check(desktop, observer)
         results = []
         for route in ("direct", "relay"):
             for tray in (False, True):
