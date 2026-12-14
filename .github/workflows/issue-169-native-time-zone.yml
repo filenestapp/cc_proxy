@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2022]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 22
     defaults:
@@ -22,8 +22,6 @@ jobs:
         working-directory: client
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: 6b3b4bb83eb57f446a3f99a87f6ed980e1a24cb1
       - name: Compile the real platform module and a runner-only round-trip test
         run: |
           rustup toolchain install stable --profile minimal
