@@ -190,3 +190,105 @@ func TestUpgradeWithoutFreeIPKeepsServiceAndQueues(t *testing.T) {
 		t.Fatalf("the dedicated IP did not clear the waiting state: %+v", sub.Proxy)
 	}
 }
+
+func (f *planChangeFixture) ip(address string) ipView {
+	f.Helper()
+	ips, err := listIPs(f.Context(), f.s.pool, "", f.s.now())
+	require(f.T, err)
+	for _, ip := range ips {
+		if ip.IP == address {
+			return ip
+		}
+	}
+	f.Fatalf("IP %s does not exist", address)
+	return ipView{}
+}
+
+func TestDowngradeReleasesDedicatedIP(t *testing.T) {
+	for _, plan := range []string{"standard", "premium"} {
+		t.Run(plan, func(t *testing.T) {
+			f := newPlanChangeFixture(t, "203.0.113.3", "203.0.113.4")
+			alice, bob, carol := f.customer("alice"), f.customer("bob"), f.customer("carol")
+			f.wantBinding(f.subscribe(alice, "sub_a", plan, "active"), "203.0.113.3", "exclusive")
+			f.wantBinding(f.subscribe(bob, "sub_b", "residential_ip", "active"), "203.0.113.4", "shared")
+			token, _, err := f.s.loginCustomerProxy(t.Context(), alice.ID, "desktop", "darwin")
+			require(t, err)
+			before, err := version(t.Context(), f.s.pool)
+			require(t, err)
+
+			downgraded := f.subscribe(alice, "sub_a", "residential_ip", "active")
+			f.wantBinding(downgraded, "203.0.113.4", "shared")
+			if released := f.ip("203.0.113.3"); released.Status != "cooldown" {
+				t.Fatalf("the dedicated IP must be released into cooldown: %+v", released)
+			}
+			after, err := version(t.Context(), f.s.pool)
+			require(t, err)
+			if after <= before {
+				t.Fatal("the exit agent was not notified of the move")
+			}
+			_, err = f.s.identifyDevice(t.Context(), token)
+			require(t, err)
+			access, err := proxyAccess(t.Context(), f.s.pool, downgraded.Name, f.s.now())
+			require(t, err)
+			if !access.Allowed || f.waitingAlerts() != 0 {
+				t.Fatalf("the downgrade interrupted service: %+v", access)
+			}
+
+			// Later events, such as a renewal, must not move the customer again.
+			renewed := f.subscribe(alice, "sub_a", "residential_ip", "active")
+			f.wantBinding(renewed, "203.0.113.4", "shared")
+			if *renewed.Port != *downgraded.Port {
+				t.Fatalf("renewal moved the entry port from %d to %d", *downgraded.Port, *renewed.Port)
+			}
+
+			f.now = f.now.Add((defaultCooldown + 1) * time.Second)
+			f.wantBinding(f.subscribe(carol, "sub_c", "standard", "active"), "203.0.113.3", "exclusive")
+		})
+	}
+}
+
+func TestDowngradeSharesCurrentIPWhenNoSharedIPHasRoom(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		full bool
+	}{{"no shared IP in use", false}, {"shared IP full", true}} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newPlanChangeFixture(t, "203.0.113.3", "203.0.113.4", "203.0.113.5")
+			alice, bob, carol := f.customer("alice"), f.customer("bob"), f.customer("carol")
+			before := f.subscribe(alice, "sub_a", "standard", "active")
+			if test.full {
+				f.wantBinding(f.subscribe(bob, "sub_b", "residential_ip", "active"), "203.0.113.4", "shared")
+				_, err := f.s.pool.Exec(t.Context(), `INSERT INTO settings(key,value) VALUES('shared_ip_user_limit','1')
+					ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`)
+				require(t, err)
+			}
+
+			// Moving to the free 203.0.113.5 would interrupt service without saving an IP.
+			after := f.subscribe(alice, "sub_a", "residential_ip", "active")
+			f.wantBinding(after, *before.IP, "shared")
+			if *after.Port != *before.Port {
+				t.Fatalf("downgrade moved the entry port from %d to %d", *before.Port, *after.Port)
+			}
+			if f.waitingAlerts() != 0 {
+				t.Fatal("a downgraded customer must not wait for an IP")
+			}
+			if !test.full {
+				f.wantBinding(f.subscribe(carol, "sub_c", "residential_ip", "active"), *before.IP, "shared")
+			}
+		})
+	}
+}
+
+func TestDowngradeWhileWaitingForDedicatedIP(t *testing.T) {
+	f := newPlanChangeFixture(t, "203.0.113.3")
+	alice, bob := f.customer("alice"), f.customer("bob")
+	f.subscribe(alice, "sub_a", "residential_ip", "active")
+	f.subscribe(bob, "sub_b", "residential_ip", "active")
+	f.subscribe(alice, "sub_a", "standard", "active")
+	f.wantBinding(f.subscribe(alice, "sub_a", "residential_ip", "active"), "203.0.113.3", "shared")
+	queue, err := f.s.listProvisioning(t.Context())
+	require(t, err)
+	if len(queue) != 0 || f.waitingAlerts() != 0 {
+		t.Fatalf("the downgrade left the customer in the queue: %+v", queue)
+	}
+}
