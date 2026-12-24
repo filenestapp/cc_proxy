@@ -114,6 +114,7 @@ https://app.aifree.sg/account/reset?token=...
 | 首次进入 `active` | 建代理账号（`users.name = 'c' || customer_id`，`mode = exclusive`，随机密码不外发），写 `customer_proxy`，调用现有 `assign` 分配独享 IP。无可用 IP 时订阅仍为 `active`，`proxy.state = waiting_ip`，产生告警并进入开通队列 |
 | `standard`/`premium` 进入 `active` | 开通队列新增 `team_seat` 项，状态 `todo` |
 | 从 `residential_ip` 升级到 `standard`/`premium` | 当前 IP 无他人使用时保留并改为 `exclusive`；否则换到空闲的独享 IP。无空闲 IP 时继续使用共享 IP，`proxy.state = waiting_ip`，产生告警并进入开通队列 |
+| 从 `standard`/`premium` 降级到 `residential_ip` | 换到已有用户且未满的共享 IP，原独享 IP 进入 cooldown；没有这样的共享 IP 时保留当前 IP 并改为 `shared`，供其他共享用户加入 |
 | 进入 `past_due` | 不动资源，用户中心提示更新支付方式 |
 | 进入 `cancelled` | 吊销全部设备，`release` 释放 IP（进入现有 cooldown），代理账号保留以便续订；邮箱按 WP8 规则停用 |
 | 再次订阅 | 复用代理账号，重新 `assign` |

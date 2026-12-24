@@ -660,25 +660,29 @@ func (s *store) provisionSubscription(ctx context.Context, tx pgx.Tx, subscripti
 		return err
 	}
 	bind := u.IP == nil
-	if u.IP != nil && !shared && u.Mode != mode {
+	downgraded := u.IP != nil && shared && u.Mode != mode
+	if downgraded {
+		// Joining a shared IP already in use releases the dedicated one. Moving to a free IP would save nothing.
+		bind = true
+	} else if u.IP != nil && u.Mode != mode {
 		// An upgraded customer keeps an IP nobody else holds and otherwise moves to a dedicated one.
 		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE egress_ip=$1::text::inet AND name<>$2)", *u.IP, user).Scan(&bind); err != nil {
 			return err
 		}
 	}
 	// Until a dedicated IP is free, an upgraded customer stays on the shared IP, which requires shared mode.
-	if u.Mode != mode && (u.IP == nil || (!shared && !bind)) {
+	if u.Mode != mode && (u.IP == nil || downgraded || !bind) {
 		if _, err := tx.Exec(ctx, "UPDATE users SET mode=$2 WHERE name=$1", user, mode); err != nil {
 			return err
 		}
 	}
 	if bind {
 		u.Mode = mode
-		ip, h, port, assignErr := s.chooseBinding(ctx, tx, u, assignment{reuseSharedIP: shared})
-		if assignErr != nil {
-			if statusOf(assignErr) != http.StatusConflict {
-				return assignErr
-			}
+		ip, h, port, assignErr := s.chooseBinding(ctx, tx, u, assignment{reuseSharedIP: shared, occupiedOnly: downgraded})
+		if assignErr != nil && statusOf(assignErr) != http.StatusConflict {
+			return assignErr
+		}
+		if assignErr != nil && !downgraded {
 			_, err = tx.Exec(ctx, "UPDATE customer_proxy SET state='waiting_ip',updated_at=$2 WHERE customer_id=$1", customerID, s.now())
 			if err != nil {
 				return err
@@ -686,11 +690,19 @@ func (s *store) provisionSubscription(ctx context.Context, tx pgx.Tx, subscripti
 			_, err = tx.Exec(ctx, `INSERT INTO provisioning(customer_id,subscription_id,kind,created_at) VALUES($1,$2,'waiting_ip',$3) ON CONFLICT DO NOTHING`, customerID, subscriptionID, s.now())
 			return err
 		}
-		if _, err = tx.Exec(ctx, "UPDATE users SET mode=$5,egress_ip=$2::text::inet,host=$3,port=$4 WHERE name=$1", user, ip, h.Name, port, mode); err != nil {
-			return err
-		}
-		if err := bumpVersion(ctx, tx); err != nil {
-			return err
+		// A downgraded customer with no shared IP to join keeps the current one, now open to other shared users.
+		if assignErr == nil {
+			if _, err = tx.Exec(ctx, "UPDATE users SET mode=$5,egress_ip=$2::text::inet,host=$3,port=$4 WHERE name=$1", user, ip, h.Name, port, mode); err != nil {
+				return err
+			}
+			if u.IP != nil {
+				if err := s.coolIfFree(ctx, tx, *u.IP); err != nil {
+					return err
+				}
+			}
+			if err := bumpVersion(ctx, tx); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err = tx.Exec(ctx, "UPDATE customer_proxy SET state='ready',updated_at=$2 WHERE customer_id=$1", customerID, s.now()); err != nil {

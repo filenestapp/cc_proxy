@@ -327,6 +327,7 @@ type assignment struct {
 	Host string   `json:"host"`
 
 	reuseSharedIP bool
+	occupiedOnly  bool // with reuseSharedIP, never open a free IP
 }
 
 type assignmentResult struct {
@@ -398,7 +399,8 @@ func (s *store) chooseBinding(ctx context.Context, db database, user userRow, re
 						WHERE host = e.host AND port BETWEEN h.port_min AND h.port_max) < h.port_max - h.port_min + 1)
 				GROUP BY e.ip
 				HAVING count(u.name) < `+sharedIPUserLimitSQL+` AND COALESCE(bool_and(u.mode = 'shared'), true)
-				ORDER BY count(u.name) DESC, e.ip LIMIT 1`, req.Host, s.now(), user.IP, user.Host).Scan(&ip)
+					AND (NOT $5 OR count(u.name) > 0)
+				ORDER BY count(u.name) DESC, e.ip LIMIT 1`, req.Host, s.now(), user.IP, user.Host, req.occupiedOnly).Scan(&ip)
 		} else {
 			err = db.QueryRow(ctx, `SELECT host(e.ip) FROM egress_ips e
 				WHERE ($1 = '' OR e.host = $1) AND NOT e.banned AND e.cooldown_until <= $2
