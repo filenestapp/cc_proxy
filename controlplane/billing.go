@@ -169,6 +169,9 @@ func (s *store) updatePlans(ctx context.Context, plans []planView) error {
 	})
 }
 
+// An upgraded customer still on a shared IP because no dedicated IP was free.
+const awaitingDedicatedIP = "cp.state='waiting_ip' AND u.mode='shared' AND u.egress_ip IS NOT NULL"
+
 func (s *store) customerEntitlement(ctx context.Context, customerID int64) (*subscriptionView, any, error) {
 	sub, err := rowOf[subscriptionView](ctx, s.pool, `SELECT s.id,s.plan_code AS plan,s.status,s.current_period_start,s.current_period_end,s.cancel_at_period_end,
 	(SELECT status FROM provisioning WHERE subscription_id=s.id AND kind='team_seat' AND s.plan_code IN ('standard','premium') ORDER BY id DESC LIMIT 1) AS team_seat
@@ -181,8 +184,8 @@ func (s *store) customerEntitlement(ctx context.Context, customerID int64) (*sub
 		return nil, nil, err
 	}
 	var proxy proxyView
-	err = s.pool.QueryRow(ctx, `SELECT CASE WHEN u.egress_ip IS NOT NULL THEN 'ready' WHEN cp.state='ready' THEN 'waiting_ip' ELSE cp.state END,host(u.egress_ip)
-		FROM customer_proxy cp JOIN users u ON u.name=cp.user_name WHERE cp.customer_id=$1`, customerID).Scan(&proxy.State, &proxy.EgressIP)
+	err = s.pool.QueryRow(ctx, `SELECT CASE WHEN `+awaitingDedicatedIP+` AND $2 IN ('standard','premium') THEN 'waiting_ip' WHEN u.egress_ip IS NOT NULL THEN 'ready' WHEN cp.state='ready' THEN 'waiting_ip' ELSE cp.state END,host(u.egress_ip)
+		FROM customer_proxy cp JOIN users u ON u.name=cp.user_name WHERE cp.customer_id=$1`, customerID, sub.Plan).Scan(&proxy.State, &proxy.EgressIP)
 	if errors.Is(err, pgx.ErrNoRows) {
 		sub.Proxy = proxyView{State: "none"}
 		return &sub, nil, nil
@@ -656,13 +659,21 @@ func (s *store) provisionSubscription(ctx context.Context, tx pgx.Tx, subscripti
 	if err != nil {
 		return err
 	}
-	if u.IP == nil {
-		if shared && u.Mode != mode {
-			if _, err := tx.Exec(ctx, "UPDATE users SET mode=$2 WHERE name=$1", user, mode); err != nil {
-				return err
-			}
-			u.Mode = mode
+	bind := u.IP == nil
+	if u.IP != nil && !shared && u.Mode != mode {
+		// An upgraded customer keeps an IP nobody else holds and otherwise moves to a dedicated one.
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE egress_ip=$1::text::inet AND name<>$2)", *u.IP, user).Scan(&bind); err != nil {
+			return err
 		}
+	}
+	// Until a dedicated IP is free, an upgraded customer stays on the shared IP, which requires shared mode.
+	if u.Mode != mode && (u.IP == nil || (!shared && !bind)) {
+		if _, err := tx.Exec(ctx, "UPDATE users SET mode=$2 WHERE name=$1", user, mode); err != nil {
+			return err
+		}
+	}
+	if bind {
+		u.Mode = mode
 		ip, h, port, assignErr := s.chooseBinding(ctx, tx, u, assignment{reuseSharedIP: shared})
 		if assignErr != nil {
 			if statusOf(assignErr) != http.StatusConflict {
@@ -675,7 +686,7 @@ func (s *store) provisionSubscription(ctx context.Context, tx pgx.Tx, subscripti
 			_, err = tx.Exec(ctx, `INSERT INTO provisioning(customer_id,subscription_id,kind,created_at) VALUES($1,$2,'waiting_ip',$3) ON CONFLICT DO NOTHING`, customerID, subscriptionID, s.now())
 			return err
 		}
-		if _, err = tx.Exec(ctx, "UPDATE users SET egress_ip=$2::text::inet,host=$3,port=$4 WHERE name=$1", user, ip, h.Name, port); err != nil {
+		if _, err = tx.Exec(ctx, "UPDATE users SET mode=$5,egress_ip=$2::text::inet,host=$3,port=$4 WHERE name=$1", user, ip, h.Name, port, mode); err != nil {
 			return err
 		}
 		if err := bumpVersion(ctx, tx); err != nil {
