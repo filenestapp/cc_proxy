@@ -325,8 +325,10 @@ func (s *store) evaluateAlerts(ctx context.Context, send func(context.Context, s
 		}
 		conditions := alertConditions(topo, cfg)
 		waiting, err := rowsOf[struct{ UserName string }](ctx, tx, `SELECT cp.user_name FROM customer_proxy cp
-			JOIN users u ON u.name=cp.user_name WHERE cp.state IN ('waiting_ip','ready') AND u.egress_ip IS NULL
-			AND EXISTS (SELECT 1 FROM subscriptions s WHERE s.customer_id=cp.customer_id AND s.status IN ('active','past_due'))`)
+			JOIN users u ON u.name=cp.user_name WHERE EXISTS (SELECT 1 FROM subscriptions s
+				WHERE s.customer_id=cp.customer_id AND s.status IN ('active','past_due')
+				AND ((cp.state IN ('waiting_ip','ready') AND u.egress_ip IS NULL)
+					OR (`+awaitingDedicatedIP+` AND s.plan_code IN ('standard','premium'))))`)
 		if err != nil {
 			return err
 		}
