@@ -73,4 +73,6 @@ rsvg-convert -w 180 -h 180 brand/aifree-icon.svg -o site/apple-touch-icon.png
 
 - Don't use other companies' product names or logos in headings, plan names or imagery. Describe the seat generically as an "AI team-plan seat".
 - Don't call aifree "official", and don't promise that accounts won't be restricted or banned.
+- Residential IP is a shared IP; Standard and Premium get a dedicated one. Don't describe aifree as a whole as "dedicated" or "独享".
+- Mailboxes are created by an administrator on request, so don't describe them as self-service.
 - Prices: Standard 600, Premium 1500, Residential IP 400 CNY per month. They also live in the `plans` table in the control plane; keep both in step.
