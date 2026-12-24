@@ -7,6 +7,8 @@
 //   - GET /agent/server-config with If-None-Match. A new version waits until none newer has arrived for --settle
 //     seconds (at most --max-delay), is checked with `sing-box check`, staged in --state-dir and copied to --config
 //     only for a reload. A version that fails the check is not retried.
+//   - GET /agent/credential-access (credential_access.go): which credentials belong to signed-in devices. Signing in
+//     and out changes local rule sets instead of the configuration, so it needs no reload.
 //   - Each candidate gets a random Clash API secret and a marker outbound. After a reload the agent asks sing-box on
 //     --confirm-api (loopback) for /proxies with that secret; only an answer that lists the marker confirms the
 //     candidate. The heartbeat (POST /agent/report) carries config_etag (the confirmed version), apply_state

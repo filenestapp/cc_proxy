@@ -34,6 +34,7 @@ import (
 	"log"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +55,11 @@ CREATE TABLE IF NOT EXISTS usage_credentials (
     credential text PRIMARY KEY, -- hex SHA-256 of a VLESS UUID a host was configured with; never the UUID itself
     device_id bigint NOT NULL,
     first_served double precision NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS usage_slots (
+    slot bigint PRIMARY KEY, -- credential_slots.id, which is never reused
+    device_id bigint NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS usage_served (
@@ -133,6 +139,7 @@ var usageZone = time.FixedZone("Asia/Singapore", usageOffset)
 
 var (
 	usageCollectorPattern  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	usageSlotPattern       = regexp.MustCompile(`^[^/ ]+/slot ([0-9]{1,18})$`) // credential_slots.go
 	usageCredentialPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
@@ -144,6 +151,7 @@ type servedDevice struct {
 	Name      string  `db:"name"`
 	CreatedAt float64 `db:"created_at"`
 	UUID      string  `db:"uuid"`
+	Slot      int64   `db:"slot"` // 0 without one
 }
 
 // credentialHash is how usage reports name a VLESS credential: hex SHA-256 of its UUID in canonical text form.
@@ -152,8 +160,9 @@ func credentialHash(uuid string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-const servedDevicesSQL = `SELECT d.id, d.user_name, d.name, d.created_at, d.uuid::text AS uuid
-	FROM devices d JOIN users u ON d.user_name = u.name
+const servedDevicesSQL = `SELECT d.id, d.user_name, d.name, d.created_at, d.uuid::text AS uuid,
+	COALESCE(c.id, 0) AS slot
+	FROM devices d JOIN users u ON d.user_name = u.name LEFT JOIN credential_slots c ON c.uuid = d.uuid
 	WHERE u.host = $1 AND d.revoked_at IS NULL`
 
 func servedDevices(ctx context.Context, db database, host string) ([]servedDevice, error) {
@@ -203,8 +212,9 @@ func (s *store) noteServed(ctx context.Context, db database, host string, device
 	}
 	n := len(devices)
 	ids, users, names, created := make([]int64, n), make([]string, n), make([]string, n), make([]float64, n)
-	credentials := make([]string, n)
+	credentials, slots := make([]string, n), make([]int64, n)
 	for i, d := range devices {
+		slots[i] = d.Slot
 		ids[i], users[i], names[i], created[i], credentials[i] = d.ID, d.User, d.Name, d.CreatedAt, credentialHash(d.UUID)
 	}
 	now := s.now()
@@ -218,6 +228,11 @@ func (s *store) noteServed(ctx context.Context, db database, host string, device
 	if _, err := db.Exec(ctx, `INSERT INTO usage_credentials(credential, device_id, first_served)
 		SELECT c, id, $3 FROM unnest($1::text[], $2::bigint[]) AS t(c, id) ON CONFLICT (credential) DO NOTHING`,
 		credentials, ids, now); err != nil {
+		return err
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO usage_slots(slot, device_id)
+		SELECT s, id FROM unnest($1::bigint[], $2::bigint[]) AS t(s, id) WHERE s <> 0 ON CONFLICT (slot) DO NOTHING`,
+		slots, ids); err != nil {
 		return err
 	}
 	_, err := db.Exec(ctx, `INSERT INTO usage_served(host, device_id, first_served)
@@ -339,6 +354,7 @@ type usageIdentity struct {
 type usageResolver struct {
 	byCredential map[string]usageIdentity
 	byName       map[string][]usageIdentity
+	bySlot       map[string]usageIdentity // "<user>/slot <id>"
 }
 
 type usageOutcome int
@@ -353,6 +369,14 @@ const (
 func (r usageResolver) resolve(d usageDeviceInput, hour int64) (usageOutcome, []int64) {
 	if !usageName(d.Name) {
 		return usageRejected, nil
+	}
+	if usageSlotPattern.MatchString(d.Name) {
+		// A slot serves one device in its lifetime, so its name is enough. A credential must agree with it.
+		identity, known := r.bySlot[d.Name]
+		if other, proved := r.byCredential[d.Credential]; !known || proved && other.ID != identity.ID {
+			return usageRejected, nil
+		}
+		return usageResolved, []int64{identity.ID}
 	}
 	if identity, known := r.byCredential[d.Credential]; known && d.Credential != "" {
 		if identity.Base != d.Name {
@@ -378,10 +402,17 @@ func (r usageResolver) resolve(d usageDeviceInput, hour int64) (usageOutcome, []
 }
 
 func (s *store) usageResolver(ctx context.Context, tx pgx.Tx, host string, entries []usageDeviceInput) (usageResolver, error) {
-	r := usageResolver{byCredential: map[string]usageIdentity{}, byName: map[string][]usageIdentity{}}
+	r := usageResolver{byCredential: map[string]usageIdentity{}, byName: map[string][]usageIdentity{},
+		bySlot: map[string]usageIdentity{}}
 	var names, credentials []string
+	var slots []int64
 	for _, d := range entries {
 		if usageName(d.Name) {
+			if match := usageSlotPattern.FindStringSubmatch(d.Name); match != nil {
+				if slot, err := strconv.ParseInt(match[1], 10, 64); err == nil {
+					slots = append(slots, slot)
+				}
+			}
 			names = append(names, d.Name)
 			if d.Credential != "" {
 				credentials = append(credentials, d.Credential)
@@ -398,7 +429,7 @@ func (s *store) usageResolver(ctx context.Context, tx pgx.Tx, host string, entri
 	}
 	var wanted []servedDevice
 	for _, d := range current {
-		if slices.Contains(names, d.User+"/"+d.Name) || slices.Contains(credentials, credentialHash(d.UUID)) {
+		if slices.Contains(names, d.User+"/"+d.Name) || slices.Contains(slots, d.Slot) || slices.Contains(credentials, credentialHash(d.UUID)) {
 			wanted = append(wanted, d)
 		}
 	}
@@ -413,6 +444,15 @@ func (s *store) usageResolver(ctx context.Context, tx pgx.Tx, host string, entri
 	}
 	for _, identity := range identities {
 		r.byName[identity.Base] = append(r.byName[identity.Base], identity)
+	}
+	bySlot, err := rowsOf[usageIdentity](ctx, tx, `SELECT ud.device_id, ud.user_name || '/slot ' || us.slot AS base,
+		ud.created_at FROM usage_slots us JOIN usage_devices ud ON ud.device_id = us.device_id
+		JOIN usage_served sv ON sv.device_id = us.device_id AND sv.host = $1 WHERE us.slot = ANY($2)`, host, slots)
+	if err != nil {
+		return r, err
+	}
+	for _, identity := range bySlot {
+		r.bySlot[identity.Base] = identity
 	}
 	rows, err := tx.Query(ctx, `SELECT uc.credential, ud.device_id, ud.user_name || '/' || ud.device_name, ud.created_at
 		FROM usage_credentials uc JOIN usage_devices ud ON ud.device_id = uc.device_id

@@ -695,6 +695,9 @@ func (s *store) provisionSubscription(ctx context.Context, tx pgx.Tx, subscripti
 			if _, err = tx.Exec(ctx, "UPDATE users SET mode=$5,egress_ip=$2::text::inet,host=$3,port=$4 WHERE name=$1", user, ip, h.Name, port, mode); err != nil {
 				return err
 			}
+			if err := refillCredentials(ctx, tx, h.Name); err != nil {
+				return err
+			}
 			if u.IP != nil {
 				if err := s.coolIfFree(ctx, tx, *u.IP); err != nil {
 					return err

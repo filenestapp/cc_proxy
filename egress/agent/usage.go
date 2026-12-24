@@ -576,6 +576,14 @@ func deviceKey(user, credential string) string {
 	return user + " " + credential
 }
 
+// splitDeviceKey undoes deviceKey. Names can contain spaces (credential slots); a credential is 64 hex digits.
+func splitDeviceKey(key string) (user, credential string) {
+	if i := len(key) - 2*sha256.Size - 1; i > 0 && key[i] == ' ' {
+		return key[:i], key[i+1:]
+	}
+	return key, ""
+}
+
 func (conn *usageConn) key() string { return deviceKey(conn.User, conn.K) }
 
 // credentialHash matches the control plane: hex SHA-256 of the UUID in lowercase canonical text.
@@ -727,12 +735,16 @@ func (c *usageCollector) configuredUsers() []string {
 func (c *usageCollector) touchConfigured(h *usageHour) {
 	if c.mapping != nil { // the running instance's devices, with their credentials
 		for name, credential := range c.mapping {
-			h.bytesOf(deviceKey(name, credential))
+			if !c.agent.credentialGate.denies(name) {
+				h.bytesOf(deviceKey(name, credential))
+			}
 		}
 		return
 	}
 	for _, name := range c.configuredUsers() {
-		h.bytesOf(name)
+		if !c.agent.credentialGate.denies(name) {
+			h.bytesOf(name)
+		}
 	}
 }
 
@@ -989,7 +1001,7 @@ func hourPayload(h *usageHour) map[string]any {
 	for _, name := range names {
 		b := h.Devices[name]
 		entry := map[string]any{"name": name, "up": b.Up, "down": b.Down, "cut": b.Cut}
-		if user, credential, found := strings.Cut(name, " "); found {
+		if user, credential := splitDeviceKey(name); credential != "" {
 			entry["name"], entry["credential"] = user, credential
 		}
 		devices = append(devices, entry)

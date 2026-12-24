@@ -159,6 +159,7 @@ func newAPIWithMailAndPublicURL(s *store, adminToken, probeToken string, proxies
 	a.bind("GET /agent/ips", "agent", "", a.agentIPs)
 	a.bind("GET /agent/server-config", "agent", "", a.agentConfig)
 	a.bind("GET /agent/subscription-access", "agent", "", a.agentSubscriptionAccess)
+	a.bind("GET /agent/credential-access", "agent", "", a.agentCredentialAccess)
 	a.bind("GET /agent/probe-targets", "agent", "", a.agentTargets)
 	a.bind("POST /agent/report", "agent", "", a.agentReport)
 	a.bind("POST /agent/usage", "agent", "", a.agentUsage)
@@ -614,11 +615,16 @@ func (a *api) agentConfig(r *apiRequest) (response, error) {
 	ctx := r.Context()
 	var cfg renderedConfig
 	var served []servedDevice
+	slots := r.URL.Query().Get("credential_slots") == "1"
+	if err := a.store.setSlotSupport(ctx, r.Agent, slots); err != nil {
+		return response{}, err
+	}
 	err := a.store.snapshot(ctx, func(tx pgx.Tx) error {
 		h, err := getHost(ctx, tx, r.Agent)
 		if err != nil {
 			return err
 		}
+		h.CredentialSlots = slots
 		if cfg, err = serverConfig(ctx, tx, h); err != nil {
 			return err
 		}

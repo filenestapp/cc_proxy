@@ -117,6 +117,7 @@ type Agent struct {
 	usage            *usageCollector // nil with --once or when usage collection could not be set up
 	stopUsage        context.CancelFunc
 	subscriptionGate *subscriptionGate
+	credentialGate   *credentialGate
 
 	xtcp         *xtcpSync  // nil unless --frpc-config is set
 	relay        *relaySync // nil unless --relay-frpc-config is set
@@ -548,7 +549,11 @@ func (a *Agent) syncConfig() (bool, error) {
 	if needsGate && a.pending == nil {
 		known = ""
 	}
-	status, etag, body, err := a.get("/agent/server-config", known)
+	path, err := a.credentialGate.configPath()
+	if err != nil {
+		return false, err
+	}
+	status, etag, body, err := a.get(path, known)
 	if err != nil {
 		return false, err
 	}
@@ -623,6 +628,9 @@ func (a *Agent) install(etag string, body []byte) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+	}
+	if err := a.credentialGate.decorate(config); err != nil {
+		return false, err
 	}
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
@@ -1140,7 +1148,9 @@ func (a *Agent) Loop() error {
 	}
 	a.adoptConfirmed()
 	a.startSubscriptionGate()
+	a.prepareCredentialGate()
 	a.startUsage()
+	a.credentialGate.start()
 	for {
 		if err := a.Cycle(); err != nil {
 			return err
