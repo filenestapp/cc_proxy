@@ -199,6 +199,11 @@ func serve(ctx context.Context, s *store, address, cert, key, publicURL string, 
 		defer close(billingDone)
 		s.runSubscriptionExpiry(workerCtx)
 	}()
+	refillDone := make(chan struct{})
+	go func() {
+		defer close(refillDone)
+		s.runCredentialRefill(workerCtx)
+	}()
 	mailboxDone := make(chan struct{})
 	go func() {
 		defer close(mailboxDone)
@@ -208,6 +213,7 @@ func serve(ctx context.Context, s *store, address, cert, key, publicURL string, 
 		cancel()
 		<-done
 		<-billingDone
+		<-refillDone
 		<-mailboxDone
 	}()
 

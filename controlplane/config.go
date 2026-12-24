@@ -112,6 +112,13 @@ func serverConfig(ctx context.Context, db database, h host) (renderedConfig, err
 	if err != nil {
 		return renderedConfig{}, err
 	}
+	if h.CredentialSlots {
+		slots, err := slotCredentials(ctx, db, h.Name)
+		if err != nil {
+			return renderedConfig{}, err
+		}
+		return renderConfig(buildServerConfig(h, users, slots))
+	}
 	devices, err := rowsOf[credential](ctx, db, `SELECT d.user_name AS "user", d.name, d.uuid::text AS uuid, d.route_latency
 		FROM devices d JOIN users u ON d.user_name = u.name WHERE u.host = $1 AND d.revoked_at IS NULL ORDER BY d.name`, h.Name)
 	if err != nil {

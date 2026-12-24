@@ -22,6 +22,7 @@ type host struct {
 	BlockPrivate                                  bool
 	BlockCIDRs                                    []string
 	RealityPrivate, RealityPublic, ShortID        string
+	CredentialSlots                               bool // the Agent takes spare credentials (credential_slots.go)
 }
 
 type hostOptions struct {
@@ -79,7 +80,7 @@ func (o hostOptions) apply(h *host) error {
 
 func getHost(ctx context.Context, db database, name string) (host, error) {
 	h, err := rowOf[host](ctx, db, `SELECT name, public_host, port_min, port_max, reality_private,
-		reality_public, short_id, server_name, handshake_server, handshake_port, block_private, block_cidrs,
+		reality_public, short_id, server_name, handshake_server, handshake_port, block_private, block_cidrs, credential_slots,
 		COALESCE(host(observed_public_ipv4), '') AS observed_public_ipv4
 		FROM hosts WHERE name = $1`, name)
 	return h, missing(err, "host "+name)
@@ -370,6 +371,9 @@ func (s *store) assign(ctx context.Context, name string, req assignment, moving 
 			}
 			return err
 		}
+		if err := refillCredentials(ctx, tx, h.Name); err != nil {
+			return err
+		}
 		if user.IP != nil && *user.IP != ip {
 			if err := s.coolIfFree(ctx, tx, *user.IP); err != nil {
 				return err
@@ -513,6 +517,9 @@ func (s *store) releaseBinding(ctx context.Context, db database, user userRow) e
 		return nil
 	}
 	if _, err := db.Exec(ctx, "UPDATE users SET egress_ip = NULL, host = NULL, port = NULL WHERE name = $1", user.Name); err != nil {
+		return err
+	}
+	if err := refillCredentials(ctx, db, *user.Host); err != nil {
 		return err
 	}
 	return s.coolIfFree(ctx, db, *user.IP)

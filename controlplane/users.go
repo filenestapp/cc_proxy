@@ -278,10 +278,14 @@ func (s *store) putDevice(ctx context.Context, tx pgx.Tx, u userRow, device, pla
 	if active >= u.MaxDevices {
 		return failure(409, "device limit reached (%d); sign out on another device or ask the admin", u.MaxDevices)
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO devices(user_name, name, platform, token_hash, created_at, last_seen)
-		VALUES ($1,$2,$3,$4,$5,$5) ON CONFLICT (user_name, name) DO UPDATE SET platform = excluded.platform,
+	uuid, err := claimCredential(ctx, tx, u)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO devices(user_name, name, platform, token_hash, created_at, last_seen, uuid)
+		VALUES ($1,$2,$3,$4,$5,$5,$6::text::uuid) ON CONFLICT (user_name, name) DO UPDATE SET platform = excluded.platform,
 		token_hash = excluded.token_hash, uuid = excluded.uuid, created_at = excluded.created_at,
-		last_seen = excluded.last_seen, revoked_at = NULL`, u.Name, device, platform, hashToken(token), now)
+		last_seen = excluded.last_seen, revoked_at = NULL`, u.Name, device, platform, hashToken(token), now, uuid)
 	return err
 }
 

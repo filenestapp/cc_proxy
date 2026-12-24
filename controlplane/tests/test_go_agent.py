@@ -103,7 +103,11 @@ class GoAgentTest(tc.ServerFixture):
         self.start(*extra)
         first = self.wait_for(lambda v: v["in_sync"] and v["apply_state"] == "confirmed" and v["singbox_running"],
                               "first config confirmed")
-        self.login(device="alice-win")                       # the server config changes
+        self.login(device="alice-win")                       # takes a spare credential: no new config, no reload
+        time.sleep(1.5)
+        view = self.agent_view()
+        self.assertEqual((view["config_etag"], view["in_sync"]), (first["config_etag"], True))
+        self.assertEqual(self.admin("PUT", "/admin/hosts/hk-1", {"server_name": "changed.example"})[0], 200)
         second = self.wait_for(lambda v: v["in_sync"] and v["config_etag"] != first["config_etag"]
                                and v["apply_state"] == "confirmed", "changed config confirmed")
         self.assertIsNone(second["apply_error"])

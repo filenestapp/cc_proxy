@@ -98,6 +98,8 @@ def control_plane(config, authorization):
                         wait_at = authorization.epoch
                         authorization.changed.wait_for(lambda: authorization.epoch != wait_at, timeout=1)
                     return self.config(str(authorization.epoch), {"allowed": authorization.allowed})
+            if self.path.startswith("/agent/credential-access"):
+                return self.reply(404, b"{}")  # this configuration has no credential slots
             return self.reply(200, b"" if self.path == "/agent/ips" else b"{}")
 
         def do_POST(self):

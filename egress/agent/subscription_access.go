@@ -147,22 +147,32 @@ func (g *subscriptionGate) reconcile() error {
 	return nil
 }
 
-func subscriptionRuleName(user string) string {
-	hash := sha256.Sum256([]byte(user))
-	return subscriptionRulePrefix + hex.EncodeToString(hash[:12])
+func hashedRuleName(prefix, name string) string {
+	hash := sha256.Sum256([]byte(name))
+	return prefix + hex.EncodeToString(hash[:12])
 }
 
+func subscriptionRuleName(user string) string { return hashedRuleName(subscriptionRulePrefix, user) }
+
 func (g *subscriptionGate) writeRule(user string, deny bool) error {
+	return writeAccessRule(g.dir, subscriptionRuleName(user), deny)
+}
+
+// writeAccessRule replaces a local rule set that matches everything (deny) or nothing. sing-box watches the file.
+func writeAccessRule(dir, name string, deny bool) error {
 	contents := `{"version":1,"rules":[]}`
 	if deny {
 		contents = `{"version":1,"rules":[{"network":["tcp","udp"]}]}`
 	}
-	tmp, err := writeTemp(g.dir, []byte(contents))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := writeTemp(dir, []byte(contents))
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp)
-	return os.Rename(tmp, filepath.Join(g.dir, subscriptionRuleName(user)+".json"))
+	return os.Rename(tmp, filepath.Join(dir, name+".json"))
 }
 
 func configuredProxyUsers(config map[string]any) []string {
@@ -226,9 +236,6 @@ func (g *subscriptionGate) decorate(config map[string]any) (bool, error) {
 	if len(users) == 0 {
 		return true, nil
 	}
-	if err := os.MkdirAll(g.dir, 0o700); err != nil {
-		return false, err
-	}
 	route, ok := config["route"].(map[string]any)
 	if !ok {
 		return false, fmt.Errorf("server config needs a route object for subscription access")
@@ -263,30 +270,48 @@ func (g *subscriptionGate) markPrepared() {
 var flowID = regexp.MustCompile(`^[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}$`)
 
 func (g *subscriptionGate) closeFlows(users map[string]time.Time) error {
+	return g.agent.closeUserFlows(func(user string) bool { _, target := users[user]; return target })
+}
+
+// connectionsAPI calls the running sing-box's connections API.
+func (a *Agent) connectionsAPI(method, suffix string) (*http.Response, error) {
 	// Obtain the last actual confirmed secret from its atomic snapshot. The candidate and
 	// running configurations can briefly have different secrets during a regular reload.
-	data, err := os.ReadFile(g.agent.confirmedStatePath())
+	data, err := os.ReadFile(a.confirmedStatePath())
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var state confirmedState
 	if json.Unmarshal(data, &state) != nil || state.Secret == "" {
-		return fmt.Errorf("subscription access has no confirmed sing-box API")
+		return nil, fmt.Errorf("there is no confirmed sing-box API")
 	}
-	request := func(method, suffix string) (*http.Response, error) {
-		req, err := http.NewRequest(method, "http://"+g.agent.confirmAddress+"/connections"+suffix, nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+state.Secret)
-		res, err := g.agent.confirm.Do(req)
-		if err == nil && res.StatusCode != http.StatusOK && res.StatusCode != http.StatusNoContent {
-			res.Body.Close()
-			return nil, fmt.Errorf("sing-box connections API returned HTTP %d", res.StatusCode)
-		}
-		return res, err
+	req, err := http.NewRequest(method, "http://"+a.confirmAddress+"/connections"+suffix, nil)
+	if err != nil {
+		return nil, err
 	}
-	res, err := request(http.MethodGet, "")
+	req.Header.Set("Authorization", "Bearer "+state.Secret)
+	res, err := a.confirm.Do(req)
+	if err == nil && res.StatusCode != http.StatusOK && res.StatusCode != http.StatusNoContent {
+		res.Body.Close()
+		return nil, fmt.Errorf("sing-box connections API returned HTTP %d", res.StatusCode)
+	}
+	return res, err
+}
+
+func (a *Agent) closeFlow(id string) error {
+	if !flowID.MatchString(id) {
+		return nil
+	}
+	res, err := a.connectionsAPI(http.MethodDelete, "/"+id)
+	if err != nil {
+		return err
+	}
+	return res.Body.Close()
+}
+
+// closeUserFlows closes every open connection that entered through a matching user's inbound.
+func (a *Agent) closeUserFlows(match func(user string) bool) error {
+	res, err := a.connectionsAPI(http.MethodGet, "")
 	if err != nil {
 		return err
 	}
@@ -304,15 +329,11 @@ func (g *subscriptionGate) closeFlows(users map[string]time.Time) error {
 		return err
 	}
 	for _, flow := range snapshot.Connections {
-		user, match := strings.CutPrefix(flow.Metadata.Inbound, "vless/user-")
-		if _, target := users[user]; !match || !target || !flowID.MatchString(flow.ID) {
-			continue
+		if user, ok := strings.CutPrefix(flow.Metadata.Inbound, "vless/user-"); ok && match(user) {
+			if err := a.closeFlow(flow.ID); err != nil {
+				return err
+			}
 		}
-		res, err := request(http.MethodDelete, "/"+flow.ID)
-		if err != nil {
-			return err
-		}
-		res.Body.Close()
 	}
 	return nil
 }

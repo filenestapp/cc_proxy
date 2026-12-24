@@ -104,6 +104,9 @@ func (s *store) initializeSchema(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, servicePingTableSQL); err != nil {
 			return err
 		}
+		if err := ensureCredentialSlots(ctx, tx); err != nil {
+			return err
+		}
 		if err := ensureAgentUpdateTables(ctx, tx); err != nil {
 			return err
 		}
@@ -123,12 +126,16 @@ func (s *store) now() float64 {
 
 // Serialize configuration and account mutations across all control plane processes in this schema.
 func (s *store) write(ctx context.Context, change func(pgx.Tx) error) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := lockControlPlaneWrite(ctx, tx); err != nil {
 			return err
 		}
 		return change(tx)
 	})
+	if err == nil {
+		s.accessChanges.notify() // a device may have signed in or out
+	}
+	return err
 }
 
 func lockControlPlaneWrite(ctx context.Context, tx pgx.Tx) error {

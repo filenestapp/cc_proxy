@@ -93,6 +93,7 @@ The importer opens a read-only SQLite snapshot and copies it in one PostgreSQL t
 - A device has its own VLESS UUID and subscription token. The default limit is five active devices per account. Signing in again on an active device rotates its token and keeps its UUID. Administrators can revoke a device or revoke all devices during a password reset. The database stores hashes of bearer tokens.
 - Agents can fetch only their own configuration and IP list and can report results for their host's egress IPs. Hosts reject IPv6 exit traffic. By default, they also reject private and cloud metadata destinations after resolving the destination domain.
 - Configuration mutations increment the global version. `/v1/config?mode=app` and `/agent/server-config` return ETags derived from the rendered body. Requests with a current ETag get HTTP 304. The client configuration also supports `proxy` and `domain` modes.
+- Signing a device in or out leaves the exit's connections alone when its Go agent supports credential slots. Each assigned user has five spare credentials in the exit's sing-box configuration. Signing in claims one, and `GET /agent/credential-access` tells the agent which slots belong to signed-in devices. The agent denies every other slot, and closes the connections of a device that signs out. A credential that was signed out is never handed out again. See [Device credential slots](#device-credential-slots).
 
 ## Administration
 
@@ -152,6 +153,15 @@ On a definite reload failure the agent restores the last confirmed configuration
 
 The agent reports the last confirmed configuration ETag, an `apply_state` of `confirmed`, `pending`, `failed`, or `unknown`, and the latest apply error. The console shows a host as synchronized when the ETag matches and the state is confirmed. Legacy agents that omit the state are evaluated by ETag.
 
+### Device credential slots
+
+sing-box changes its VLESS users only by reloading, which drops every connection on the exit. The Go agent asks for `/agent/server-config?credential_slots=1`, which names credentials `<user>/slot <id>` and includes the spare ones. It keeps one local rule set per slot in `STATE_DIR/credential-access`. sing-box loads changes to those files without a reload.
+
+- **Without the control plane.** The rule files hold the last decisions, also across agent restarts. The agent installs no new configuration until the control plane has answered with the list of active slots.
+- **Reloads that remain.** Assigning, moving, or releasing a user reloads the exit, and refills the spares of every user on it. Between 04:00 and 05:00 Singapore time, the control plane refills exits that have a user with two or fewer spares. A user who has none left when a device signs in causes one reload, which refills the exit.
+- **Closing connections.** The agent finds a device's connections through usage collection. With `--usage-api off`, or while collection is unavailable, signing out one device closes all connections of the same user. Their other devices reconnect. Other users are not affected.
+- **Rollout.** Update the control plane first. Agents without support, including `agent.py`, keep receiving the configuration that lists signed-in devices. An exit reloads once when its updated agent first asks for slots. Rolling back the agent or the control plane also takes one reload per exit and keeps every device signed in.
+
 ### One-command install (Go agent)
 
 New exit hosts use the compiled Go agent (`egress/agent`) and a one-command installer instead of a checkout and Python. **Add host**, **Rotate agent token** and a host's **Install command** button show copy-ready commands for macOS, Linux and Windows. The installer prompts for the agent token with hidden input, then downloads the agent and the pinned sing-box and verifies their SHA-256 digests. It installs boot services (launchd, systemd, or a SYSTEM startup task). The server embeds the install scripts and pins from `install/`, and serves agent binaries from the reproducible build named by `CP_AGENT_DIST`:
@@ -210,7 +220,9 @@ later). It is part of every official sing-box build, unlike the V2Ray statistics
 `with_v2ray_api` build tag. All six pinned 1.14.4 packages in `install/sing-box.json` (darwin, linux, and windows on
 amd64 and arm64) contain the API service and reject `v2ray_api`. The agent adds the service to each candidate config
 on a loopback port (`--usage-api`, default `127.0.0.1:9096`) with its own secret. It then follows the connection
-stream, which carries the authenticated VLESS user name `<user>/<device>` and byte counts for each connection.
+stream, which carries the authenticated VLESS user name and byte counts for each connection. The name is
+`<user>/<device>`, or `<user>/slot <id>` on an exit with credential slots. The control plane records which device each
+slot was given to, so usage follows the device.
 
 **Attribution.** The agent counts every connection separately and attributes only growth in its byte totals, so a
 counter reset on reload cannot produce negative or repeated traffic. A connection that opens and closes between
@@ -224,8 +236,7 @@ IDs, so the names alone cannot say which device moved a byte. The agent therefor
 VLESS UUID behind each connection. It takes the UUID from the config file only after the running sing-box proves it
 loaded that file (its Clash API lists the file's confirmation marker, checked within one sing-box instance). The
 control plane records the hash of every credential it serves, so a delayed batch lands on the original device, even
-when both accounts existed in the same hour. Usage reports carry the credential hash. The server configuration
-keeps its existing VLESS user names and ETags.
+when both accounts existed in the same hour. Usage reports carry the credential hash.
 
 A name-only report entry goes to a device when exactly one device served under those names on that exit existed
 before the reported hour ended, allowing 5 minutes of clock difference. With multiple candidates or an unrecognized
