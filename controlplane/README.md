@@ -329,6 +329,8 @@ controlplane/test/run-e2e.sh  # Docker, set KEEP=1 to keep the containers
 controlplane/test/shared-egress/run-e2e.sh  # Docker, real sing-box and frp: shared IPs on direct and XTCP hosts
 ```
 
+The [Control plane tests](../.github/workflows/controlplane.yml) workflow runs `go vet`, the Go suite and the Python suite on every pull request, and fails when a test that can run on Linux is skipped. It does not run the Docker suites.
+
 The Docker test provisions two exits through the admin API, verifies assigned and shared IPs, checks agent configuration and probes, and verifies webhook delivery. It runs the Rust client with a Linux TUN through sign-in, a cross-host reassignment, and device revocation. For the local desktop demo, use `client/test/local-demo/up.sh`. Set `CP_DEMO_PORT` to choose a host port when 18450 is in use.
 
 ## Operational limits

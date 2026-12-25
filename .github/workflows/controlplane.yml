@@ -1,0 +1,100 @@
+# Run the complete control plane test suites on every pull request, on Linux with the PostgreSQL version of the Docker suite.
+# There is no path filter: the tests also read files under client/ and egress/, and a filtered workflow could not
+# become a required check. subscription-acceptance.yml covers the native macOS and Windows paths.
+name: Control plane tests
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: controlplane-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  controlplane:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: controlplane/go.mod
+          cache-dependency-path: controlplane/go.sum
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Download the pinned sing-box, frp and shellcheck
+        run: |
+          bin="$RUNNER_TEMP/bin"
+          mkdir -p "$bin"
+          for name in sing-box frpc; do
+            pins="controlplane/install/$name.json"
+            version=$(jq -r .version "$pins")
+            file=$(jq -r '.assets["linux-amd64"].file' "$pins")
+            url=$(jq -r .url "$pins")
+            url=${url/'{version}'/$version}
+            url=${url/'{asset}'/$file}
+            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$file" "$url"
+            echo "$(jq -r '.assets["linux-amd64"].sha256' "$pins")  $RUNNER_TEMP/$file" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/$file" -C "$bin" --strip-components=1
+          done
+          # The runner's shellcheck 0.9 reports SC2015 where 0.11 does not, so the installer check uses a fixed release.
+          file=shellcheck-v0.11.0.linux.x86_64.tar.gz
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/$file" \
+            "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/$file"
+          echo "b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6  $RUNNER_TEMP/$file" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$file" -C "$bin" --strip-components=1
+          # The Python suite finds sing-box on PATH. CCPROXY_TEST_SINGBOX would replace its fake and skip a test.
+          echo "$bin" >> "$GITHUB_PATH"
+          {
+            echo "FRPC_TEST_BIN=$bin/frpc"
+            echo "AIFREE_NATIVE_AGENT=$RUNNER_TEMP/exit-agent"
+            echo "AIFREE_NATIVE_SING_BOX=$bin/sing-box"
+            echo "AIFREE_NATIVE_FRPS=$bin/frps"
+            echo "AIFREE_NATIVE_FRPC=$bin/frpc"
+          } >> "$GITHUB_ENV"
+      - name: Build the exit Agent used by the native tests
+        working-directory: egress/agent
+        run: go build -o "$RUNNER_TEMP/exit-agent" .
+      - name: Go vet
+        working-directory: controlplane
+        run: go vet ./...
+      - name: Go tests with the race detector
+        if: ${{ !cancelled() }}
+        working-directory: controlplane
+        run: |
+          go test -race -count=1 -timeout=15m -v ./... 2>&1 | tee "$RUNNER_TEMP/go-tests.log"
+          # Tests skip themselves when a dependency is missing, which would leave this check green without them.
+          if grep -E '^ *--- SKIP' "$RUNNER_TEMP/go-tests.log"; then
+            echo "::error::Go tests were skipped. Provide what they need in this workflow."
+            exit 1
+          fi
+      - name: Python HTTP tests
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m unittest discover -s controlplane/tests -v 2>&1 | tee "$RUNNER_TEMP/python-tests.log"
+          if grep -E "skipped ['\"]" "$RUNNER_TEMP/python-tests.log" | grep -v 'native macOS path'; then
+            echo "::error::Python tests were skipped. Provide what they need in this workflow."
+            exit 1
+          fi
