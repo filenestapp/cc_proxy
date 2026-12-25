@@ -298,7 +298,8 @@ read_token() {
   if [ -n "$token_src" ]; then
     [ -r "$token_src" ] || die "cannot read --token-file $token_src"
     token=$(head -n 1 "$token_src" | tr -d '\r\n ')
-  elif [ -r /dev/tty ] && { : < /dev/tty; } 2>/dev/null; then
+  # A subshell: in dash (sh on Debian and Ubuntu) a failed redirection on `:` would end this script silently.
+  elif [ -r /dev/tty ] && ( : < /dev/tty ) 2>/dev/null; then
     hint="paste the host's agent token"
     [ -s "$TOKEN_FILE" ] && hint="$hint, or press Enter to keep the installed token"
     printf '%s (input hidden): ' "$hint" > /dev/tty
